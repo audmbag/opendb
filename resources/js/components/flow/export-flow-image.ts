@@ -183,7 +183,7 @@ export async function exportFlowImage(
         imageHeight,
         0.1,
         2,
-        0.2,
+        '8.3%',
     );
     const backgroundToken = getComputedStyle(document.documentElement)
         .getPropertyValue('--background')

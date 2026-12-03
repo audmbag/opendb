@@ -20,6 +20,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useAppearance } from '@/hooks/use-apparence';
 import { cn } from '@/lib/utils';
 import { exportFlowImage } from './export-flow-image';
 
@@ -131,6 +132,7 @@ export default function FlowCanvas<
     ...flowProps
 }: Props<NodeType, EdgeType>) {
     const { t } = useLaravelReactI18n();
+    const { resolvedAppearance } = useAppearance();
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [isExporting, setIsExporting] = useState(false);
     const canvasRef = useRef<HTMLDivElement>(null);
@@ -145,7 +147,7 @@ export default function FlowCanvas<
             return;
         }
 
-        fitView({ padding: 0.1 });
+        fitView({ padding: '4.5%' });
     }, [fitView, onFitView]);
 
     useHotkeys('escape', () => setIsFullscreen(false), {
@@ -219,7 +221,11 @@ export default function FlowCanvas<
         setIsExporting(true);
 
         try {
-            await exportFlowImage(getNodes(), canvasRef.current, exportFileName);
+            await exportFlowImage(
+                getNodes(),
+                canvasRef.current,
+                exportFileName,
+            );
         } catch (error) {
             console.error(error);
         } finally {
@@ -246,6 +252,7 @@ export default function FlowCanvas<
                 <ReactFlow<NodeType, EdgeType>
                     {...flowProps}
                     ariaLabelConfig={flowAriaLabels(t)}
+                    forceColorMode={resolvedAppearance}
                     zoomOnScroll={isFullscreen || zoomOnScroll}
                     preventScrolling={isFullscreen || zoomOnScroll}
                     style={themeStyle}
@@ -271,7 +278,10 @@ export default function FlowCanvas<
                         >
                             {isExporting ? (
                                 <Loader2Icon
-                                    className={cn(iconClassName, 'animate-spin')}
+                                    className={cn(
+                                        iconClassName,
+                                        'animate-spin',
+                                    )}
                                 />
                             ) : (
                                 <ImageDownIcon className={iconClassName} />
@@ -279,7 +289,9 @@ export default function FlowCanvas<
                         </ControlButton>
                         <ControlButton
                             data-flow-fullscreen-toggle
-                            onClick={() => setIsFullscreen((current) => !current)}
+                            onClick={() =>
+                                setIsFullscreen((current) => !current)
+                            }
                             title={fullscreenLabel}
                             aria-label={fullscreenLabel}
                         >
@@ -338,7 +350,11 @@ export default function FlowCanvas<
         <div
             role="group"
             aria-label={label}
-            className={cn('flex flex-wrap', aside && 'gap-px bg-border', className)}
+            className={cn(
+                'flex flex-wrap',
+                aside && 'gap-px bg-border',
+                className,
+            )}
         >
             {body}
         </div>
