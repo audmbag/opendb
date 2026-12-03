@@ -8,8 +8,13 @@ or your own API key.
 
 **Website and documentation: [opendb.tools](https://opendb.tools)**
 
-> [!NOTE]
-> OpenDB is in beta. Please report what goes wrong in the [issues](https://github.com/audmbag/opendb/issues).
+> [!WARNING]
+> **OpenDB is in beta.** Expect bugs, and changes from one version to the next. Do not give it write access to a
+> production database: start in **Read-only** mode, on a copy, or on a clone of your database (anonymized if you use a
+> cloud provider). The agent waits for your approval before any write, but what you approve runs for real.
+>
+> Please report what goes wrong in the [issues](https://github.com/audmbag/opendb/issues), and security issues
+> privately, as [SECURITY.md](SECURITY.md) explains.
 
 ## Install
 

@@ -1,0 +1,82 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report it. A security issue does not belong here: report it privately, as
+        [SECURITY.md](https://github.com/audmbag/opendb/blob/main/SECURITY.md) explains.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a project on a PostgreSQL database
+        2. Ask "…"
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OpenDB version
+      description: The output of `opendb --version`, or the commit if you run it from the sources.
+      placeholder: 0.1.0-beta.8
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Linux (x86_64)
+        - Linux (ARM)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation
+      options:
+        - Installer (install.sh or install.ps1)
+        - From the sources
+    validations:
+      required: true
+  - type: input
+    id: database
+    attributes:
+      label: Database
+      description: The database system and its version, if the bug involves a database.
+      placeholder: MySQL 8.4, PostgreSQL 17, SQLite…
+  - type: input
+    id: provider
+    attributes:
+      label: AI provider and model
+      description: If the bug involves the agent.
+      placeholder: Anthropic, claude-…; Ollama, …
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The error shown, or the last lines of the log in `~/.opendb/storage/logs` (`%USERPROFILE%\.opendb\storage\logs`
+        on Windows). Remove passwords, API keys, host names and data you do not want to make public.
+      render: text
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Before sending
+      options:
+        - label: I removed passwords, API keys and private data from this report.
+          required: true
