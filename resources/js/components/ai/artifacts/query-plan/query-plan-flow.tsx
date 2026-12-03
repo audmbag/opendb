@@ -3,9 +3,9 @@ import {
     Panel,
     ReactFlowProvider,
     useReactFlow,
-    useStoreApi,
+    useReactFlowStoreApi,
 } from '@xyflow/react';
-import type { EdgeTypes, NodeChange, NodeTypes } from '@xyflow/react';
+import type { EdgeTypes, NodeChangeset, NodeTypes } from '@xyflow/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { InfoIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -28,7 +28,9 @@ import type {
     PlanFlowNode,
 } from '@/components/ai/artifacts/query-plan/layout';
 import PlanNode from '@/components/ai/artifacts/query-plan/plan-node';
-import FlowCanvas, { prefersReducedMotion } from '@/components/flow/flow-canvas';
+import FlowCanvas, {
+    prefersReducedMotion,
+} from '@/components/flow/flow-canvas';
 import type { QueryPlan } from '@/types/agent';
 
 type Props = {
@@ -76,7 +78,10 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
     const selectedIdRef = useRef(selectedId);
     const followedIdRef = useRef(selectedId);
     const isMeasured = plan.nodes.every((node) => sizes[node.id]);
-    const store = useStoreApi<PlanFlowNode, PlanFlowEdge>();
+    const { optionsStore, viewportStore } = useReactFlowStoreApi<
+        PlanFlowNode,
+        PlanFlowEdge
+    >();
     const { getNodes, getNodesBounds, getViewport, setCenter, setViewport } =
         useReactFlow<PlanFlowNode, PlanFlowEdge>();
     const order = useMemo(() => executionOrder(plan), [plan]);
@@ -104,8 +109,8 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
      * without them it never considers the steps measured.
      */
     const handleNodesChange = useCallback(
-        (changes: NodeChange<PlanFlowNode>[]) => {
-            const measured = changes.flatMap((change) =>
+        (changes: NodeChangeset<PlanFlowNode>) => {
+            const measured = [...changes].flatMap((change) =>
                 change.type === 'dimensions' && change.dimensions
                     ? [[change.id, change.dimensions] as const]
                     : [],
@@ -155,7 +160,7 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
 
             onSelect(target);
             requestAnimationFrame(() =>
-                store
+                optionsStore
                     .getState()
                     .domNode?.querySelector<HTMLElement>(
                         `[data-plan-step="${CSS.escape(target)}"]`,
@@ -163,7 +168,7 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
                     ?.focus({ preventScroll: true }),
             );
         },
-        [onSelect, plan, store],
+        [onSelect, optionsStore, plan],
     );
 
     const nodes = useMemo<PlanFlowNode[]>(
@@ -219,7 +224,7 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
      * Fit the plan in the view without going under a readable zoom; a plan too large is centered on the selected step.
      */
     const fit = useCallback(() => {
-        const { width, height } = store.getState();
+        const { width, height } = viewportStore.getState();
         const flowNodes = getNodes();
 
         if (!layout?.isMeasured || flowNodes.length === 0 || width === 0) {
@@ -257,7 +262,7 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
         }
 
         setViewport({ x, y, zoom });
-    }, [getNodes, getNodesBounds, layout, setViewport, store]);
+    }, [getNodes, getNodesBounds, layout, setViewport, viewportStore]);
 
     /**
      * Bring the selected step into view when it is chosen from the query, the keyboard or the detail panel.
@@ -274,7 +279,7 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
             return;
         }
 
-        const { width, height } = store.getState();
+        const { width, height } = viewportStore.getState();
         const { x, y, zoom } = getViewport();
         const left = position.x * zoom + x;
         const top = position.y * zoom + y;
@@ -291,7 +296,7 @@ function PlanCanvas({ plan, selectedId, onSelect, detailPanel }: Props) {
                 { zoom, duration: prefersReducedMotion() ? 0 : 300 },
             );
         }
-    }, [getViewport, layout, selectedId, setCenter, store]);
+    }, [getViewport, layout, selectedId, setCenter, viewportStore]);
 
     return (
         <FlowCanvas<PlanFlowNode, PlanFlowEdge>

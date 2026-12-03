@@ -454,7 +454,7 @@ function Canvas({
      */
     const fitOnCenteredTable = useCallback(() => {
         if (!centeredTable) {
-            fitView({ padding: 0.1 });
+            fitView({ padding: '4.5%' });
 
             return;
         }
@@ -463,7 +463,7 @@ function Canvas({
 
         fitView({
             nodes: names.map((id) => ({ id })),
-            padding: names.length > 1 ? 0.1 : 0.4,
+            padding: names.length > 1 ? '4.5%' : '14.3%',
             maxZoom: 1.1,
             duration: prefersReducedMotion() ? 0 : 300,
         });
