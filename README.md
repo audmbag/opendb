@@ -6,7 +6,7 @@ OpenDB is an AI agent for MySQL, MariaDB, PostgreSQL and SQLite. Ask in plain la
 with a table or a chart, and waits for your approval before any write. It runs on your machine, with a local model
 or your own API key.
 
-**Website and documentation: [getopendb.cloud](https://getopendb.cloud)**
+**Website and documentation: [opendb.tools](https://opendb.tools)**
 
 > [!NOTE]
 > OpenDB is in beta. Please report what goes wrong in the [issues](https://github.com/audmbag/opendb/issues).
