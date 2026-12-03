@@ -3,6 +3,7 @@
 use App\Ai\Agents\Erd\SchemaDesignerAgent;
 use App\Ai\Enums\SchemaChangeApplyModeEnum;
 use App\Ai\Services\PausedTurnStore;
+use App\Ai\Support\RejectedToolCalls;
 use App\Ai\Tools\Erd\ProposeSchemaChanges;
 use App\Models\Provider;
 use App\Models\User;
@@ -157,4 +158,32 @@ it('resumes a turn paused for an approval with what the provider returned when i
 
     SchemaDesignerAgent::assertPrompted(fn (AgentPrompt $prompt): bool => $prompt->messages[1]->replayBlocks === [['type' => 'thinking', 'signature' => 'block-1']]
         && $prompt->messages[1]->toolCalls->first()->thoughtSignature === 'signature-1');
+});
+
+it('gives the agent a reason for the changes the user rejects, so that it answers instead of ending the turn', function () {
+    $toolCall = new ToolCall('call_1', 'ProposeSchemaChanges', ['changes' => []]);
+    app(PausedTurnStore::class)->remember("erd:{$this->user->id}:{$this->project->id}", new StreamedAgentResponse('invocation', new Collection([
+        new StreamStart('start', 'anthropic', 'claude-opus-5-5', 0),
+        new ToolApprovalRequest('pause', new Collection([new PendingApproval('call_1', 'ProposeSchemaChanges', ['changes' => []])]), 0, new Collection([
+            new Step('', [$toolCall], [], FinishReason::ToolCalls, new TextUsage, new Meta('anthropic', 'claude-opus-5-5'), '', []),
+        ])),
+    ]), new Meta('anthropic', 'claude-opus-5-5')));
+    SchemaDesignerAgent::fake(['Très bien, je ne change rien.']);
+
+    $this->actingAs($this->user)->postJson("/{$this->project->id}/erd/assistant/chat", [
+        'provider' => 'anthropic',
+        'model' => 'claude-opus-5-5',
+        'messages' => [
+            ['id' => 'msg_1', 'role' => 'user', 'parts' => [['type' => 'text', 'text' => 'Ajoute une table invoices']]],
+            ['id' => 'msg_2', 'role' => 'assistant', 'parts' => [[
+                'type' => 'tool-ProposeSchemaChanges',
+                'toolCallId' => 'call_1',
+                'state' => 'approval-responded',
+                'input' => ['changes' => []],
+                'approval' => ['id' => 'call_1', 'approved' => false],
+            ]]],
+        ],
+    ])->assertOk()->streamedContent();
+
+    SchemaDesignerAgent::assertPrompted(fn (AgentPrompt $prompt): bool => $prompt->approvalDecisions->get('call_1')->result === RejectedToolCalls::REASON);
 });

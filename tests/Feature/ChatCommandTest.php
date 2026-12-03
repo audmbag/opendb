@@ -2,6 +2,7 @@
 
 use App\Ai\Agents\SQLDatabaseAgent;
 use App\Ai\Enums\AgentAccessModeEnum;
+use App\Ai\Support\RejectedToolCalls;
 use App\Console\Commands\Chat\Output\SqlHighlighter;
 use App\Console\Commands\Chat\Output\Theme;
 use App\Console\Commands\Chat\Tools\SqlToolRenderer;
@@ -145,6 +146,23 @@ it('sends the rejection of the user with their reason', function () {
 
         return $decision?->isRejected() === true && $decision->result === 'Seulement celles de 2020';
     });
+});
+
+it('gives the agent a reason for a rejection the user leaves without one, so that it answers', function () {
+    $user = User::factory()->create();
+    $project = chatProject($user);
+    $approval = new PendingApproval('call_delete', 'WriteQuery', ['query' => 'DELETE FROM users WHERE id = 1', 'bindings' => []]);
+    SQLDatabaseAgent::fake([AgentResponse::fakeWithPendingApprovals([$approval]), 'Je n\'ai rien supprimé.']);
+    AnonymousAgent::fake(['Titre']);
+
+    openChat($user, $project)
+        ->expectsQuestion('Message', 'Supprime l\'utilisateur 1')
+        ->expectsQuestion('Approbation requise', 'reject')
+        ->expectsQuestion('Motif du rejet', '')
+        ->expectsQuestion('Message', '/quit')
+        ->assertSuccessful();
+
+    SQLDatabaseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => $prompt->approvalDecisions?->get('call_delete')?->result === RejectedToolCalls::REASON);
 });
 
 it('reports a command that does not exist', function () {

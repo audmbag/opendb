@@ -7,6 +7,7 @@ namespace App\Services\Erd\Assistant;
 use App\Ai\Agents\Erd\SchemaDesignerAgent;
 use App\Ai\Enums\SchemaChangeApplyModeEnum;
 use App\Ai\Services\PausedTurnStore;
+use App\Ai\Support\RejectedToolCalls;
 use App\Database\Contracts\DriverContract;
 use App\Services\TableDesigner\TableDesignFailedException;
 use Laravel\Ai\Enums\Lab;
@@ -43,7 +44,7 @@ class SchemaAssistant
 
         return new SchemaDesignerAgent($driver, $mode, $steps)
             ->withMessages($history)
-            ->stream($chat, provider: $provider, model: $model)
+            ->stream(RejectedToolCalls::answered($chat), provider: $provider, model: $model)
             ->then(fn (StreamedAgentResponse $response) => $this->pausedTurns->remember($scope, $response));
     }
 
