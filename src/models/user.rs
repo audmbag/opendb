@@ -1,5 +1,5 @@
 use laravel::auth::{Authenticatable, RememberToken};
-use laravel::hash::PasswordHash;
+use laravel::hash::{self, PasswordHash};
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
@@ -23,6 +23,10 @@ impl User {
     /// The account every installation starts with, invited to change its password after signing in.
     pub const DEFAULT_NAME: &str = "opendb";
     pub const DEFAULT_PASSWORD: &str = "opendb";
+
+    pub async fn has_default_password(&self) -> bool {
+        hash::check(Self::DEFAULT_PASSWORD, &self.password).await
+    }
 }
 
 #[factory(User)]

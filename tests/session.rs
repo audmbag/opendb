@@ -24,11 +24,38 @@ async fn a_new_installation_signs_in_with_the_default_root_account(app: Applicat
 
     assert!(root.is_root);
 
-    app.post("/login")
+    let response = app
+        .post("/login")
         .form([("name", User::DEFAULT_NAME), ("password", User::DEFAULT_PASSWORD)])
+        .await;
+
+    response.assert_redirect_to("/").assert_authenticated_as(&root);
+
+    app.get("/")
+        .with_cookies_from(&response)
         .await
-        .assert_redirect_to("/")
-        .assert_authenticated_as(&root);
+        .assert_inertia()
+        .flash("default_password", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_changed_password_is_not_flagged(app: Application) -> laravel::Result<()> {
+    let user = create!(User::factory() { password: "changed" }).await?;
+
+    let response = app
+        .post("/login")
+        .form([("name", user.name.as_str()), ("password", "changed")])
+        .await;
+
+    response.assert_authenticated_as(&user);
+
+    app.get("/")
+        .with_cookies_from(&response)
+        .await
+        .assert_inertia()
+        .missing_flash("default_password");
 
     Ok(())
 }

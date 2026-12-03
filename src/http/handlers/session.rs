@@ -28,6 +28,10 @@ pub async fn store(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Resu
 
     auth.login(&user).remember(true).await?;
 
+    if user.has_default_password().await {
+        inertia::flash("default_password", true)?;
+    }
+
     Ok(Redirect::intended(home::show, ()))
 }
 
