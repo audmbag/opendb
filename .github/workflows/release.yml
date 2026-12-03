@@ -261,6 +261,8 @@ jobs:
           # PowerShell et les clients MCP lancent opendb par cmd /c : l'échec d'une commande doit leur parvenir.
           & "$env:LOCALAPPDATA\opendb\bin\opendb.cmd" migrate:status
           if ($LASTEXITCODE -eq 0) { throw 'Le code de sortie d un echec est perdu.' }
+          # Actions finit l'étape sur $LASTEXITCODE : l'échec attendu la ferait échouer.
+          exit 0
 
       - name: Web interface and HTTPS
         shell: powershell
