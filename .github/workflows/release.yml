@@ -255,6 +255,13 @@ jobs:
           call "%LOCALAPPDATA%\opendb\bin\opendb.cmd" migrate:status && (echo Les commandes de Laravel devraient etre fermees. & exit /b 1)
           exit /b 0
 
+      - name: Exit code
+        shell: powershell
+        run: |
+          # PowerShell et les clients MCP lancent opendb par cmd /c : l'échec d'une commande doit leur parvenir.
+          & "$env:LOCALAPPDATA\opendb\bin\opendb.cmd" migrate:status
+          if ($LASTEXITCODE -eq 0) { throw 'Le code de sortie d un echec est perdu.' }
+
       - name: Web interface and HTTPS
         shell: powershell
         run: |

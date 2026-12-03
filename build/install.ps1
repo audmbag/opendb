@@ -56,9 +56,10 @@
 
     # The opendb command of bin\, which stays the same from one version to the next: an MCP client runs it. It calls
     # the version itself, by a path without junction nor "..", which the web server could not resolve. The rest of
-    # the line is read with the call: the file can be rewritten while it runs, by an update.
+    # the line is read with the call: the file can be rewritten while it runs, by an update. It ends with "call exit
+    # /b %%errorlevel%%", nothing after it: a bare "exit /b" after "&" always gives 0 to the program that ran opendb.
     function Write-Shim([string] $target) {
-        $shim = "@echo off`r`nset `"OPENDB_BINARY=%~f0`"`r`ncall `"$target\opendb.cmd`" %* & exit /b`r`n"
+        $shim = "@echo off`r`nset `"OPENDB_BINARY=%~f0`"`r`ncall `"$target\opendb.cmd`" %* & call exit /b %%errorlevel%%`r`n"
         [IO.File]::WriteAllText((Join-Path $binDir 'opendb.cmd'), $shim, [Text.Encoding]::ASCII)
     }
 

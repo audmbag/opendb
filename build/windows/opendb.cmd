@@ -39,9 +39,11 @@ exit /b %errorlevel%
 :selfupdate
 rem Chaque fois sur une seule ligne : cmd relit ce fichier pendant qu'il s'exécute, et la mise à jour le remplace.
 rem Le script est lu en UTF-8 explicitement : Windows PowerShell le décoderait autrement, et ses accents avec.
-if /i "%~2"=="--rollback" set "OPENDB_ROLLBACK=1" & powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ([IO.File]::ReadAllText('%OPENDB_ROOT%install.ps1', [Text.Encoding]::UTF8))" & exit /b
+rem La ligne finit par « call exit /b %%errorlevel%% » : un « exit /b » sans code, après « & », rend toujours 0 au programme
+rem qui a lancé opendb, et un échec passerait pour un succès. Rien ne doit le suivre sur la ligne, sinon le code est perdu.
+if /i "%~2"=="--rollback" set "OPENDB_ROLLBACK=1" & powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ([IO.File]::ReadAllText('%OPENDB_ROOT%install.ps1', [Text.Encoding]::UTF8))" & call exit /b %%errorlevel%%
 if not defined OPENDB_RELEASES_URL set "OPENDB_RELEASES_URL=https://github.com/audmbag/opendb/releases"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$r = Invoke-WebRequest -UseBasicParsing '%OPENDB_RELEASES_URL%/latest/download/install.ps1'; iex ([Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()))" & exit /b
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$r = Invoke-WebRequest -UseBasicParsing '%OPENDB_RELEASES_URL%/latest/download/install.ps1'; iex ([Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()))" & call exit /b %%errorlevel%%
 
 :uninstall
 rem install.ps1 garde chaque version dans <dossier>\versions\<version> : le dossier se déduit de celui du paquet, même
@@ -56,4 +58,4 @@ if /i "%~1"=="--yes" (set "OPENDB_YES=1") else if /i "%~1"=="-y" (set "OPENDB_YE
 goto uninstall_options
 :uninstall_run
 rem Sur une seule ligne, comme la mise à jour : ce fichier disparaît avec sa version pendant que cmd l'exécute.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ([IO.File]::ReadAllText('%OPENDB_ROOT%install.ps1', [Text.Encoding]::UTF8))" & exit /b
+powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ([IO.File]::ReadAllText('%OPENDB_ROOT%install.ps1', [Text.Encoding]::UTF8))" & call exit /b %%errorlevel%%
