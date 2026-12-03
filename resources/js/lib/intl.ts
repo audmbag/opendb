@@ -27,3 +27,29 @@ export const relativeTimeFormatter = (options?: Intl.RelativeTimeFormatOptions):
 
 export const listFormatter = (options?: Intl.ListFormatOptions): Intl.ListFormat =>
     cached('list', options, (locale) => new Intl.ListFormat(locale, options));
+
+const relativeTimeUnits: [Intl.RelativeTimeFormatUnit, number][] = [
+    ['year', 31536000],
+    ['month', 2592000],
+    ['week', 604800],
+    ['day', 86400],
+    ['hour', 3600],
+    ['minute', 60],
+    ['second', 1],
+];
+
+/**
+ * « il y a 4 jours », « dans 2 heures », null when the date cannot be read.
+ */
+export function formatRelativeTime(value: string): string | null {
+    const time = Date.parse(value.includes('T') ? value : value.replace(' ', 'T'));
+
+    if (Number.isNaN(time)) {
+        return null;
+    }
+
+    const seconds = (time - Date.now()) / 1000;
+    const [unit, size] = relativeTimeUnits.find(([, size]) => Math.abs(seconds) >= size) ?? ['second', 1];
+
+    return relativeTimeFormatter({ numeric: 'auto' }).format(Math.round(seconds / size), unit);
+}
