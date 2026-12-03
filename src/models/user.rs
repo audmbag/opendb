@@ -7,15 +7,22 @@ use laravel::time::Timestamp;
 #[derive(Authenticatable)]
 pub struct User {
     pub id: u64,
+    #[auth(username)]
     pub name: String,
-    pub email: String,
-    pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]
     pub password: PasswordHash,
+    pub is_root: bool,
+    pub settings: Option<serde_json::Value>,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl User {
+    /// The account every installation starts with, invited to change its password after signing in.
+    pub const DEFAULT_NAME: &str = "opendb";
+    pub const DEFAULT_PASSWORD: &str = "opendb";
 }
 
 #[factory(User)]
@@ -24,14 +31,13 @@ pub struct UserFactory;
 impl UserFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<User> {
         create!(User {
-            name: fake.name(),
-            email: fake.unique().email(),
-            email_verified_at: laravel::now(),
+            name: fake.unique().user_name(),
             password: "password",
+            is_root: false,
         })
     }
 
-    pub fn unverified(self) -> Self {
-        self.state(|user, _| user.email_verified_at(None::<Timestamp>))
+    pub fn root(self) -> Self {
+        self.state(|user, _| user.is_root(true))
     }
 }

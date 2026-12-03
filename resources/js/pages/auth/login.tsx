@@ -8,6 +8,7 @@ import Input from '@/components/form/input';
 import SocialButtons from '@/components/social-buttons';
 import { H2, Lead } from '@/components/typograpfy/typography';
 import { Separator } from '@/components/ui/separator';
+import { translateError } from '@/lib/i18n';
 
 const LoginForm = () => {
     const { t } = useLaravelReactI18n();
@@ -38,7 +39,7 @@ const LoginForm = () => {
                                     className="mb-4"
                                     variant="destructive"
                                     title={t('login.failed')}
-                                    message={errors.failed}
+                                    message={t(errors.failed)}
                                 />
                             )}
                             <Input
@@ -46,7 +47,7 @@ const LoginForm = () => {
                                 placeholder={t('login.username_placeholder')}
                                 description={t('login.username_description')}
                                 name="name"
-                                error={errors.name}
+                                error={translateError(t, 'name', errors.name)}
                             />
                             <Input
                                 label={t('login.password')}
@@ -54,7 +55,7 @@ const LoginForm = () => {
                                 description={t('login.password_description')}
                                 name="password"
                                 type="password"
-                                error={errors.password}
+                                error={translateError(t, 'password', errors.password)}
                             />
 
                             <div className="flex w-full justify-end pt-4">

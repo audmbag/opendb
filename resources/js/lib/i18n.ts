@@ -123,3 +123,22 @@ export const translateMessage = (t: Translator['t'], message: ServerMessage | nu
         ),
     );
 };
+
+/**
+ * A validation message of the server, which sends the key of its translation in lang/ rather than a text: the field is
+ * named by validation.attributes, as Laravel does, or else by its own name.
+ */
+export const translateError = (
+    t: (key: string, replacements?: Replacements) => string,
+    field: string,
+    message: string | undefined,
+): string | undefined => {
+    if (message === undefined) {
+        return undefined;
+    }
+
+    const attributeKey = `validation.attributes.${field}`;
+    const attribute = t(attributeKey);
+
+    return t(message, { attribute: attribute === attributeKey ? field : attribute });
+};

@@ -1,5 +1,6 @@
 use laravel::inertia::{self, Page, props};
 
+#[laravel::auth::page(home)]
 pub async fn show() -> Page {
-    inertia::render("auth/login", props! {})
+    inertia::render("home", props! {})
 }
