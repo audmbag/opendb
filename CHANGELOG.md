@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.0-beta.8](https://github.com/audmbag/opendb/compare/v0.1.0-beta.7...v0.1.0-beta.8) (2026-12-03)
+
+
+### Features
+
+* **install:** remove opendb with opendb uninstall ([aaf275e](https://github.com/audmbag/opendb/commit/aaf275eaad8d87d3ae1aebd9c9c8f13a23d29959))
+
+
+### Bug Fixes
+
+* **ai:** answer a tool call the user rejects without a reason, instead of ending the turn ([5796c9f](https://github.com/audmbag/opendb/commit/5796c9f6047e0ada87ad60346589ad5323d57d2e))
+
 ## [0.1.0-beta.7](https://github.com/audmbag/opendb/compare/v0.1.0-beta.6...v0.1.0-beta.7) (2026-11-26)
 
 
