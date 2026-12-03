@@ -4,6 +4,7 @@ namespace App\Ai\Services;
 
 use App\Ai\Agents\SQLDatabaseAgent;
 use App\Ai\Data\AgentSettings;
+use App\Ai\Support\RejectedToolCalls;
 use App\Models\Project;
 use App\Models\User;
 use App\Repository\ConversationRepository;
@@ -28,7 +29,8 @@ class ConversationTurn
 
     /**
      * Stream the answer of the agent to a message of the user, or to their decisions on the tool calls waiting for
-     * approval. An answer the user stops keeps the steps taken until then, and is saved as interrupted.
+     * approval. A call the user rejects is answered by the agent, which goes on. An answer the user stops keeps the
+     * steps taken until then, and is saved as interrupted.
      *
      * @param  int|null  $regenerateFrom  the position, from 1, of the message of the user to answer again: it is forgotten
      *                                    with everything answered after it
@@ -45,7 +47,7 @@ class ConversationTurn
 
         return new SQLDatabaseAgent($settings->accessMode, Project::firstWhere('id', $conversation->project_id), $settings->model, $settings->effort, $user)
             ->continue($conversation->id, $user)
-            ->stream($input, $attachments, provider: $settings->provider->id, model: $settings->model)
+            ->stream(RejectedToolCalls::answered($input), $attachments, provider: $settings->provider->id, model: $settings->model)
             ->then(function (StreamedAgentResponse $response) use ($conversation): void {
                 if ($response->assistantMessageId !== null && $this->cancellation->isRequested($conversation->id)) {
                     $this->conversationRepository->markCancelled($response->assistantMessageId);
