@@ -218,11 +218,20 @@
         foreach ($junction in @($current, $previous)) {
             if (Test-Path -LiteralPath $junction) { cmd /c rmdir "$junction" | Out-Null }
         }
-        foreach ($folder in @($versionsDir, $binDir)) {
-            if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
-        }
-        if ((Test-Path -LiteralPath $installDir) -and -not (Get-ChildItem -LiteralPath $installDir -Force | Select-Object -First 1)) {
-            Remove-Item -LiteralPath $installDir -Force
+        $quote = { param([string] $text) "'" + ($text -replace "'", "''") + "'" }
+        $removal = @(
+            "foreach (`$folder in @($(& $quote $versionsDir), $(& $quote $binDir))) { if (Test-Path -LiteralPath `$folder) { Remove-Item -LiteralPath `$folder -Recurse -Force } }"
+            "if ((Test-Path -LiteralPath $(& $quote $installDir)) -and -not (Get-ChildItem -LiteralPath $(& $quote $installDir) -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $(& $quote $installDir) -Force }"
+        ) -join "`n"
+        # Run by "opendb uninstall", cmd opens opendb.cmd of bin\ and of the version again once this script ends: removed
+        # now, they would end it on "The batch file cannot be found" and a failure. They go once cmd has quit, by a
+        # process of their own. Run by "irm | iex", nothing of opendb runs: everything goes now.
+        $launcher = if ($env:OPENDB_ROOT) { (Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId } else { $null }
+        if ($launcher) {
+            $script = "Wait-Process -Id $launcher -ErrorAction SilentlyContinue`n$removal"
+            Start-Process -FilePath powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)))
+        } else {
+            Invoke-Expression $removal
         }
 
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
