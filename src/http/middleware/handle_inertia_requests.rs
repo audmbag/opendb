@@ -8,10 +8,14 @@ pub struct HandleInertiaRequests;
 impl inertia::Middleware for HandleInertiaRequests {
     async fn share(&self, request: &Request) -> laravel::Result<Props> {
         let user: Option<User> = request.user().await?;
+        let default_password = match &user {
+            Some(user) => user.uses_default_password(request.session()?).await,
+            None => false,
+        };
 
         Ok(props! {
             name => laravel::config().app.name.clone(),
-            auth => props! { user => user },
+            auth => props! { user => user, defaultPassword => default_password },
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
         })
     }

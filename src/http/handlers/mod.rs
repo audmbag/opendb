@@ -6,3 +6,4 @@ pub mod home;
 pub mod project;
 pub mod project_home;
 pub mod session;
+pub mod settings;

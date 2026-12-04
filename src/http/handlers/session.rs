@@ -21,14 +21,15 @@ pub async fn create() -> Page {
     inertia::render("auth/login", props! {})
 }
 
-pub async fn store(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
+pub async fn store(auth: Auth<User>, session: Session, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
     let Some(user) = auth.validate(&form.name, &form.password).await? else {
         invalid!(failed => "auth.failed");
     };
 
     auth.login(&user).remember(true).await?;
+    User::forget_default_password(&session);
 
-    if user.has_default_password().await {
+    if user.uses_default_password(&session).await {
         inertia::flash("default_password", true)?;
     }
 

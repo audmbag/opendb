@@ -10,5 +10,8 @@ export interface User extends BaseModel<number> {
  */
 export type SharedProps = {
     name: string;
-    auth: { user: User };
+    /**
+     * `defaultPassword`: whether the user still has the password every installation starts with.
+     */
+    auth: { user: User; defaultPassword: boolean };
 };

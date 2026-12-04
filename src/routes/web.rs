@@ -2,7 +2,9 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::{PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
-use crate::http::handlers::{agent_tables, cloning, driver_config, file_tree, home, project, project_home, session};
+use crate::http::handlers::{
+    agent_tables, cloning, driver_config, file_tree, home, project, project_home, session, settings,
+};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -14,6 +16,11 @@ pub fn routes(route: &mut Router) {
         route.post("/logout", session::destroy);
 
         route.get("/", home::show);
+
+        route.prefix("/settings").group(|route| {
+            route.put("/account", settings::update_account);
+            route.get("/about", settings::about);
+        });
 
         route.prefix("/helpers").group(|route| {
             route.get("/database-ms", driver_config::index);

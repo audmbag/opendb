@@ -9,10 +9,12 @@ import {
     FolderOpenIcon,
     FolderPlusIcon,
     FoldersIcon,
+    KeyboardIcon,
     LanguagesIcon,
     LogOutIcon,
     PaletteIcon,
     RefreshCwIcon,
+    Settings2Icon,
     SunMoonIcon,
     UnplugIcon,
 } from 'lucide-react';
@@ -44,6 +46,7 @@ import { useOpenProjectFolder } from '@/hooks/use-project';
 import { useProjectDisconnect } from '@/hooks/use-project-disconnect';
 import { useCreateProject } from '@/hooks/use-project-modal';
 import { useProjectNavigation } from '@/hooks/use-project-navigation';
+import { useSettingsDialog, useSettingsNavItems } from '@/hooks/use-settings-modal';
 import { trans } from '@/lib/i18n';
 import { documentationUrl, REPOSITORY_URL } from '@/lib/links';
 import type { DriverConfig } from '@/types/databases';
@@ -77,6 +80,10 @@ type PaletteCommand = {
 type PaletteGroupType = {
     heading: string;
     commands: PaletteCommand[];
+    /**
+     * Shown only while searching: the sections of the settings would make the list too long otherwise.
+     */
+    searchOnly?: boolean;
 };
 
 /**
@@ -265,6 +272,8 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
     const { page, setPage, toggle } = useCommandModal();
     const [search, setSearch] = useState('');
 
+    const { open: openSettings } = useSettingsDialog();
+    const settingsSections = useSettingsNavItems();
     const createProject = useCreateProject();
     const { appearance, updateAppearance } = useAppearance();
     const { colorTheme, updateColorTheme } = useColorTheme();
@@ -283,7 +292,7 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
         command.action();
     };
 
-    // The settings, the shortcuts and the about section come back with the dialog of the settings.
+    // The settings of the project join the sections of the settings with their dialog.
     const rootGroups: PaletteGroupType[] = [
         {
             heading: t('commands.groups.projects'),
@@ -309,6 +318,19 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
             heading: t('commands.groups.preferences'),
             commands: [
                 {
+                    id: 'settings',
+                    label: t('commands.settings'),
+                    icon: Settings2Icon,
+                    shortcut: ['Ctrl', ','],
+                    action: () => openSettings(),
+                },
+                {
+                    id: 'shortcuts',
+                    label: t('commands.shortcuts'),
+                    icon: KeyboardIcon,
+                    action: () => openSettings('shortcuts'),
+                },
+                {
                     id: 'theme',
                     label: t('commands.theme'),
                     icon: SunMoonIcon,
@@ -330,6 +352,17 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
                     action: () => showPage('language'),
                 },
             ],
+        },
+        {
+            heading: t('commands.groups.settings'),
+            searchOnly: true,
+            commands: settingsSections.map((section) => ({
+                id: `settings-${section.value}`,
+                value: `${section.name} ${t('commands.groups.settings')}`,
+                label: section.name,
+                icon: section.icon,
+                action: () => openSettings(section.value),
+            })),
         },
         {
             heading: t('commands.groups.help'),
@@ -421,7 +454,10 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
     };
 
     const choiceGroup = choiceGroups[page];
-    const groups = page === 'root' ? rootGroups : choiceGroup ? [choiceGroup] : [];
+    const isSearching = search.trim() !== '';
+    const groups = (page === 'root' ? rootGroups : choiceGroup ? [choiceGroup] : []).filter(
+        (group) => !group.searchOnly || isSearching,
+    );
 
     return (
         <Command className="p-0" onKeyDown={handleKeyDown}>

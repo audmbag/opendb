@@ -125,29 +125,44 @@ export const translateMessage = (t: Translator['t'], message: ServerMessage | nu
 };
 
 /**
- * A validation message of the server, which sends the key of its translation in lang/ rather than a text: the field is
- * named by validation.attributes, as Laravel does, or else by its own name.
+ * A validation message of the server, which sends the key of its translation in lang/ rather than a text, or a JSON
+ * `{key, params}` when the message has parameters. The field is named by the key the form gives in `attributeKey`, as a
+ * request names its attributes in Laravel, or else by validation.attributes, or else by its own name.
  */
 export const translateError = (
     t: (key: string, replacements?: Replacements) => string,
     field: string,
     message: string | undefined,
+    attributeKey: string = `validation.attributes.${field}`,
 ): string | undefined => {
     if (message === undefined) {
         return undefined;
     }
 
-    const attributeKey = `validation.attributes.${field}`;
-    const attribute = t(attributeKey);
+    const translatedAttribute = t(attributeKey);
+    const attribute = translatedAttribute === attributeKey ? field : translatedAttribute;
+    const translatable = asTranslatableMessage(message);
 
-    return t(message, { attribute: attribute === attributeKey ? field : attribute });
+    if (translatable) {
+        const params = Array.isArray(translatable.params) ? {} : translatable.params;
+
+        return translateMessage(t, { key: translatable.key, params: { attribute, ...params } });
+    }
+
+    return t(message, { attribute });
 };
 
 /**
- * Every validation message of a form, translated by {@link translateError}. The driver's own errors, which are no keys,
- * stay as they are.
+ * Every validation message of a form, translated by {@link translateError}, with the keys naming its fields. The
+ * driver's own errors, which are no keys, stay as they are.
  */
-export const translateErrors = <T extends Partial<Record<string, string>>>(errors: T): T =>
+export const translateErrors = <T extends Partial<Record<string, string>>>(
+    errors: T,
+    attributeKeys: Partial<Record<keyof T, string>> = {},
+): T =>
     Object.fromEntries(
-        Object.entries(errors).map(([field, message]) => [field, translateError(trans, field, message)]),
+        Object.entries(errors).map(([field, message]) => [
+            field,
+            translateError(trans, field, message, attributeKeys[field as keyof T]),
+        ]),
     ) as T;

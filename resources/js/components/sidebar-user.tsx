@@ -1,21 +1,24 @@
 import { router, usePage } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { EllipsisVertical, LogOutIcon } from 'lucide-react';
+import { CogIcon, EllipsisVertical, LogOutIcon } from 'lucide-react';
 import { useCallback } from 'react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
     DropdownMenu,
     DropdownMenuContent,
+    DropdownMenuGroup,
     DropdownMenuItem,
     DropdownMenuLabel,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar';
+import { useSettingsDialog } from '@/hooks/use-settings-modal';
 import type { SharedProps } from '@/types/models/user';
 
 /**
- * The signed-in user, at the foot of the sidebar, and their menu. The settings come back with their own dialog.
+ * The signed-in user, at the foot of the sidebar, and their menu: the settings and signing out.
  */
 export function SidebarUser() {
     const { t } = useLaravelReactI18n();
@@ -25,6 +28,7 @@ export function SidebarUser() {
             auth: { user },
         },
     } = usePage<SharedProps>();
+    const { open: openSettings } = useSettingsDialog();
 
     const handleLogout = useCallback(() => {
         router.post('/logout');
@@ -66,6 +70,17 @@ export function SidebarUser() {
                                 </div>
                             </div>
                         </DropdownMenuLabel>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                            <DropdownMenuItem onSelect={() => openSettings()}>
+                                <CogIcon />
+                                {t('settings.title')}
+                                <KbdGroup className="ml-auto">
+                                    <Kbd>Ctrl</Kbd>
+                                    <Kbd>,</Kbd>
+                                </KbdGroup>
+                            </DropdownMenuItem>
+                        </DropdownMenuGroup>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem onSelect={handleLogout}>
                             <LogOutIcon />
