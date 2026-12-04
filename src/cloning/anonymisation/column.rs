@@ -202,12 +202,15 @@ impl<'a> ColumnInfo<'a> {
             Category::Binary => &[Keep, Null],
         };
 
+        // A unique column takes no strategy that repeats values: a fixed value, a mask that leaves the same visible
+        // characters, or a fake boolean. A fake value is drawn again when it repeats one.
         candidates
             .iter()
             .copied()
             .filter(|strategy| match strategy {
                 Null => self.nullable(),
-                Static => !self.unique,
+                Static | Mask => !self.unique,
+                Fake => !(self.unique && self.category() == Category::Boolean),
                 _ => true,
             })
             .collect()

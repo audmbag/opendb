@@ -1645,6 +1645,7 @@
     "requests.cloning.anonymisation.method": "The Faker method \":method\" doesn't suit the type of the column \":table.:column\".",
     "requests.cloning.anonymisation.static_value": "The fixed value doesn't suit the type or the size of the column \":table.:column\".",
     "requests.cloning.anonymisation.strategy": "The strategy \":strategy\" doesn't suit the column \":table.:column\".",
+    "requests.cloning.anonymisation.unique": "The column \":table.:column\" is unique, and its fake values keep repeating: widen the bounds or choose another method.",
     "requests.cloning.anonymisation.unknown_column": "The column \":column\" doesn't exist in the table \":table\" of the source database.",
     "requests.cloning.anonymisation.unknown_table": "The table \":table\" doesn't exist in the source database.",
     "requests.cloning.column_transformation": "The transformation of the \":column\" column must be an array.",

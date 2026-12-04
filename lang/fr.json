@@ -1645,6 +1645,7 @@
     "requests.cloning.anonymisation.method": "La méthode Faker « :method » ne convient pas au type de la colonne « :table.:column ».",
     "requests.cloning.anonymisation.static_value": "La valeur fixe ne convient pas au type ou à la taille de la colonne « :table.:column ».",
     "requests.cloning.anonymisation.strategy": "La stratégie « :strategy » ne convient pas à la colonne « :table.:column ».",
+    "requests.cloning.anonymisation.unique": "La colonne « :table.:column » est unique, et ses valeurs inventées se répètent : élargissez les bornes ou choisissez une autre méthode.",
     "requests.cloning.anonymisation.unknown_column": "La colonne « :column » n'existe pas dans la table « :table » de la base source.",
     "requests.cloning.anonymisation.unknown_table": "La table « :table » n'existe pas dans la base source.",
     "requests.cloning.column_transformation": "La transformation de la colonne « :column » doit être un tableau.",

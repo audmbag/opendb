@@ -6,6 +6,7 @@ import { formatElapsed } from '@/components/cloning/cloning-progress-details';
 import Modal from '@/components/modals/modal';
 import { Badge } from '@/components/reui/badge';
 import { Muted } from '@/components/typograpfy/typography';
+import { translateMessage } from '@/lib/i18n';
 import { numberFormatter } from '@/lib/intl';
 import { cn } from '@/lib/utils';
 
@@ -121,7 +122,7 @@ export default function CloningReportModal({ report, onClose }: Props) {
                                 icon={line.icon}
                                 tone={line.tone}
                                 message={t(line.message, { table: table.name, rows: format(table.rows) })}
-                                detail={table.error}
+                                detail={table.error && translateMessage(t, table.error)}
                             />
                         );
                     })}

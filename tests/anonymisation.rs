@@ -118,8 +118,8 @@ async fn the_personal_data_of_the_source_is_recognized(app: Application) -> lara
     assert_eq!(email["detectedMatcher"]["key"], "email_address");
     assert_eq!(email["strategy"], "fake");
     assert_eq!(email["fakerMethod"], "regexify");
-    // A unique column takes no fixed value, and a NOT NULL one no null.
-    assert_eq!(email["options"], json!(["keep", "fake", "hash", "mask"]));
+    // A unique column takes no fixed value nor mask, and a NOT NULL one no null.
+    assert_eq!(email["options"], json!(["keep", "fake", "hash"]));
     assert_eq!(name["fakerMethod"], "name");
     assert_eq!(name["suggestedFakerMethod"]["fakerMethod"], "name");
     // An integer primary key is remapped, and the foreign keys that reference it follow.
@@ -244,9 +244,13 @@ async fn a_transformation_its_column_refuses_stops_the_cloning_before_it_starts(
     let url = format!("/projects/{}/save-with-cloning", config.project_id);
 
     for (tables, field) in [
-        // A fixed value would break the unique index.
+        // A fixed value, or a mask, would repeat values in the unique index.
         (
             json!({ "customers": { "email": { "strategy": "static", "value": "x@example.org" } } }),
+            "anonymisation.tables.customers.email",
+        ),
+        (
+            json!({ "customers": { "email": { "strategy": "mask", "visibleChars": 1, "maskChar": "*", "preserveFormat": false } } }),
             "anonymisation.tables.customers.email",
         ),
         // A name doesn't fit in a date.
@@ -412,6 +416,124 @@ async fn the_remapped_keys_are_renewed_and_the_foreign_keys_follow_them(app: App
             .as_deref()
             .is_some_and(|uuid| uuid.len() == 36 && &uuid[14..15] == "4" && !uuid.starts_with("00000000-"))
     }));
+
+    let _ = std::fs::remove_file(&source.database);
+    let _ = std::fs::remove_file(&target.database);
+
+    Ok(())
+}
+
+/// A league of 60 players, each with a unique nickname and a unique number within their team.
+async fn league() -> laravel::Result<ConnectionSettings> {
+    let settings = sqlite("league");
+    let mut database = open(&settings, true).await?;
+
+    for statement in [
+        "create table players (id integer primary key, nickname varchar(4) not null unique, \
+         team varchar(10) not null, number integer not null, unique (team, number))",
+        "insert into players (id, nickname, team, number) \
+         with recursive n(i) as (select 1 union all select i + 1 from n where i < 60) \
+         select i, 'p' || i, 'team' || (i % 2), i from n",
+    ] {
+        database.execute(statement).await?;
+    }
+
+    database.close().await;
+
+    Ok(settings)
+}
+
+#[laravel::test]
+async fn the_fake_values_of_a_unique_index_stay_distinct(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let source = league().await?;
+    let target = sqlite("league_clone");
+    let config = project_on(&source).await?;
+
+    app.post(format!("/projects/{}/save-with-cloning", config.project_id))
+        .acting_as(&user)
+        .json(json!({
+            "cloningId": "league",
+            "cloningDriverConfig": { "driver_id": "sqlite", "database": target.database, "create_database_if_not_exists": true },
+            "anonymisation": {
+                "automatic": true,
+                "locale": "fr",
+                "tables": {
+                    "players": {
+                        // 26 letters for 60 players: the draws run out, then the nicknames are numbered.
+                        "nickname": { "strategy": "fake", "fakerMethod": "bothify", "fakerArguments": ["?"] },
+                        // 40 numbers for the 30 players of each team.
+                        "number": { "strategy": "fake", "fakerMethod": "numberBetween", "fakerArguments": [1, 40] },
+                    },
+                },
+            },
+        }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "success");
+
+    let players = rows(&target, "select nickname, team, cast(number as text) from players").await?;
+    let nicknames: std::collections::HashSet<String> = players
+        .iter()
+        .map(|row| row[0].clone().unwrap().to_lowercase())
+        .collect();
+    let numbers: std::collections::HashSet<(String, String)> = players
+        .iter()
+        .map(|row| (row[1].clone().unwrap(), row[2].clone().unwrap()))
+        .collect();
+
+    assert_eq!(players.len(), 60);
+    assert_eq!(nicknames.len(), 60);
+    assert!(nicknames.iter().all(|nickname| nickname.chars().count() <= 4));
+    assert_eq!(numbers.len(), 60);
+    assert!(
+        numbers
+            .iter()
+            .all(|(_, number)| (1..=40).contains(&number.parse::<i64>().unwrap()))
+    );
+
+    let _ = std::fs::remove_file(&source.database);
+    let _ = std::fs::remove_file(&target.database);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_unique_index_that_runs_out_of_fake_values_fails_its_table(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let source = league().await?;
+    let target = sqlite("league_short");
+    let config = project_on(&source).await?;
+
+    let response = app
+        .post(format!("/projects/{}/save-with-cloning", config.project_id))
+        .acting_as(&user)
+        .json(json!({
+            "cloningId": "league-short",
+            "cloningDriverConfig": { "driver_id": "sqlite", "database": target.database, "create_database_if_not_exists": true },
+            "anonymisation": {
+                "automatic": true,
+                "locale": "en",
+                "tables": {
+                    // 10 numbers can't number the 30 players of a team.
+                    "players": { "number": { "strategy": "fake", "fakerMethod": "numberBetween", "fakerArguments": [1, 10] } },
+                },
+            },
+        }))
+        .await;
+
+    response
+        .assert_ok()
+        .assert_json_path("report.tables.0.status", "failed")
+        .assert_json_path_where("report.tables.0.error", |error: String| {
+            let error: Value = serde_json::from_str(&error).unwrap();
+
+            error["key"] == "requests.cloning.anonymisation.unique"
+                && error["params"]["table"] == "players"
+                && error["params"]["column"] == "team, number"
+        });
+
+    assert!(rows(&target, "select id from players").await?.is_empty());
 
     let _ = std::fs::remove_file(&source.database);
     let _ = std::fs::remove_file(&target.database);

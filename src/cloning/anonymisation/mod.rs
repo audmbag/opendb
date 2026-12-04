@@ -7,7 +7,10 @@ pub mod matchers;
 mod proposal;
 pub mod remapping;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+
+use laravel::str::Str;
 
 use md5::Md5;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,16 @@ use faker::{Fake, FakerMethod, Generator, Locale};
 use remapping::{KeyKind, KeyMap};
 
 pub use proposal::{Proposal, propose};
+
+/// How many times a fake value that repeats one of a unique index is drawn again, before a number is added to it.
+const UNIQUE_DRAWS: usize = 50;
+
+/// The draws once a row had to be numbered: the method has given most of its values, and drawing again rarely finds
+/// a new one.
+const SATURATED_DRAWS: usize = 3;
+
+/// How many numbered values are tried, once the draws repeat, before the cloning gives up on the index.
+const UNIQUE_NUMBERS: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,6 +136,8 @@ pub enum Reason {
     HashLength,
     StaticValue,
     MaskChar,
+    /// The column can't take as many distinct values as its unique index needs, such as a narrow range of numbers.
+    Unique,
 }
 
 #[derive(Debug)]
@@ -160,6 +175,7 @@ impl AnonymisationError {
             Reason::HashLength => ("hash_length", json!({})),
             Reason::StaticValue => ("static_value", json!({})),
             Reason::MaskChar => ("mask_char", json!({})),
+            Reason::Unique => ("unique", json!({})),
         };
         let mut params = json!({ "table": self.table, "column": self.column.clone().unwrap_or_default() });
 
@@ -241,6 +257,12 @@ impl Rule {
         }))
     }
 
+    /// Whether the values it gives stay as distinct as those of the source: a hash does, and a null is never repeated
+    /// in a unique index. A fake value, a mask and a fixed value may repeat.
+    fn keeps_distinct(&self) -> bool {
+        matches!(self, Rule::Null | Rule::Hash(_))
+    }
+
     /// The value of the copy. A null stays null: there is nothing to hide, and no data to invent.
     fn apply(&self, value: Value, generator: &mut Generator, salt: &str) -> Value {
         if value == Value::Null {
@@ -275,6 +297,26 @@ fn text(value: Value) -> String {
         Value::Text(text) => text,
         Value::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
     }
+}
+
+/// A fake text made distinct by a number, before the `@` of an email address, within the length of its column; none if
+/// the number alone doesn't fit.
+fn numbered(text: &str, number: u64, max_length: Option<usize>) -> Option<String> {
+    let suffix = number.to_string();
+    let (head, tail) = text.split_at(text.find('@').unwrap_or(text.len()));
+    let fits = |length: usize| max_length.is_none_or(|max| length <= max);
+    let (head, tail) = match fits(suffix.len() + tail.chars().count()) {
+        true => (head, tail),
+        false => (text, ""),
+    };
+
+    if !fits(suffix.len()) {
+        return None;
+    }
+
+    let room = max_length.map_or(usize::MAX, |max| max - suffix.len() - tail.chars().count());
+
+    Some(format!("{}{suffix}{tail}", head.chars().take(room).collect::<String>()))
 }
 
 /// The value hidden after its first `visible` characters. Keeping its format keeps the characters other than letters
@@ -381,6 +423,8 @@ pub struct Anonymiser {
     /// The columns that take the new values of a remapped key, by table: the key itself, and the foreign keys that
     /// reference it, with the table of the key.
     remapped_columns: HashMap<String, Vec<(String, String)>>,
+    /// The columns of the unique indexes whose values a transformation may repeat, by table.
+    unique_indexes: HashMap<String, Vec<Vec<String>>>,
     generator: Generator,
     /// The salt of the hashes: one value hashes the same throughout the cloning, but not from one cloning to another.
     salt: String,
@@ -454,6 +498,28 @@ impl Anonymiser {
             }
         }
 
+        let mut unique_indexes: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+
+        for (table_name, rules) in &tables {
+            let Some(table) = schema.table(table_name) else {
+                continue;
+            };
+            let repeats = |column: &String| {
+                rules
+                    .iter()
+                    .any(|(name, rule): &(String, Rule)| name == column && !rule.keeps_distinct())
+            };
+
+            for index in table.indexes.iter().filter(|index| index.unique) {
+                if index.columns.iter().any(repeats) {
+                    unique_indexes
+                        .entry(table_name.clone())
+                        .or_default()
+                        .push(index.columns.clone());
+                }
+            }
+        }
+
         let salt: [u8; 32] = fake::rand::random();
 
         Ok(Self {
@@ -461,6 +527,7 @@ impl Anonymiser {
             remapped,
             keys: HashMap::new(),
             remapped_columns,
+            unique_indexes,
             generator: Generator::new(request.locale),
             salt: salt.iter().map(|byte| format!("{byte:02x}")).collect(),
         })
@@ -500,34 +567,177 @@ impl Anonymiser {
             .filter_map(|(column, key_table)| position(column).zip(self.keys.get(key_table)))
             .collect();
 
+        let hasher = RandomState::new();
+        let uniques: Vec<UniqueValues> = self
+            .unique_indexes
+            .get(table)
+            .into_iter()
+            .flatten()
+            .filter_map(|names| {
+                let positions = names.iter().map(|name| position(name)).collect::<Option<Vec<_>>>()?;
+
+                Some(UniqueValues {
+                    names: names.clone(),
+                    positions,
+                    seen: HashSet::new(),
+                    hasher: hasher.clone(),
+                })
+            })
+            .collect();
+
         (!rules.is_empty() || !keys.is_empty()).then(|| RowAnonymiser {
+            table: table.to_owned(),
             rules,
             keys,
+            uniques,
+            number: 0,
+            draws: UNIQUE_DRAWS,
             generator: &mut self.generator,
             salt: &self.salt,
         })
     }
 }
 
+/// The values a unique index of the copy already holds, as a hash of each: two values that the target may take as
+/// equal, as a case and accent insensitive collation does, hash the same. Two different values rarely do, and then
+/// only draw again.
+struct UniqueValues {
+    names: Vec<String>,
+    positions: Vec<usize>,
+    seen: HashSet<u64>,
+    hasher: RandomState,
+}
+
+impl UniqueValues {
+    /// The hash of the row's values in the index; none if one of them is null, which no unique index compares.
+    fn key(&self, values: &[Value]) -> Option<u64> {
+        let mut hasher = self.hasher.build_hasher();
+
+        for position in &self.positions {
+            match &values[*position] {
+                Value::Null => return None,
+                Value::Text(text) => text.trim_end().ascii().to_lowercase().hash(&mut hasher),
+                Value::Bytes(bytes) => bytes.hash(&mut hasher),
+                Value::Bool(value) => i64::from(*value).to_string().hash(&mut hasher),
+                Value::Int(value) => value.to_string().hash(&mut hasher),
+                Value::Float(value) => value.to_string().hash(&mut hasher),
+            }
+        }
+
+        Some(hasher.finish())
+    }
+}
+
 pub struct RowAnonymiser<'a> {
+    table: String,
     rules: Vec<(usize, &'a Rule)>,
     keys: Vec<(usize, &'a KeyMap)>,
+    uniques: Vec<UniqueValues>,
+    /// The last number given to a fake value to make it distinct.
+    number: u64,
+    /// How many times a repeated fake value is drawn again before it is numbered.
+    draws: usize,
     generator: &'a mut Generator,
     salt: &'a str,
 }
 
 impl RowAnonymiser<'_> {
-    pub fn apply(&mut self, values: &mut [Value]) {
+    /// Transform the row. Its unique indexes keep distinct values: a fake value that repeats one is drawn again, then
+    /// numbered; the error names the index whose values run out.
+    pub fn apply(&mut self, values: &mut [Value]) -> Result<(), AnonymisationError> {
         for (index, map) in &self.keys {
             let value = std::mem::replace(&mut values[*index], Value::Null);
 
             values[*index] = map.apply(value);
         }
 
+        let originals: Vec<Value> = match self.uniques.is_empty() {
+            true => Vec::new(),
+            false => self.rules.iter().map(|(index, _)| values[*index].clone()).collect(),
+        };
+
         for (index, rule) in &self.rules {
             let value = std::mem::replace(&mut values[*index], Value::Null);
 
             values[*index] = rule.apply(value, self.generator, self.salt);
+        }
+
+        match self.uniques.is_empty() {
+            true => Ok(()),
+            false => self.keep_unique(values, &originals),
+        }
+    }
+
+    fn keep_unique(&mut self, values: &mut [Value], originals: &[Value]) -> Result<(), AnonymisationError> {
+        let last = UNIQUE_DRAWS + UNIQUE_NUMBERS;
+
+        for attempt in 0..=last {
+            let keys: Vec<Option<u64>> = self.uniques.iter().map(|unique| unique.key(values)).collect();
+            let repeated: Vec<usize> = (0..self.uniques.len())
+                .filter(|&unique| keys[unique].is_some_and(|key| self.uniques[unique].seen.contains(&key)))
+                .collect();
+
+            if repeated.is_empty() {
+                for (unique, key) in self.uniques.iter_mut().zip(keys) {
+                    unique.seen.extend(key);
+                }
+
+                return Ok(());
+            }
+
+            if attempt == last {
+                return Err(self.unique_error(repeated[0]));
+            }
+
+            if attempt == self.draws {
+                self.draws = SATURATED_DRAWS;
+            }
+
+            let numbering = attempt >= self.draws;
+            let mut changed = false;
+
+            for (position, &(index, rule)) in self.rules.iter().enumerate() {
+                if !repeated
+                    .iter()
+                    .any(|&unique| self.uniques[unique].positions.contains(&index))
+                {
+                    continue;
+                }
+
+                let Rule::Fake { max_length, .. } = rule else {
+                    continue;
+                };
+                let drawn = rule.apply(originals[position].clone(), self.generator, self.salt);
+
+                values[index] = match (numbering, drawn) {
+                    (false, drawn) => drawn,
+                    (true, Value::Text(text)) => {
+                        self.number += 1;
+
+                        match numbered(&text, self.number, *max_length) {
+                            Some(text) => Value::Text(text),
+                            None => continue,
+                        }
+                    }
+                    // Only a text takes a number: other values are drawn until the attempts run out.
+                    (true, drawn) => drawn,
+                };
+                changed = true;
+            }
+
+            if !changed {
+                return Err(self.unique_error(repeated[0]));
+            }
+        }
+
+        unreachable!("the last attempt returns")
+    }
+
+    fn unique_error(&self, unique: usize) -> AnonymisationError {
+        AnonymisationError {
+            table: self.table.clone(),
+            column: Some(self.uniques[unique].names.join(", ")),
+            reason: Reason::Unique,
         }
     }
 }
@@ -541,6 +751,22 @@ mod tests {
         assert_eq!(mask("06-12-34-56-78", 2, '*', true), "06-**-**-**-**");
         assert_eq!(mask("Hélène", 2, '#', false), "Hé####");
         assert_eq!(mask("ab", 4, '*', false), "ab");
+    }
+
+    #[test]
+    fn a_number_makes_a_fake_text_distinct_within_its_column() {
+        assert_eq!(numbered("Dupont", 12, None).as_deref(), Some("Dupont12"));
+        assert_eq!(
+            numbered("jean@example.org", 3, None).as_deref(),
+            Some("jean3@example.org")
+        );
+        assert_eq!(
+            numbered("jean@example.org", 3, Some(16)).as_deref(),
+            Some("jea3@example.org")
+        );
+        assert_eq!(numbered("jean@example.org", 3, Some(6)).as_deref(), Some("jean@3"));
+        assert_eq!(numbered("Zoé", 7, Some(3)).as_deref(), Some("Zo7"));
+        assert_eq!(numbered("ab", 1234, Some(3)), None);
     }
 
     #[test]

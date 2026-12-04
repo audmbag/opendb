@@ -184,7 +184,9 @@ async fn copy_rows(
                     .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
                 if let Some(anonymiser) = anonymiser.as_mut() {
-                    anonymiser.apply(&mut values);
+                    anonymiser
+                        .apply(&mut values)
+                        .map_err(|error| CopyError::Failed(error.message()))?;
                 }
 
                 batch.push(writer.convert(values, source_family));
