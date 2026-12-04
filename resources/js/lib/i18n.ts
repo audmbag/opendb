@@ -142,3 +142,12 @@ export const translateError = (
 
     return t(message, { attribute: attribute === attributeKey ? field : attribute });
 };
+
+/**
+ * Every validation message of a form, translated by {@link translateError}. The driver's own errors, which are no keys,
+ * stay as they are.
+ */
+export const translateErrors = <T extends Partial<Record<string, string>>>(errors: T): T =>
+    Object.fromEntries(
+        Object.entries(errors).map(([field, message]) => [field, translateError(trans, field, message)]),
+    ) as T;
