@@ -522,6 +522,279 @@ async fn each_engine_remaps_its_keys_into_each_engine(_app: Application) -> lara
     Ok(())
 }
 
+/// A ledger of each engine, with what each engine writes in its own SQL: generated columns, checks, an enum, a view
+/// and a trigger. The share of an order divides two numbers, which each engine computes in its own way.
+fn ledger_statements(driver: Driver) -> Vec<String> {
+    let mut statements: Vec<String> = match driver {
+        Driver::Mysql | Driver::Mariadb => vec![
+            "create table customers (id int auto_increment primary key, first_name varchar(50) not null, \
+             last_name varchar(50) not null, status enum('active','closed') not null default 'active', \
+             full_name varchar(101) generated always as (concat(first_name, ' ', last_name)) stored, \
+             constraint customers_name_check check (first_name <> ''))"
+                .into(),
+            "create table orders (id int auto_increment primary key, customer_id int not null, quantity int not null, \
+             price decimal(8,2) not null, total decimal(10,2) generated always as (price * quantity) virtual, \
+             share decimal(10,4) generated always as (price / quantity) virtual, \
+             constraint orders_quantity_check check (quantity > 0), \
+             constraint orders_customer_id_foreign foreign key (customer_id) references customers (id))"
+                .into(),
+            "create table audit (id int auto_increment primary key, order_id int not null)".into(),
+            "create trigger orders_audit after insert on orders for each row \
+             insert into audit (order_id) values (new.id)"
+                .into(),
+        ],
+        Driver::Pgsql => vec![
+            "create type customer_status as enum ('active', 'closed')".into(),
+            "create table customers (id serial primary key, first_name varchar(50) not null, \
+             last_name varchar(50) not null, status customer_status not null default 'active', \
+             full_name varchar(101) generated always as (first_name || ' ' || last_name) stored, \
+             constraint customers_name_check check (first_name <> ''))"
+                .into(),
+            "create table orders (id serial primary key, customer_id int not null references customers (id), \
+             quantity int not null, price numeric(8,2) not null, \
+             total numeric(10,2) generated always as (price * quantity) stored, \
+             share numeric(10,4) generated always as (price / quantity) stored, \
+             constraint orders_quantity_check check (quantity > 0))"
+                .into(),
+            "create table audit (id serial primary key, order_id int not null)".into(),
+            "create function orders_audit() returns trigger language plpgsql as $$ \
+             begin insert into audit (order_id) values (new.id); return new; end $$"
+                .into(),
+            "create trigger orders_audit after insert on orders for each row execute function orders_audit()".into(),
+        ],
+        Driver::Sqlite => vec![
+            "create table customers (id integer primary key autoincrement, first_name varchar(50) not null, \
+             last_name varchar(50) not null, \
+             status varchar(10) not null default 'active' check (status in ('active', 'closed')), \
+             full_name varchar(101) generated always as (first_name || ' ' || last_name) stored, \
+             constraint customers_name_check check (first_name <> ''))"
+                .into(),
+            "create table orders (id integer primary key autoincrement, customer_id integer not null, \
+             quantity integer not null, price numeric(8,2) not null, \
+             total numeric(10,2) generated always as (price * quantity) virtual, \
+             share numeric(10,4) generated always as (price / quantity) virtual, \
+             constraint orders_quantity_check check (quantity > 0), \
+             foreign key (customer_id) references customers (id))"
+                .into(),
+            "create table audit (id integer primary key autoincrement, order_id integer not null)".into(),
+            "create trigger orders_audit after insert on orders begin \
+             insert into audit (order_id) values (new.id); end"
+                .into(),
+        ],
+    };
+
+    statements.extend([
+        "insert into customers (first_name, last_name, status) values ('Ada', 'Lovelace', 'active'), \
+         ('Alan', 'Turing', 'closed')"
+            .into(),
+        "insert into orders (customer_id, quantity, price) values (1, 2, 12.50), (1, 4, 3.00), (2, 3, 10.00)".into(),
+        "create view big_orders as select o.id, c.full_name, o.total from orders o \
+         join customers c on c.id = o.customer_id where o.quantity > 2"
+            .into(),
+    ]);
+
+    statements
+}
+
+async fn ledger(driver: Driver) -> laravel::Result<ConnectionSettings> {
+    let settings = server(driver, &unique_name("ledger"));
+    let mut database = open(&settings, true).await?;
+
+    for statement in ledger_statements(driver) {
+        database.execute(&statement).await?;
+    }
+
+    database.close().await;
+
+    Ok(settings)
+}
+
+/// The numbers of a query, whatever the engine writes them as.
+async fn numbers(database: &mut Database, sql: &str) -> laravel::Result<Vec<Option<f64>>> {
+    Ok(texts(database, sql)
+        .await?
+        .into_iter()
+        .map(|row| row[0].as_deref().and_then(|value| value.parse().ok()))
+        .collect())
+}
+
+/// Clone the ledger of `source` into a new database of `target`, then check what the target makes of its
+/// expressions. With an anonymisation of the orders, a share the target can't compute is left empty.
+async fn clone_ledger_and_check(source: Driver, target: Driver, anonymised: bool) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let source_settings = ledger(source).await?;
+    let target_settings = server(target, &unique_name("ledger_clone"));
+    let request = CloningRequest {
+        source: source_settings.clone(),
+        target: target_settings.clone(),
+        create_database: true,
+        options: CloningOptions::default(),
+        excluded: Vec::new(),
+        anonymisation: anonymised.then(|| AnonymisationRequest {
+            tables: [(
+                "orders".to_owned(),
+                [(
+                    "price".to_owned(),
+                    serde_json::json!({ "strategy": "static", "value": "1.00" }),
+                )]
+                .into(),
+            )]
+            .into(),
+            ..AnonymisationRequest::default()
+        }),
+    };
+
+    let report = clone_database(&request, &tunnels, &CloningProgress::detached()).await;
+    let checked = async {
+        let report = report.map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let pair = format!("{source:?} → {target:?}");
+        let family = Family::of(target);
+        let same_family = Family::of(source) == family;
+        let has_warning = |key: &str| report.warnings.iter().any(|warning| warning.contains(key));
+
+        assert!(
+            report
+                .tables
+                .iter()
+                .all(|table| table.status == TableStatus::Transferred),
+            "{pair}: {report:#?}"
+        );
+
+        let mut clone = open(&target_settings, false).await?;
+
+        // The trigger ran in the source only: the cloning doesn't run it on the copied rows.
+        assert_eq!(count(&mut clone, "audit").await?, 3, "{pair}");
+
+        let full_names = format!("select {} from customers order by id", as_text(family, "full_name"));
+        let totals = format!("select {} from orders order by id", as_text(family, "total"));
+        let shares = format!("select {} from orders order by id", as_text(family, "share"));
+
+        assert_eq!(
+            texts(&mut clone, &full_names).await?,
+            [[Some("Ada Lovelace".to_owned())], [Some("Alan Turing".to_owned())]],
+            "{pair}"
+        );
+
+        let price = if anonymised { [1.0, 1.0, 1.0] } else { [12.5, 3.0, 10.0] };
+
+        assert_eq!(
+            numbers(&mut clone, &totals).await?,
+            [Some(price[0] * 2.0), Some(price[1] * 4.0), Some(price[2] * 3.0)],
+            "{pair}"
+        );
+
+        // Each engine divides in its own way: another one gets the source's shares, or none when the prices are
+        // hidden.
+        let shares = numbers(&mut clone, &shares).await?;
+        let mut original = open(&source_settings, false).await?;
+        let source_shares = format!(
+            "select {} from orders order by id",
+            as_text(Family::of(source), "share")
+        );
+        let source_shares = numbers(&mut original, &source_shares).await?;
+        let hundredths = |values: &[Option<f64>]| -> Vec<Option<i64>> {
+            values
+                .iter()
+                .map(|value| value.map(|value| (value * 100.0).round() as i64))
+                .collect()
+        };
+
+        original.close().await;
+
+        match anonymised {
+            false => assert_eq!(hundredths(&shares), hundredths(&source_shares), "{pair}"),
+            true => {
+                assert_eq!(shares, [None, None, None], "{pair}");
+                assert!(has_warning("generated_emptied"), "{pair}: {:?}", report.warnings);
+            }
+        }
+
+        assert_eq!(
+            same_family,
+            !has_warning("generated_copied") && !has_warning("generated_emptied"),
+            "{pair}: {:?}",
+            report.warnings
+        );
+        assert_eq!(
+            texts(
+                &mut clone,
+                &format!("select {} from big_orders", as_text(family, "count(*)"))
+            )
+            .await?,
+            [[Some("2".to_owned())]],
+            "{pair}"
+        );
+
+        // The target computes the generated columns of a new row, and refuses what the checks and the enum refuse.
+        clone
+            .execute("insert into customers (first_name, last_name) values ('Grace', 'Hopper')")
+            .await?;
+        assert_eq!(
+            texts(
+                &mut clone,
+                &format!(
+                    "select {} from customers where first_name = 'Grace'",
+                    as_text(family, "full_name")
+                )
+            )
+            .await?,
+            [[Some("Grace Hopper".to_owned())]],
+            "{pair}"
+        );
+
+        for refused in [
+            "insert into customers (first_name, last_name) values ('', 'Nobody')",
+            "insert into customers (first_name, last_name, status) values ('Bob', 'Smith', 'lost')",
+            "insert into orders (customer_id, quantity, price) values (1, 0, 1.00)",
+        ] {
+            assert!(clone.execute(refused).await.is_err(), "{pair}: {refused}");
+        }
+
+        clone
+            .execute("insert into orders (customer_id, quantity, price) values (2, 1, 5.00)")
+            .await?;
+
+        match same_family {
+            true => assert_eq!(count(&mut clone, "audit").await?, 4, "{pair}"),
+            false => {
+                assert_eq!(count(&mut clone, "audit").await?, 3, "{pair}");
+                assert!(has_warning("trigger_skipped"), "{pair}: {:?}", report.warnings);
+            }
+        }
+
+        clone.close().await;
+
+        Ok::<_, laravel::Error>(())
+    }
+    .await;
+
+    drop_database(&source_settings).await;
+    drop_database(&target_settings).await;
+
+    checked
+}
+
+#[laravel::test]
+async fn a_sqlite_database_keeps_its_expressions_views_and_triggers(_app: Application) -> laravel::Result<()> {
+    clone_ledger_and_check(Driver::Sqlite, Driver::Sqlite, false).await
+}
+
+#[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
+async fn each_engine_writes_the_expressions_of_each_engine(_app: Application) -> laravel::Result<()> {
+    let drivers = [Driver::Mysql, Driver::Mariadb, Driver::Pgsql, Driver::Sqlite];
+
+    for source in drivers {
+        for target in drivers {
+            println!("{source:?} → {target:?}");
+            clone_ledger_and_check(source, target, false).await?;
+        }
+    }
+
+    clone_ledger_and_check(Driver::Pgsql, Driver::Mysql, true).await?;
+    clone_ledger_and_check(Driver::Mysql, Driver::Sqlite, true).await
+}
+
 #[laravel::test]
 async fn the_options_decide_what_happens_to_the_target_and_to_the_tables_left_out(
     _app: Application,

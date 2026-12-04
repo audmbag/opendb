@@ -549,6 +549,11 @@ impl Anonymiser {
         Ok(())
     }
 
+    /// Whether the cloning changes values of the table, by a transformation or a remapped key.
+    pub fn transforms(&self, table: &str) -> bool {
+        self.tables.contains_key(table) || self.remapped_columns.contains_key(table)
+    }
+
     /// The transformation of the rows of a table, whose columns are read in this order; none if it keeps them all.
     pub fn rows<'a>(&'a mut self, table: &str, columns: &[&str]) -> Option<RowAnonymiser<'a>> {
         let position = |column: &str| columns.iter().position(|name| *name == column);

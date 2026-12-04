@@ -79,13 +79,15 @@ fn select_expression(family: Family, column: &ColumnSchema) -> String {
     }
 }
 
-/// The columns of the source the target has too, in the order of the source, with the target's own.
+/// The columns of the source the target has too, in the order of the source, with the target's own. A generated column
+/// of the source is copied into a column the target doesn't compute.
 pub fn shared_columns<'a>(
     source_table: &'a TableSchema,
     target_table: &'a TableSchema,
 ) -> Vec<(&'a ColumnSchema, &'a ColumnSchema)> {
     source_table
-        .stored_columns()
+        .columns
+        .iter()
         .filter_map(|column| {
             target_table
                 .stored_columns()
@@ -95,18 +97,17 @@ pub fn shared_columns<'a>(
         .collect()
 }
 
-/// Copy the rows of the table, transformed by the anonymisation if it changes some of its columns. The rows the
+/// Copy the rows of the given columns of the table, transformed by the anonymisation if it changes some of them. The rows the
 /// target had are deleted first, in the same transaction.
 pub async fn copy_table(
     source: &mut Database,
     target: &mut Database,
     source_table: &TableSchema,
     target_table: &TableSchema,
+    columns: &[(&ColumnSchema, &ColumnSchema)],
     anonymiser: Option<RowAnonymiser<'_>>,
     progress: &CloningProgress,
 ) -> Result<u64, CopyError> {
-    let columns = shared_columns(source_table, target_table);
-
     target.execute("begin").await?;
 
     let copied = copy_rows(
@@ -114,7 +115,7 @@ pub async fn copy_table(
         target,
         source_table,
         target_table,
-        &columns,
+        columns,
         anonymiser,
         progress,
     )

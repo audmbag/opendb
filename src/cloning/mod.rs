@@ -5,6 +5,7 @@ pub mod anonymisation;
 pub mod connection;
 pub mod copy;
 pub mod ddl;
+pub mod expression;
 pub mod progress;
 pub mod schema;
 
@@ -13,13 +14,15 @@ use std::time::Instant;
 
 use laravel::db::sqlx;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
 
 use crate::cloning::anonymisation::{AnonymisationError, AnonymisationRequest, Anonymiser};
 use crate::cloning::connection::{Database, quote};
 use crate::cloning::copy::CopyError;
-use crate::cloning::ddl::Dialects;
+use crate::cloning::ddl::{Dialects, TableExtras, literal};
+use crate::cloning::expression::Translator;
 use crate::cloning::progress::{CloningProgress, Phase};
-use crate::cloning::schema::{DatabaseSchema, Family, TableSchema};
+use crate::cloning::schema::{DatabaseSchema, Family, ForeignKeySchema, TableSchema, TriggerSchema, ViewSchema};
 use crate::models::{ConnectionError, ConnectionSettings};
 use crate::ssh::Tunnels;
 
@@ -227,6 +230,9 @@ struct Cloning<'a> {
     anonymiser: Option<Anonymiser>,
     reports: Vec<TableReport>,
     warnings: Vec<String>,
+    /// The checks added once the rows are copied, which they might refuse otherwise: their table, name and
+    /// expression in the target's SQL.
+    checks: Vec<(String, String, String)>,
 }
 
 impl<'a> Cloning<'a> {
@@ -251,7 +257,19 @@ impl<'a> Cloning<'a> {
             anonymiser,
             reports: Vec::new(),
             warnings: Vec::new(),
+            checks: Vec::new(),
         }
+    }
+
+    /// A warning the page translates: a key of `cloning.warnings` and its parameters.
+    fn warn(&mut self, key: &str, params: Json) {
+        self.warnings
+            .push(json!({ "key": format!("cloning.warnings.{key}"), "params": params }).to_string());
+    }
+
+    /// Why an expression isn't written in the target: it has no translation known to compute the same value there.
+    fn not_portable(&self) -> Json {
+        json!({ "key": "cloning.warnings.not_portable", "params": { "engine": self.request.target.driver.name() } })
     }
 
     fn check_cancelled(&self) -> Result<(), CloningError> {
@@ -329,6 +347,10 @@ impl<'a> Cloning<'a> {
 
         if !stopped {
             self.add_foreign_keys(&cloned, &created, &target_schema).await;
+            self.add_checks(&created).await;
+            self.check_cancelled()?;
+            self.create_views(&source_schema.views).await;
+            self.create_triggers(&source_schema.triggers, &created).await;
         }
 
         let order: HashMap<&str, usize> = source_schema
@@ -353,7 +375,12 @@ impl<'a> Cloning<'a> {
             Family::Sqlite => &[],
         };
         let mut target: Vec<&str> = match self.target.family() {
-            Family::Mysql => vec!["set time_zone = '+00:00'", "set foreign_key_checks = 0"],
+            // `||` joins texts in the expressions translated from the other engines: MySQL keeps it as `concat`.
+            Family::Mysql => vec![
+                "set time_zone = '+00:00'",
+                "set foreign_key_checks = 0",
+                "set session sql_mode = concat(@@session.sql_mode, ',PIPES_AS_CONCAT')",
+            ],
             Family::Postgres => vec!["set time zone 'UTC'", "set synchronous_commit = off"],
             Family::Sqlite => vec!["pragma synchronous = off", "pragma foreign_keys = off"],
         };
@@ -419,7 +446,7 @@ impl<'a> Cloning<'a> {
                     self.align_table(table, existing).await;
                     Ok(())
                 }
-                None if same_engine => self.copy_definition(table).await,
+                None if same_engine => self.copy_definition(table).await.map_err(|error| message(&error)),
                 None => {
                     // SQLite takes its foreign keys in the table only: those to the tables of the copy.
                     let foreign_keys: Vec<_> = match dialects.target {
@@ -434,16 +461,16 @@ impl<'a> Cloning<'a> {
                         _ => Vec::new(),
                     };
 
-                    match self.target.execute(&dialects.create_table(table, &foreign_keys)).await {
-                        Ok(()) => {
-                            for index in dialects.create_indexes(table, &mut used_index_names) {
-                                self.statement(&index).await;
-                            }
+                    let extras = self.extras(table);
+                    let made = self.create_table(table, &foreign_keys, extras).await;
 
-                            Ok(())
+                    if made.is_ok() {
+                        for index in dialects.create_indexes(table, &mut used_index_names) {
+                            self.statement(&index).await;
                         }
-                        Err(error) => Err(error),
                     }
+
+                    made
                 }
             };
 
@@ -452,7 +479,7 @@ impl<'a> Cloning<'a> {
                     created.insert(table.name.clone());
                 }
                 Err(error) => {
-                    self.report(&table.name, TableStatus::SkippedBySchemaFailure, Some(message(&error)));
+                    self.report(&table.name, TableStatus::SkippedBySchemaFailure, Some(error));
 
                     if self.request.options.break_on_failure {
                         break;
@@ -462,6 +489,134 @@ impl<'a> Cloning<'a> {
         }
 
         Ok(created)
+    }
+
+    /// The generated columns and checks of a table, written for the target. Those it has no translation for are left
+    /// out, with a warning: a generated column then holds the values of the source.
+    fn extras(&mut self, table: &TableSchema) -> TableExtras {
+        let translator = Translator::new(self.dialects.source, self.dialects.target);
+        let mut extras = TableExtras::default();
+        let mut checks = Vec::new();
+
+        for column in &table.columns {
+            if let Some(generated) = &column.generated {
+                match translator.translate(&generated.expression) {
+                    Ok(expression) => {
+                        extras.generated.insert(column.name.clone(), expression);
+                    }
+                    Err(_) => {
+                        let reason = self.not_portable();
+
+                        self.generated_warning(&table.name, &column.name, reason);
+                    }
+                }
+            }
+        }
+
+        for check in &table.checks {
+            // MariaDB checks its json columns with `json_valid`: the json type of another engine checks them itself.
+            if !self.dialects.same_family() && schema::json_valid_column(&check.expression).is_some() {
+                continue;
+            }
+
+            match translator.translate(&check.expression) {
+                Ok(expression) => checks.push((check.name.clone(), expression)),
+                Err(_) => {
+                    let reason = self.not_portable();
+
+                    self.warn(
+                        "check_skipped",
+                        json!({ "table": table.name, "name": check.name, "reason": reason }),
+                    );
+                }
+            }
+        }
+
+        checks.extend(
+            table
+                .columns
+                .iter()
+                .filter_map(|column| self.dialects.enum_check(&table.name, column)),
+        );
+
+        match self.dialects.target {
+            Family::Sqlite => extras.checks = checks,
+            _ => self.checks.extend(
+                checks
+                    .into_iter()
+                    .map(|(name, expression)| (table.name.clone(), name, expression)),
+            ),
+        }
+
+        extras
+    }
+
+    fn generated_warning(&mut self, table: &str, column: &str, reason: Json) {
+        let key = match self.hides_values(table) {
+            true => "generated_emptied",
+            false => "generated_copied",
+        };
+
+        self.warn(key, json!({ "table": table, "column": column, "reason": reason }));
+    }
+
+    /// Whether the anonymisation changes values of the table: a generated column computed from them, its values
+    /// copied as they are, would give them away.
+    fn hides_values(&self, table: &str) -> bool {
+        self.anonymiser
+            .as_ref()
+            .is_some_and(|anonymiser| anonymiser.transforms(table))
+    }
+
+    /// Create the table with its extras. A target that refuses them gets the table without its checks, then without
+    /// computing its generated columns: what is left out is a warning, with the target's reason.
+    async fn create_table(
+        &mut self,
+        table: &TableSchema,
+        foreign_keys: &[&ForeignKeySchema],
+        extras: TableExtras,
+    ) -> Result<(), String> {
+        let attempts = [
+            Some(extras.clone()),
+            (!extras.checks.is_empty()).then(|| TableExtras {
+                checks: Vec::new(),
+                ..extras.clone()
+            }),
+            (!extras.generated.is_empty()).then(TableExtras::default),
+        ];
+        let mut refusal: Option<String> = None;
+
+        for attempt in attempts.into_iter().flatten() {
+            let sql = self.dialects.create_table(table, foreign_keys, &attempt);
+
+            match self.target.execute(&sql).await {
+                Ok(()) => {
+                    let reason = json!(refusal.unwrap_or_default());
+
+                    if attempt.checks.is_empty() {
+                        for (name, _) in &extras.checks {
+                            self.warn(
+                                "check_skipped",
+                                json!({ "table": table.name, "name": name, "reason": reason }),
+                            );
+                        }
+                    }
+
+                    if attempt.generated.is_empty() {
+                        for column in extras.generated.keys() {
+                            self.generated_warning(&table.name, column, reason.clone());
+                        }
+                    }
+
+                    return Ok(());
+                }
+                Err(error) => {
+                    refusal.get_or_insert_with(|| message(&error));
+                }
+            }
+        }
+
+        Err(refusal.unwrap_or_default())
     }
 
     /// A table of the same engine is made by its own statements, which keep what the neutral schema doesn't hold:
@@ -532,15 +687,26 @@ impl<'a> Cloning<'a> {
 
         self.progress.table_started(&table.name, position, count, expected_rows);
 
-        let columns: Vec<&str> = copy::shared_columns(table, target_table)
-            .iter()
-            .map(|(column, _)| column.name.as_str())
+        let hides_values = self.hides_values(&table.name);
+        let shared: Vec<_> = copy::shared_columns(table, target_table)
+            .into_iter()
+            .filter(|(column, _)| !(hides_values && column.generated.is_some()))
             .collect();
+        let columns: Vec<&str> = shared.iter().map(|(column, _)| column.name.as_str()).collect();
         let anonymiser = self
             .anonymiser
             .as_mut()
             .and_then(|anonymiser| anonymiser.rows(&table.name, &columns));
-        let copied = copy::copy_table(self.source, self.target, table, target_table, anonymiser, self.progress).await;
+        let copied = copy::copy_table(
+            self.source,
+            self.target,
+            table,
+            target_table,
+            &shared,
+            anonymiser,
+            self.progress,
+        )
+        .await;
         let (status, rows, error) = match copied {
             Ok(rows) => match copy::follow_sequences(self.target, target_table).await {
                 Ok(()) => (TableStatus::Transferred, rows, None),
@@ -588,6 +754,159 @@ impl<'a> Cloning<'a> {
                 self.statement(&dialects.add_foreign_key(&table.name, key)).await;
             }
         }
+    }
+}
+
+impl Cloning<'_> {
+    /// The checks of the tables made by the cloning, once their rows are in: MySQL and PostgreSQL.
+    async fn add_checks(&mut self, created: &HashSet<String>) {
+        for (table, name, expression) in std::mem::take(&mut self.checks) {
+            if !created.contains(&table) {
+                continue;
+            }
+
+            let sql = self.dialects.add_check(&table, &name, &expression);
+
+            if let Err(error) = self.target.execute(&sql).await {
+                self.warn(
+                    "check_skipped",
+                    json!({ "table": table, "name": name, "reason": message(&error) }),
+                );
+            }
+        }
+    }
+
+    /// The views of the source, once their tables are in. A view may read another: those the target refuses are tried
+    /// again as long as another one is made.
+    async fn create_views(&mut self, views: &[ViewSchema]) {
+        let translator = Translator::new(self.dialects.source, self.dialects.target);
+        let mut pending = Vec::new();
+
+        for view in views {
+            match translator.translate(&view.query) {
+                Ok(query) => pending.push((view, query, String::new())),
+                Err(_) => {
+                    let reason = self.not_portable();
+
+                    self.warn("view_skipped", json!({ "name": view.name, "reason": reason }));
+                }
+            }
+        }
+
+        loop {
+            let before = pending.len();
+            let mut refused = Vec::new();
+
+            for (view, query, _) in pending {
+                if let Err(error) = self.create_view(view, &query).await {
+                    refused.push((view, query, message(&error)));
+                }
+            }
+
+            pending = refused;
+
+            if pending.is_empty() || pending.len() == before {
+                break;
+            }
+        }
+
+        for (view, _, reason) in pending {
+            self.warn("view_skipped", json!({ "name": view.name, "reason": reason }));
+        }
+    }
+
+    async fn create_view(&mut self, view: &ViewSchema, query: &str) -> Result<(), sqlx::Error> {
+        let target = self.dialects.target;
+        let name = quote(target, &view.name);
+        let columns = match view.columns.is_empty() {
+            true => String::new(),
+            false => format!(
+                " ({})",
+                view.columns
+                    .iter()
+                    .map(|column| quote(target, column))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let statements = match (target, view.materialized && self.dialects.same_family()) {
+            (Family::Postgres, true) => vec![
+                format!("drop materialized view if exists {name}"),
+                format!("create materialized view {name}{columns} as {query}"),
+            ],
+            (Family::Sqlite, _) => vec![
+                format!("drop view if exists {name}"),
+                format!("create view {name}{columns} as {query}"),
+            ],
+            _ => vec![format!("create or replace view {name}{columns} as {query}")],
+        };
+
+        for statement in statements {
+            self.target.execute(&statement).await?;
+        }
+
+        Ok(())
+    }
+
+    /// The triggers of the tables made by the cloning, once their rows are in, so that they don't run on the copy.
+    /// Each engine writes them in its own language: they are only recreated in an engine of the source's family.
+    async fn create_triggers(&mut self, triggers: &[TriggerSchema], created: &HashSet<String>) {
+        for trigger in triggers.iter().filter(|trigger| created.contains(&trigger.table)) {
+            let refused = match self.dialects.same_family() {
+                true => self
+                    .create_trigger(trigger)
+                    .await
+                    .err()
+                    .map(|error| json!(message(&error))),
+                false => Some(json!({ "key": "cloning.warnings.trigger_language" })),
+            };
+
+            if let Some(reason) = refused {
+                self.warn(
+                    "trigger_skipped",
+                    json!({ "table": trigger.table, "name": trigger.name, "reason": reason }),
+                );
+            }
+        }
+    }
+
+    async fn create_trigger(&mut self, trigger: &TriggerSchema) -> Result<(), sqlx::Error> {
+        let target = self.dialects.target;
+        let name = quote(target, &trigger.name);
+
+        self.target
+            .execute(&match target {
+                Family::Postgres => format!("drop trigger if exists {name} on {}", quote(target, &trigger.table)),
+                _ => format!("drop trigger if exists {name}"),
+            })
+            .await?;
+
+        // A MySQL trigger runs in the SQL mode it was made in.
+        let sql_mode = trigger.sql_mode.as_deref().filter(|_| target == Family::Mysql);
+
+        if let Some(sql_mode) = sql_mode {
+            let _ = self.target.execute("set @opendb_sql_mode = @@session.sql_mode").await;
+            let _ = self
+                .target
+                .execute(&format!("set session sql_mode = {}", literal(target, sql_mode)))
+                .await;
+        }
+
+        let mut made = Ok(());
+
+        for statement in &trigger.statements {
+            made = self.target.execute(statement).await;
+
+            if made.is_err() {
+                break;
+            }
+        }
+
+        if sql_mode.is_some() {
+            let _ = self.target.execute("set session sql_mode = @opendb_sql_mode").await;
+        }
+
+        made
     }
 }
 

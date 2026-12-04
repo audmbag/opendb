@@ -1,14 +1,24 @@
 //! The statements that build the schema of the source in the target: written by sea-query in the target's dialect,
 //! from the neutral schema of the source.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sea_query::{
-    ColumnDef, ColumnType, Expr, ForeignKey, ForeignKeyAction, Index, MysqlQueryBuilder, PostgresQueryBuilder,
+    Check, ColumnDef, ColumnType, Expr, ForeignKey, ForeignKeyAction, Index, MysqlQueryBuilder, PostgresQueryBuilder,
     SchemaBuilder, SqliteQueryBuilder, Table,
 };
 
+use crate::cloning::connection::quote;
 use crate::cloning::schema::{ColumnDefault, ColumnSchema, EnumType, Family, ForeignKeySchema, Kind, TableSchema};
+
+/// What a table of the target holds beyond its columns and keys, written in the target's SQL.
+#[derive(Clone, Debug, Default)]
+pub struct TableExtras {
+    /// The expression of each generated column the target computes; the others hold the values of the source.
+    pub generated: HashMap<String, String>,
+    /// The checks written in the table itself, as SQLite only takes them.
+    pub checks: Vec<(String, String)>,
+}
 
 /// How the schema of one engine is written into another.
 #[derive(Clone, Copy, Debug)]
@@ -18,7 +28,7 @@ pub struct Dialects {
 }
 
 impl Dialects {
-    fn same_family(self) -> bool {
+    pub fn same_family(self) -> bool {
         self.source == self.target
     }
 
@@ -127,15 +137,46 @@ impl Dialects {
         })
     }
 
-    fn column_def(self, column: &ColumnSchema, keyed: bool, rowid: bool, primary: bool) -> ColumnDef {
+    fn column_def(
+        self,
+        column: &ColumnSchema,
+        keyed: bool,
+        rowid: bool,
+        primary: bool,
+        generated: Option<&str>,
+    ) -> ColumnDef {
         let target_type = match rowid {
             true => "integer".to_owned(),
             false => self.column_type(column, keyed),
         };
+
+        if let (Some(expression), Some(source)) = (generated, &column.generated) {
+            // MySQL takes the expression right after the type, before `NOT NULL`. PostgreSQL computes its generated
+            // columns as their row is written only.
+            let stored = source.stored || self.target == Family::Postgres;
+            let mut definition = ColumnDef::new_with_type(
+                column.name.clone(),
+                ColumnType::custom(format!(
+                    "{target_type} GENERATED ALWAYS AS ({expression}) {}",
+                    if stored { "STORED" } else { "VIRTUAL" }
+                )),
+            );
+
+            // MariaDB refuses `NOT NULL` on a generated column, whose value is computed anyway.
+            match (column.nullable, self.target) {
+                (_, Family::Mysql) => &mut definition,
+                (true, _) => definition.null(),
+                (false, _) => definition.not_null(),
+            };
+
+            return definition;
+        }
+
         let mut definition = ColumnDef::new_with_type(column.name.clone(), ColumnType::custom(target_type.clone()));
 
-        // SQLite lets a key hold null, which no other engine does.
-        match column.nullable && !rowid && !primary {
+        // SQLite lets a key hold null, which no other engine does. A generated column whose values are copied may be
+        // left empty, when the anonymisation would make it give away what it hides.
+        match (column.nullable || column.generated.is_some()) && !rowid && !primary {
             true => definition.null(),
             false => definition.not_null(),
         };
@@ -170,15 +211,16 @@ impl Dialects {
         definition
     }
 
-    /// The table, its keys and the given foreign keys, which SQLite only accepts in the table itself.
-    pub fn create_table(self, table: &TableSchema, foreign_keys: &[&ForeignKeySchema]) -> String {
+    /// The table, its keys and the given foreign keys, which SQLite only accepts in the table itself, with what the
+    /// extras add to it.
+    pub fn create_table(self, table: &TableSchema, foreign_keys: &[&ForeignKeySchema], extras: &TableExtras) -> String {
         let keyed = keyed_columns(table);
         let rowid = self.rowid(table);
         let mut statement = Table::create();
 
         statement.table(table.name.clone());
 
-        for column in table.stored_columns() {
+        for column in &table.columns {
             let is_rowid = rowid.is_some_and(|name| name == column.name);
 
             statement.col(self.column_def(
@@ -186,7 +228,12 @@ impl Dialects {
                 keyed.contains(&column.name),
                 is_rowid,
                 table.primary_key.contains(&column.name),
+                extras.generated.get(&column.name).map(String::as_str),
             ));
+        }
+
+        for (name, expression) in &extras.checks {
+            statement.check(Check::named(name.clone(), Expr::cust(expression.clone())));
         }
 
         if rowid.is_none() && !table.primary_key.is_empty() {
@@ -308,7 +355,7 @@ impl Dialects {
     /// A column of the source that a table of the target lacks.
     pub fn add_column(self, table: &TableSchema, column: &ColumnSchema) -> String {
         let keyed = keyed_columns(table).contains(&column.name);
-        let mut definition = self.column_def(column, keyed, false, false);
+        let mut definition = self.column_def(column, keyed, false, false, None);
         let mut statement = Table::alter();
 
         // A column added to a table with rows takes no auto-increment: it would number them.
@@ -321,6 +368,29 @@ impl Dialects {
         statement.table(table.name.clone()).add_column(&mut definition);
 
         self.build(&statement)
+    }
+
+    /// A check added to a table that exists: MySQL and PostgreSQL only.
+    pub fn add_check(self, table: &str, name: &str, expression: &str) -> String {
+        format!(
+            "alter table {} add constraint {} check ({expression})",
+            quote(self.target, table),
+            quote(self.target, name)
+        )
+    }
+
+    /// The check that keeps the values of an enum column among its labels, in an engine that has no such type.
+    pub fn enum_check(self, table: &str, column: &ColumnSchema) -> Option<(String, String)> {
+        if column.labels.is_empty() || self.same_family() {
+            return None;
+        }
+
+        let labels: Vec<String> = column.labels.iter().map(|label| literal(self.target, label)).collect();
+
+        Some((
+            format!("{table}_{}_enum", column.name),
+            format!("{} in ({})", quote(self.target, &column.name), labels.join(", ")),
+        ))
     }
 
     pub fn drop_column(self, table: &str, column: &str) -> String {
@@ -350,7 +420,7 @@ pub fn create_enum_type(enum_type: &EnumType) -> String {
 
     format!(
         "create type {} as enum ({})",
-        crate::cloning::connection::quote(Family::Postgres, &enum_type.name),
+        quote(Family::Postgres, &enum_type.name),
         labels.join(", ")
     )
 }
@@ -444,7 +514,8 @@ mod tests {
             default: None,
             auto_increment: false,
             on_update_current_timestamp: false,
-            generated: false,
+            generated: None,
+            labels: Vec::new(),
         }
     }
 
@@ -475,6 +546,7 @@ mod tests {
                 definition: None,
             }],
             foreign_keys: Vec::new(),
+            checks: Vec::new(),
         }
     }
 
@@ -486,7 +558,7 @@ mod tests {
         };
 
         assert_eq!(
-            dialects.create_table(&users(), &[]),
+            dialects.create_table(&users(), &[], &TableExtras::default()),
             "CREATE TABLE `users` ( `id` bigint NOT NULL AUTO_INCREMENT, `email` varchar(255) NOT NULL, \
              `bio` longtext NOT NULL DEFAULT ('it''s'), `created_at` datetime(6) NULL DEFAULT CURRENT_TIMESTAMP(6), \
              PRIMARY KEY (`id`) )"
@@ -523,12 +595,54 @@ mod tests {
             primary_key: vec!["id".into()],
             indexes: Vec::new(),
             foreign_keys: vec![key.clone()],
+            checks: Vec::new(),
         };
 
         assert_eq!(
-            dialects.create_table(&posts, &[&key]),
+            dialects.create_table(&posts, &[&key], &TableExtras::default()),
             "CREATE TABLE \"posts\" ( \"id\" integer NOT NULL PRIMARY KEY, \"user_id\" bigint NOT NULL, \
              FOREIGN KEY (\"user_id\") REFERENCES \"users\" (\"id\") ON DELETE CASCADE )"
+        );
+    }
+
+    #[test]
+    fn a_generated_column_and_a_check_are_written_in_a_sqlite_table() {
+        let dialects = Dialects {
+            source: Family::Mysql,
+            target: Family::Sqlite,
+        };
+        let table = TableSchema {
+            name: "orders".into(),
+            columns: vec![
+                column("quantity", Kind::Integer, "int"),
+                ColumnSchema {
+                    generated: Some(crate::cloning::schema::Generated {
+                        expression: "(`quantity` * 2)".into(),
+                        stored: false,
+                    }),
+                    ..column("double", Kind::BigInt, "bigint")
+                },
+            ],
+            primary_key: Vec::new(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            checks: Vec::new(),
+        };
+        let extras = TableExtras {
+            generated: [("double".to_owned(), "(\"quantity\" * 2)".to_owned())].into(),
+            checks: vec![("orders_quantity_check".into(), "\"quantity\" > 0".into())],
+        };
+
+        assert_eq!(
+            dialects.create_table(&table, &[], &extras),
+            "CREATE TABLE \"orders\" ( \"quantity\" integer NOT NULL, \
+             \"double\" bigint GENERATED ALWAYS AS ((\"quantity\" * 2)) VIRTUAL NOT NULL, \
+             CONSTRAINT \"orders_quantity_check\" CHECK (\"quantity\" > 0) )"
+        );
+        // Without its expression, it holds the values of the source, and may be left empty.
+        assert_eq!(
+            dialects.create_table(&table, &[], &TableExtras::default()),
+            "CREATE TABLE \"orders\" ( \"quantity\" integer NOT NULL, \"double\" bigint NULL )"
         );
     }
 
@@ -553,10 +667,11 @@ mod tests {
             primary_key: vec!["id".into()],
             indexes: Vec::new(),
             foreign_keys: Vec::new(),
+            checks: Vec::new(),
         };
 
         assert_eq!(
-            dialects.create_table(&table, &[]),
+            dialects.create_table(&table, &[], &TableExtras::default()),
             "CREATE TABLE \"tags\" ( \"id\" bigint NOT NULL GENERATED BY DEFAULT AS IDENTITY, \
              \"visible\" boolean NOT NULL DEFAULT true, PRIMARY KEY (\"id\") )"
         );

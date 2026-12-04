@@ -65,7 +65,8 @@ const Line = ({
 );
 
 /**
- * What the cloning did: its figures, each table with its outcome, and the statements the target refused.
+ * What the cloning did: its figures, each table with its outcome, and its warnings: what the target refused or
+ * couldn't be written for it.
  */
 export default function CloningReportModal({ report, onClose }: Props) {
     const { t } = useLaravelReactI18n();
@@ -126,15 +127,21 @@ export default function CloningReportModal({ report, onClose }: Props) {
                             />
                         );
                     })}
-                    {report.warnings.map((warning, index) => (
-                        <Line
-                            key={`warning-${index}`}
-                            icon={TriangleAlertIcon}
-                            tone="warning"
-                            message={t('cloning.ui.report.warning')}
-                            detail={warning}
-                        />
-                    ))}
+                    {report.warnings.map((warning, index) => {
+                        // A warning the server explains is translated; a statement the target refused is shown as is.
+                        const explained = translateMessage(t, warning);
+                        const isExplained = explained !== warning;
+
+                        return (
+                            <Line
+                                key={`warning-${index}`}
+                                icon={TriangleAlertIcon}
+                                tone="warning"
+                                message={isExplained ? explained : t('cloning.ui.report.warning')}
+                                detail={isExplained ? undefined : warning}
+                            />
+                        );
+                    })}
                 </ul>
                 {report.tables.length === 0 && <Muted className="text-center">{t('cloning.ui.logs_empty')}</Muted>}
             </div>

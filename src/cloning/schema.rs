@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use laravel::db::sqlx::{self, Row};
 
 use crate::cloning::connection::Database;
+use crate::cloning::expression::{self, Spanned, Token};
 use crate::models::Driver;
 
 /// The family of engines whose native types and expressions may be written as they are read.
@@ -86,8 +87,47 @@ pub struct ColumnSchema {
     pub auto_increment: bool,
     /// A MySQL column that takes the current time on each update of its row.
     pub on_update_current_timestamp: bool,
-    /// A generated column is computed by the database: neither created nor copied for now.
-    pub generated: bool,
+    /// A generated column is computed by the database from the other columns of its row.
+    pub generated: Option<Generated>,
+    /// The labels of an enum type, which another engine checks with a constraint.
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Generated {
+    /// The expression in the source's own SQL.
+    pub expression: String,
+    /// Computed when its row is written, rather than when it is read.
+    pub stored: bool,
+}
+
+/// A check constraint, its expression in the source's own SQL.
+#[derive(Clone, Debug)]
+pub struct CheckSchema {
+    pub name: String,
+    pub expression: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ViewSchema {
+    pub name: String,
+    /// The names it gives its columns, when its query doesn't.
+    pub columns: Vec<String>,
+    /// Its query, in the source's own SQL.
+    pub query: String,
+    /// A PostgreSQL view that keeps the rows of its query.
+    pub materialized: bool,
+}
+
+/// A trigger, only recreated in an engine of its family: each engine writes them in its own language.
+#[derive(Clone, Debug)]
+pub struct TriggerSchema {
+    pub name: String,
+    pub table: String,
+    /// The statements that make it, with the function it runs in PostgreSQL.
+    pub statements: Vec<String>,
+    /// MySQL's SQL mode, which the trigger keeps from its creation.
+    pub sql_mode: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +157,7 @@ pub struct TableSchema {
     pub primary_key: Vec<String>,
     pub indexes: Vec<IndexSchema>,
     pub foreign_keys: Vec<ForeignKeySchema>,
+    pub checks: Vec<CheckSchema>,
 }
 
 impl TableSchema {
@@ -127,6 +168,7 @@ impl TableSchema {
             primary_key: Vec::new(),
             indexes: Vec::new(),
             foreign_keys: Vec::new(),
+            checks: Vec::new(),
         }
     }
 
@@ -136,7 +178,7 @@ impl TableSchema {
 
     /// The columns that hold data of their own, in their order.
     pub fn stored_columns(&self) -> impl Iterator<Item = &ColumnSchema> {
-        self.columns.iter().filter(|column| !column.generated)
+        self.columns.iter().filter(|column| column.generated.is_none())
     }
 }
 
@@ -151,6 +193,8 @@ pub struct EnumType {
 pub struct DatabaseSchema {
     pub tables: Vec<TableSchema>,
     pub enum_types: Vec<EnumType>,
+    pub views: Vec<ViewSchema>,
+    pub triggers: Vec<TriggerSchema>,
 }
 
 impl DatabaseSchema {
@@ -188,7 +232,12 @@ impl Tables {
             column.default = column.default.take().map(|default| fit_default(default, &column.kind));
         }
 
-        DatabaseSchema { tables, enum_types }
+        DatabaseSchema {
+            tables,
+            enum_types,
+            views: Vec::new(),
+            triggers: Vec::new(),
+        }
     }
 }
 
@@ -198,7 +247,7 @@ async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Re
     let columns = sqlx::query(
         "select cast(c.table_name as char), cast(c.column_name as char), cast(c.column_type as char), \
          cast(c.is_nullable as char), cast(c.column_default as char), cast(c.extra as char), \
-         cast(c.column_key as char) \
+         cast(c.column_key as char), cast(c.generation_expression as char) \
          from information_schema.columns c join information_schema.tables t \
          on t.table_schema = c.table_schema and t.table_name = c.table_name \
          where c.table_schema = database() and t.table_type = 'BASE TABLE' \
@@ -218,15 +267,22 @@ async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Re
             false => raw_default.map(|value| mysql_default(value, &kind, extra.contains("default_generated"))),
         };
 
+        let expression: Option<String> = row.try_get(7)?;
+        let generated = (extra.contains("generated") && !extra.contains("default_generated")).then(|| Generated {
+            expression: mysql_expression(expression.unwrap_or_default(), mariadb),
+            stored: extra.contains("stored"),
+        });
+
         tables.get(&table).columns.push(ColumnSchema {
             name: row.try_get(1)?,
+            labels: expression::mysql_enum_labels(&native),
             kind,
             native,
             nullable: row.try_get::<String, _>(3)? == "YES",
-            default,
+            default: default.filter(|_| generated.is_none()),
             auto_increment: extra.contains("auto_increment"),
             on_update_current_timestamp: extra.contains("on update current_timestamp"),
-            generated: extra.contains("generated") && !extra.contains("default_generated"),
+            generated,
         });
     }
 
@@ -305,7 +361,151 @@ async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Re
         }
     }
 
-    Ok(tables.into_schema(Vec::new()))
+    read_mysql_checks(connection, &mut tables, mariadb).await;
+
+    let database: String = sqlx::query_scalar("select cast(database() as char)")
+        .fetch_one(&mut *connection)
+        .await?;
+    let qualifier = format!("`{}`.", database.replace('`', "``"));
+    let views = sqlx::query(
+        "select cast(table_name as char), cast(view_definition as char) from information_schema.views \
+         where table_schema = database() order by table_name",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok(ViewSchema {
+            name: row.try_get(0)?,
+            columns: Vec::new(),
+            // MySQL names the database of each table, which the copy has another name for.
+            query: row
+                .try_get::<Option<String>, _>(1)?
+                .unwrap_or_default()
+                .replace(&qualifier, ""),
+            materialized: false,
+        })
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
+    let triggers = sqlx::query(
+        "select cast(trigger_name as char), cast(event_object_table as char), cast(action_timing as char), \
+         cast(event_manipulation as char), cast(action_statement as char), cast(sql_mode as char) \
+         from information_schema.triggers where trigger_schema = database() \
+         order by event_object_table, action_timing, event_manipulation, action_order",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let name: String = row.try_get(0)?;
+        let table: String = row.try_get(1)?;
+        let statement = format!(
+            "create trigger {} {} {} on {} for each row {}",
+            crate::cloning::connection::quote(Family::Mysql, &name),
+            row.try_get::<String, _>(2)?,
+            row.try_get::<String, _>(3)?,
+            crate::cloning::connection::quote(Family::Mysql, &table),
+            row.try_get::<String, _>(4)?
+        );
+
+        Ok(TriggerSchema {
+            name,
+            table,
+            statements: vec![statement],
+            sql_mode: row.try_get(5)?,
+        })
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
+
+    let mut schema = tables.into_schema(Vec::new());
+
+    schema.views = views;
+    schema.triggers = triggers;
+
+    Ok(schema)
+}
+
+/// The check constraints of the tables. MariaDB holds a json column in a text one, checked by `json_valid`: that
+/// column is read as json. A server too old to list its checks has none to copy.
+async fn read_mysql_checks(connection: &mut sqlx::MySqlConnection, tables: &mut Tables, mariadb: bool) {
+    // MySQL names a check once in the database, MariaDB once in its table.
+    let sql = match mariadb {
+        true => {
+            "select cast(table_name as char), cast(constraint_name as char), cast(check_clause as char) \
+             from information_schema.check_constraints where constraint_schema = database() \
+             order by table_name, constraint_name"
+        }
+        false => {
+            "select cast(t.table_name as char), cast(c.constraint_name as char), cast(c.check_clause as char) \
+             from information_schema.table_constraints t join information_schema.check_constraints c \
+             on c.constraint_schema = t.constraint_schema and c.constraint_name = t.constraint_name \
+             where t.constraint_schema = database() and t.constraint_type = 'CHECK' \
+             order by t.table_name, c.constraint_name"
+        }
+    };
+    let Ok(rows) = sqlx::query(sql).fetch_all(&mut *connection).await else {
+        return;
+    };
+
+    for row in rows {
+        let (Ok(table), Ok(name), Ok(clause)) = (
+            row.try_get::<String, _>(0),
+            row.try_get::<String, _>(1),
+            row.try_get::<String, _>(2),
+        ) else {
+            continue;
+        };
+        let Some(schema) = tables.existing(&table) else {
+            continue;
+        };
+        let expression = mysql_expression(clause, mariadb);
+
+        if let Some(column) = json_valid_column(&expression)
+            .and_then(|column| schema.columns.iter_mut().find(|candidate| candidate.name == column))
+        {
+            column.kind = Kind::Json;
+        }
+
+        schema.checks.push(CheckSchema { name, expression });
+    }
+}
+
+/// MySQL lists its expressions with their quotes and backslashes escaped by a backslash; MariaDB as they are.
+fn mysql_expression(listed: String, mariadb: bool) -> String {
+    if mariadb {
+        return listed;
+    }
+
+    let mut expression = String::with_capacity(listed.len());
+    let mut characters = listed.chars();
+
+    while let Some(current) = characters.next() {
+        match current {
+            '\\' => expression.extend(characters.next()),
+            other => expression.push(other),
+        }
+    }
+
+    expression
+}
+
+/// The column of a check that only says it holds json, as MariaDB's json columns do.
+pub fn json_valid_column(expression: &str) -> Option<String> {
+    let tokens: Vec<Token> = expression::tokenize(expression, Family::Mysql)
+        .ok()?
+        .into_iter()
+        .map(|spanned| spanned.token)
+        .collect();
+
+    match tokens.as_slice() {
+        [
+            Token::Word(function),
+            Token::Symbol("("),
+            Token::Quoted(column) | Token::Word(column),
+            Token::Symbol(")"),
+        ] if function.eq_ignore_ascii_case("json_valid") => Some(column.clone()),
+        _ => None,
+    }
 }
 
 async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSchema, sqlx::Error> {
@@ -314,7 +514,7 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
     let columns = sqlx::query(
         "select c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod), t.typname::text, \
          t.typtype::text, not a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity <> '', \
-         a.attgenerated <> '' \
+         a.attgenerated::text \
          from pg_attribute a join pg_class c on c.oid = a.attrelid \
          join pg_namespace n on n.oid = c.relnamespace join pg_type t on t.oid = a.atttypid \
          left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum \
@@ -331,13 +531,22 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
         let kind = if is_enum { Kind::Other } else { postgres_kind(&native) };
         let expression: Option<String> = row.try_get(6)?;
         let serial = expression.as_deref().is_some_and(|value| value.starts_with("nextval("));
-        let generated: bool = row.try_get(8)?;
+        let generation: String = row.try_get(8)?;
+        let generated = (!generation.is_empty()).then(|| Generated {
+            expression: expression.clone().unwrap_or_default(),
+            stored: generation == "s",
+        });
 
         tables.get(&table).columns.push(ColumnSchema {
             name: row.try_get(1)?,
-            default: match (serial, generated) {
-                (false, false) => expression.as_deref().map(postgres_default),
-                _ => None,
+            default: match serial || generated.is_some() {
+                false => expression.as_deref().map(postgres_default),
+                true => None,
+            },
+            // Filled once the enum types are read.
+            labels: match is_enum {
+                true => vec![row.try_get(3)?],
+                false => Vec::new(),
             },
             kind,
             native,
@@ -434,9 +643,84 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
             labels: row.try_get(1)?,
         })
     })
+    .collect::<Result<Vec<EnumType>, sqlx::Error>>()?;
+
+    for column in tables.0.values_mut().flat_map(|table| table.columns.iter_mut()) {
+        if let [type_name] = column.labels.as_slice() {
+            column.labels = enum_types
+                .iter()
+                .find(|enum_type| &enum_type.name == type_name)
+                .map(|enum_type| enum_type.labels.clone())
+                .unwrap_or_default();
+        }
+    }
+
+    let checks = sqlx::query(
+        "select c.relname::text, k.conname::text, pg_get_expr(k.conbin, k.conrelid) \
+         from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_namespace n on n.oid = c.relnamespace \
+         where k.contype = 'c' and n.nspname = any(current_schemas(false)) order by c.relname, k.conname",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in checks {
+        let table: String = row.try_get(0)?;
+
+        if let Some(schema) = tables.existing(&table) {
+            schema.checks.push(CheckSchema {
+                name: row.try_get(1)?,
+                expression: row.try_get(2)?,
+            });
+        }
+    }
+
+    // The objects of an extension belong to it, which the target installs on its own.
+    let views = sqlx::query(
+        "select c.relname::text, pg_get_viewdef(c.oid), c.relkind = 'm' from pg_class c \
+         join pg_namespace n on n.oid = c.relnamespace \
+         where c.relkind in ('v', 'm') and n.nspname = any(current_schemas(false)) \
+         and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e') order by c.relname",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok(ViewSchema {
+            name: row.try_get(0)?,
+            columns: Vec::new(),
+            query: row.try_get(1)?,
+            materialized: row.try_get(2)?,
+        })
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
+    let triggers = sqlx::query(
+        "select t.tgname::text, c.relname::text, pg_get_triggerdef(t.oid), \
+         case when p.pronamespace <> 'pg_catalog'::regnamespace then pg_get_functiondef(p.oid) end \
+         from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace \
+         join pg_proc p on p.oid = t.tgfoid \
+         where not t.tgisinternal and n.nspname = any(current_schemas(false)) order by c.relname, t.tgname",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let function: Option<String> = row.try_get(3)?;
+
+        Ok(TriggerSchema {
+            name: row.try_get(0)?,
+            table: row.try_get(1)?,
+            statements: function.into_iter().chain([row.try_get(2)?]).collect(),
+            sql_mode: None,
+        })
+    })
     .collect::<Result<_, sqlx::Error>>()?;
 
-    Ok(tables.into_schema(enum_types))
+    let mut schema = tables.into_schema(enum_types);
+
+    schema.views = views;
+    schema.triggers = triggers;
+
+    Ok(schema)
 }
 
 async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<DatabaseSchema, sqlx::Error> {
@@ -480,7 +764,12 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
             default: row.try_get::<Option<String>, _>(4)?.as_deref().map(sqlite_default),
             auto_increment: false,
             on_update_current_timestamp: false,
-            generated: hidden >= 2,
+            // Its expression is only written in the statement of its table.
+            generated: (hidden >= 2).then(|| Generated {
+                expression: String::new(),
+                stored: hidden == 3,
+            }),
+            labels: Vec::new(),
         });
     }
 
@@ -586,7 +875,172 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
         }
     }
 
-    Ok(tables.into_schema(Vec::new()))
+    let statements = sqlx::query(
+        "select type, name, tbl_name, sql from sqlite_schema \
+         where type in ('table', 'view', 'trigger') and sql is not null order by type, name",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut views = Vec::new();
+    let mut triggers = Vec::new();
+
+    for row in statements {
+        let kind: String = row.try_get(0)?;
+        let name: String = row.try_get(1)?;
+        let table: String = row.try_get(2)?;
+        let sql: String = row.try_get(3)?;
+
+        match kind.as_str() {
+            "table" => {
+                if let Some(schema) = tables.existing(&name) {
+                    read_sqlite_statement(schema, &sql);
+                }
+            }
+            "view" => views.extend(sqlite_view(name, &sql)),
+            _ => triggers.push(TriggerSchema {
+                name,
+                table,
+                statements: vec![sql],
+                sql_mode: None,
+            }),
+        }
+    }
+
+    let mut schema = tables.into_schema(Vec::new());
+
+    schema.views = views;
+    schema.triggers = triggers;
+
+    Ok(schema)
+}
+
+/// The expressions of the generated columns and the checks of a SQLite table, which only its statement holds.
+fn read_sqlite_statement(table: &mut TableSchema, sql: &str) {
+    let Ok(tokens) = expression::tokenize(sql, Family::Sqlite) else {
+        return;
+    };
+    let Some(open) = tokens.iter().position(|spanned| spanned.token == Token::Symbol("(")) else {
+        return;
+    };
+    let Some(close) = expression::closing(&tokens, open) else {
+        return;
+    };
+    let mut start = open + 1;
+    let mut index = start;
+    let mut definitions = Vec::new();
+
+    while index < close {
+        match tokens[index].token {
+            Token::Symbol("(") => index = expression::closing(&tokens, index).unwrap_or(close),
+            Token::Symbol(",") => {
+                definitions.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+
+        index += 1;
+    }
+
+    definitions.push(&tokens[start..close]);
+
+    for definition in definitions {
+        read_sqlite_definition(table, sql, definition);
+    }
+}
+
+/// One column or constraint of a SQLite table: the expression of a generated column, and its checks.
+fn read_sqlite_definition(table: &mut TableSchema, sql: &str, tokens: &[Spanned]) {
+    let is_word = |index: usize, word: &str| matches!(&tokens.get(index).map(|spanned| &spanned.token), Some(Token::Word(found)) if found.eq_ignore_ascii_case(word));
+    let enclosed = |open: usize| {
+        let close = expression::closing(tokens, open)?;
+
+        Some(sql[tokens[open].end..tokens[close].start].trim().to_owned())
+    };
+    let name = |index: usize| match tokens.get(index).map(|spanned| &spanned.token) {
+        Some(Token::Word(name) | Token::Quoted(name)) => Some(name.clone()),
+        _ => None,
+    };
+    let column = match is_word(0, "constraint")
+        || ["primary", "unique", "foreign", "check"]
+            .iter()
+            .any(|word| is_word(0, word))
+    {
+        true => None,
+        false => name(0),
+    };
+    let mut constraint = None;
+    let mut index = 0;
+
+    while index < tokens.len() {
+        let opens = tokens.get(index + 1).map(|spanned| &spanned.token) == Some(&Token::Symbol("("));
+
+        if is_word(index, "constraint") {
+            constraint = name(index + 1);
+        } else if is_word(index, "check") && opens {
+            if let Some(expression) = enclosed(index + 1) {
+                let number = table.checks.len() + 1;
+
+                table.checks.push(CheckSchema {
+                    name: constraint
+                        .take()
+                        .unwrap_or_else(|| format!("{}_check_{number}", table.name)),
+                    expression,
+                });
+            }
+        } else if is_word(index, "as")
+            && opens
+            && let Some(expression) = enclosed(index + 1)
+            && let Some(generated) = column
+                .as_deref()
+                .and_then(|name| table.columns.iter_mut().find(|column| column.name == name))
+                .and_then(|column| column.generated.as_mut())
+        {
+            generated.expression = expression;
+        }
+
+        index += match tokens[index].token {
+            Token::Symbol("(") => expression::closing(tokens, index).map_or(tokens.len(), |close| close - index + 1),
+            _ => 1,
+        };
+    }
+}
+
+/// A SQLite view: its name, the names it gives its columns, and the query after its `as`.
+fn sqlite_view(name: String, sql: &str) -> Option<ViewSchema> {
+    let tokens = expression::tokenize(sql, Family::Sqlite).ok()?;
+    let mut columns = Vec::new();
+    let mut index = 0;
+
+    while index < tokens.len() {
+        match &tokens[index].token {
+            Token::Word(word) if word.eq_ignore_ascii_case("as") => {
+                return Some(ViewSchema {
+                    name,
+                    columns,
+                    query: sql[tokens[index].end..].trim().to_owned(),
+                    materialized: false,
+                });
+            }
+            Token::Symbol("(") => {
+                let close = expression::closing(&tokens, index)?;
+
+                columns = tokens[index + 1..close]
+                    .iter()
+                    .filter_map(|spanned| match &spanned.token {
+                        Token::Word(name) | Token::Quoted(name) => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                index = close;
+            }
+            _ => {}
+        }
+
+        index += 1;
+    }
+
+    None
 }
 
 fn push_foreign_key(
