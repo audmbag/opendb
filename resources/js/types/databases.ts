@@ -13,11 +13,21 @@ export type Driver = {
     icon?: string;
 };
 
+export type SSHAuth = 'key' | 'agent' | 'password';
+
+/**
+ * The SSH server in front of a database. Only the secrets of its way to sign in are sent; `trusted_key` is the
+ * fingerprint of a server the user trusted when it was met for the first time.
+ */
 export interface SSHConfiguration {
     host: string;
-    port: number;
+    port?: number | string | null;
     user: string;
-    id_file: string;
+    auth: SSHAuth;
+    id_file?: string | null;
+    passphrase?: string | null;
+    password?: string | null;
+    trusted_key?: string;
 }
 
 export interface Table {

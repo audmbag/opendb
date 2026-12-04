@@ -10,6 +10,7 @@ use laravel::str::Ulid;
 use serde::{Deserialize, Serialize};
 
 use crate::models::Project;
+use crate::ssh::{SshSettings, TunnelError, Tunnels};
 
 /// The database systems a project may connect to, with how the pages show them.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -72,7 +73,7 @@ pub struct DriverConfig {
     #[serde(skip)]
     pub password: Option<Encrypted<String>>,
     #[serde(skip)]
-    pub ssh: Option<Encrypted<serde_json::Value>>,
+    pub ssh: Option<Encrypted<SshSettings>>,
     #[serde(skip)]
     pub disabled_tables: Option<Encrypted<Vec<String>>>,
     #[default]
@@ -94,6 +95,8 @@ impl DriverConfig {
             username: reveal(&self.username),
             password: reveal(&self.password),
             database: reveal(&self.database).unwrap_or_default(),
+            ssh: self.ssh.as_deref().cloned(),
+            trusted_host_key: None,
         }
     }
 
@@ -104,9 +107,13 @@ impl DriverConfig {
 
     /// The tables of the project's database, with whether its agent may read them. A table kept from the agent is
     /// left out of its clones too.
-    pub async fn tables_info(&self, database: &DatabaseManager) -> Result<Vec<TableInfo>, String> {
+    pub async fn tables_info(
+        &self,
+        database: &DatabaseManager,
+        tunnels: &Tunnels,
+    ) -> Result<Vec<TableInfo>, ConnectionError> {
         let disabled = self.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
-        let tables = self.settings().tables(database).await?;
+        let tables = self.settings().tables(database, tunnels).await?;
 
         Ok(tables
             .into_iter()
@@ -124,14 +131,9 @@ impl DriverConfig {
     }
 
     pub fn connection_location(&self) -> ConnectionLocation {
-        let has_ssh = self
-            .ssh
-            .as_deref()
-            .is_some_and(|ssh| !ssh.is_null() && ssh != &serde_json::json!({}));
-
         if self.driver_id == Driver::Sqlite {
             ConnectionLocation::Local
-        } else if has_ssh {
+        } else if self.ssh.is_some() {
             ConnectionLocation::Ssh
         } else if is_local_host(&self.settings().host.unwrap_or_default().trim().to_lowercase()) {
             ConnectionLocation::Local
@@ -163,6 +165,30 @@ pub struct ConnectionSettings {
     pub username: Option<String>,
     pub password: Option<String>,
     pub database: String,
+    /// The SSH server in front of the database: the host and port above are then those the server reaches.
+    pub ssh: Option<SshSettings>,
+    /// The fingerprint of the SSH server's key, once the user trusted a server met for the first time.
+    pub trusted_host_key: Option<String>,
+}
+
+/// Why the database could not be reached.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectionError {
+    /// The SSH server is met for the first time: the user may trust its key, by its fingerprint.
+    #[error("The authenticity of the SSH server can't be established: its key fingerprint is {fingerprint}.")]
+    UnknownHostKey { fingerprint: String },
+    /// The reason the database, the SSH server or the network gave, shown as is.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<TunnelError> for ConnectionError {
+    fn from(error: TunnelError) -> Self {
+        match error {
+            TunnelError::UnknownHostKey { fingerprint } => Self::UnknownHostKey { fingerprint },
+            TunnelError::Failed(message) => Self::Failed(message),
+        }
+    }
 }
 
 /// A table of a project's database, as the database lists it.
@@ -190,48 +216,60 @@ impl ConnectionSettings {
     }
 
     /// Typed options rather than a URL, so that a password with `@` or `/` needs no escaping. A SQLite file is never
-    /// created by a test.
-    pub fn connection_config(&self) -> ConnectionConfig {
-        let config = match self.driver {
+    /// created by a test. Through an SSH tunnel, the database is reached at the tunnel's local port, `forwarded`.
+    pub fn connection_config(&self, forwarded: Option<u16>) -> ConnectionConfig {
+        let target = match forwarded {
+            Some(port) => Self {
+                host: Some("127.0.0.1".to_owned()),
+                port: Some(port.to_string()),
+                ..self.clone()
+            },
+            None => self.clone(),
+        };
+        let config = match target.driver {
             Driver::Sqlite => ConnectionConfig::sqlite(
                 SqliteConnectOptions::new()
-                    .filename(&self.database)
+                    .filename(&target.database)
                     .create_if_missing(false),
             ),
             Driver::Pgsql => {
                 let mut options = PgConnectOptions::new()
-                    .host(self.host.as_deref().unwrap_or("127.0.0.1"))
-                    .username(self.username.as_deref().unwrap_or_default())
-                    .password(self.password.as_deref().unwrap_or_default())
-                    .database(&self.database);
+                    .host(target.host.as_deref().unwrap_or("127.0.0.1"))
+                    .username(target.username.as_deref().unwrap_or_default())
+                    .password(target.password.as_deref().unwrap_or_default())
+                    .database(&target.database);
 
-                if let Some(port) = self.port() {
+                if let Some(port) = target.port() {
                     options = options.port(port);
                 }
 
                 ConnectionConfig::postgres(options)
             }
-            Driver::Mysql => ConnectionConfig::mysql(self.mysql_options()),
-            Driver::Mariadb => ConnectionConfig::mariadb(self.mysql_options()),
+            Driver::Mysql => ConnectionConfig::mysql(target.mysql_options()),
+            Driver::Mariadb => ConnectionConfig::mariadb(target.mysql_options()),
         };
 
         config.acquire_timeout(CONNECTION_TIMEOUT.seconds())
     }
 
     /// Reach the database once, then close the connection. The error is the driver's own message, shown as is.
-    pub async fn test(&self, database: &DatabaseManager) -> Result<(), String> {
-        let connection = self.connect(database)?;
+    pub async fn test(&self, database: &DatabaseManager, tunnels: &Tunnels) -> Result<(), ConnectionError> {
+        let connection = self.connect(database, tunnels).await?;
         let answer = connection.server_version().await;
 
         connection.close().await;
 
-        answer.map(|_| ()).map_err(|error| root_cause(&error))
+        answer.map(|_| ()).map_err(|error| ConnectionError::Failed(root_cause(&error)))
     }
 
     /// The tables of the database with their number of columns, by name. One query for them all, rather than one per
     /// table, so that a remote database answers quickly.
-    pub async fn tables(&self, database: &DatabaseManager) -> Result<Vec<TableColumns>, String> {
-        let connection = self.connect(database)?;
+    pub async fn tables(
+        &self,
+        database: &DatabaseManager,
+        tunnels: &Tunnels,
+    ) -> Result<Vec<TableColumns>, ConnectionError> {
+        let connection = self.connect(database, tunnels).await?;
         let query = match self.driver {
             Driver::Pgsql => db::query!(
                 connection,
@@ -259,13 +297,35 @@ impl ConnectionSettings {
 
         connection.close().await;
 
-        tables.map_err(|error| root_cause(&error))
+        tables.map_err(|error| ConnectionError::Failed(root_cause(&error)))
     }
 
-    fn connect(&self, database: &DatabaseManager) -> Result<AnyConnection, String> {
+    /// A connection to the database, through its SSH tunnel when it has one. A SQLite file is always on this machine.
+    async fn connect(&self, database: &DatabaseManager, tunnels: &Tunnels) -> Result<AnyConnection, ConnectionError> {
+        let forwarded = match &self.ssh {
+            Some(ssh) if self.driver != Driver::Sqlite => Some(
+                tunnels
+                    .forward(
+                        ssh,
+                        self.host.as_deref().filter(|host| !host.trim().is_empty()).unwrap_or("127.0.0.1"),
+                        self.port().unwrap_or(self.default_port()),
+                        self.trusted_host_key.as_deref(),
+                    )
+                    .await?,
+            ),
+            _ => None,
+        };
+
         database
-            .connect(self.connection_config())
-            .map_err(|error| root_cause(&error))
+            .connect(self.connection_config(forwarded))
+            .map_err(|error| ConnectionError::Failed(root_cause(&error)))
+    }
+
+    fn default_port(&self) -> u16 {
+        match self.driver {
+            Driver::Pgsql => 5432,
+            _ => 3306,
+        }
     }
 
     fn port(&self) -> Option<u16> {

@@ -11,7 +11,8 @@ use laravel::validation::{InvalidInput, invalid};
 use serde_json::{Value, json};
 
 use crate::http::handlers::driver_config::ConnectionInput;
-use crate::models::{DriverConfig, Project, ProjectStatus, User};
+use crate::models::{ConnectionError, DriverConfig, Project, ProjectStatus, User};
+use crate::ssh::Tunnels;
 
 /// The first step of a new project. Sent again when the user comes back to it, with the `id` of the draft.
 #[laravel::input]
@@ -100,12 +101,15 @@ pub async fn store_infos(user: Authenticated<User>, input: Valid<ProjectInfo>) -
 pub async fn store_driver_config(
     project: Project,
     database: Inject<DatabaseManager>,
+    tunnels: Inject<Tunnels>,
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<Value>> {
     let settings = input.settings()?;
 
-    if let Err(message) = settings.test(&database).await {
-        invalid!(connectionFailed => message);
+    match settings.test(&database, &tunnels).await {
+        Ok(()) => {}
+        Err(ConnectionError::UnknownHostKey { fingerprint }) => invalid!(hostKey => fingerprint),
+        Err(error) => invalid!(connectionFailed => error.to_string()),
     }
 
     let existing = DriverConfig::query()
@@ -121,6 +125,7 @@ pub async fn store_driver_config(
                 username: settings.username.clone(),
                 password: settings.password.clone(),
                 database: settings.database.clone(),
+                ssh: settings.ssh.clone(),
             })
             .await?;
 
@@ -135,6 +140,7 @@ pub async fn store_driver_config(
                 username: settings.username.clone(),
                 password: settings.password.clone(),
                 database: settings.database.clone(),
+                ssh: settings.ssh.clone(),
             })
             .await?
         }
@@ -149,6 +155,7 @@ pub async fn store_driver_config(
             "username": settings.username,
             "password": settings.password,
             "database": settings.database,
+            "ssh": settings.ssh,
             "connection_string": settings.connection_string(),
         }
     })))

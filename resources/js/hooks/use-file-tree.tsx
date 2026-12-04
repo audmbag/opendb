@@ -117,7 +117,12 @@ function getDisplayPath(rootId: string, path: string): string {
 const isSelectableNode = (node: Pick<FileNode, 'type'>, onlyFolders?: boolean) =>
     onlyFolders ? node.type === 'folder' : node.type === 'file';
 
-const useFileFetch = (onlyFolders?: boolean, targetFileExtensions?: string[], initialPath?: string) => {
+const useFileFetch = (
+    onlyFolders?: boolean,
+    targetFileExtensions?: string[],
+    initialPath?: string,
+    showHidden?: boolean,
+) => {
     const [rootFolder, setRootFolder] = useState<FileNode | null>(null);
     const [hasError, setHasError] = useState(false);
     const hasFetchedRef = useRef(false);
@@ -135,6 +140,7 @@ const useFileFetch = (onlyFolders?: boolean, targetFileExtensions?: string[], in
                 onlyFolders,
                 targetFileExtensions: extensions,
                 reveal: initialPath || undefined,
+                showHidden,
             }),
             {
                 onHttpException: () => false,
@@ -151,7 +157,7 @@ const useFileFetch = (onlyFolders?: boolean, targetFileExtensions?: string[], in
                 setRootFolder(response);
             })
             .catch(() => setHasError(true));
-    }, [get, onlyFolders, extensions, initialPath]);
+    }, [get, onlyFolders, extensions, initialPath, showHidden]);
 
     useEffect(() => {
         if (hasFetchedRef.current) {
@@ -170,6 +176,7 @@ const useFileFetch = (onlyFolders?: boolean, targetFileExtensions?: string[], in
                     path,
                     onlyFolders,
                     targetFileExtensions: extensions,
+                    showHidden,
                 }),
                 {
                     onHttpException: () => false,
@@ -183,7 +190,7 @@ const useFileFetch = (onlyFolders?: boolean, targetFileExtensions?: string[], in
 
             return response;
         },
-        [getChild, onlyFolders, extensions],
+        [getChild, onlyFolders, extensions, showHidden],
     );
 
     return {

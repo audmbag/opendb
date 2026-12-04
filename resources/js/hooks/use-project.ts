@@ -1,12 +1,14 @@
 import { useHttp } from '@inertiajs/react';
+import { ShieldQuestionIcon } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import AlertDialog from '@/components/alert-dialog';
 import type { TablesSelectorFormRef } from '@/components/project/tables-selector';
 import type { ConnectionTestResult } from '@/hooks/use-driver-config';
 import { useDriverConfigTestConnection } from '@/hooks/use-driver-config';
-import { translateErrors } from '@/lib/i18n';
+import { trans, translateErrors } from '@/lib/i18n';
 import { useTempProjectStore } from '@/store/use-project-store';
-import type { DriverConfig } from '@/types/databases';
+import type { DriverConfig, SSHAuth, SSHConfiguration } from '@/types/databases';
 import { DefaultDrivers } from '@/types/databases';
 import type { Project } from '@/types/models/project';
 
@@ -105,6 +107,21 @@ export type DriverConfigFormData = {
     username: string;
     password: string;
     database: string;
+    sshOpen: boolean;
+    ssh: SSHConfigFormData;
+};
+
+/**
+ * Valeurs saisies pour le tunnel SSH.
+ */
+export type SSHConfigFormData = {
+    host: string;
+    port: string;
+    user: string;
+    auth: SSHAuth;
+    id_file: string;
+    passphrase: string;
+    password: string;
 };
 
 /**
@@ -113,9 +130,61 @@ export type DriverConfigFormData = {
 export type DriverConfigFormPayload = Pick<DriverConfigFormData, 'driver_id' | 'database'> &
     Partial<Pick<DriverConfigFormData, 'host' | 'port' | 'username' | 'password'>> & {
         id?: string;
+        ssh?: SSHConfiguration;
     };
 
+const SSH_DEFAULTS: SSHConfigFormData = {
+    host: '',
+    port: '',
+    user: '',
+    auth: 'key',
+    id_file: '',
+    passphrase: '',
+    password: '',
+};
+
+const toSshFormData = (ssh?: SSHConfiguration | null): SSHConfigFormData => ({
+    host: ssh?.host ?? '',
+    port: ssh?.port ? String(ssh.port) : '',
+    user: ssh?.user ?? '',
+    auth: ssh?.auth ?? 'key',
+    id_file: ssh?.id_file ?? '',
+    passphrase: ssh?.passphrase ?? '',
+    password: ssh?.password ?? '',
+});
+
+/**
+ * Le tunnel tel qu'il est envoyé : seuls les secrets de la façon de se connecter choisie, et le port s'il est donné.
+ */
+const toSshPayload = (ssh: SSHConfigFormData): SSHConfiguration => ({
+    host: ssh.host,
+    user: ssh.user,
+    auth: ssh.auth,
+    ...(ssh.port.trim() ? { port: ssh.port.trim() } : {}),
+    ...(ssh.auth === 'key' ? { id_file: ssh.id_file, passphrase: ssh.passphrase || undefined } : {}),
+    ...(ssh.auth === 'password' ? { password: ssh.password } : {}),
+});
+
+/**
+ * Asks the user whether to trust an SSH server met for the first time, by the fingerprint of its key.
+ */
+const trustHostKey = (fingerprint: string) =>
+    AlertDialog.call({
+        title: trans('projects.form.ssh_trust_title'),
+        description: trans('projects.form.ssh_trust_description', { fingerprint }),
+        confirmText: trans('projects.form.ssh_trust'),
+        icon: ShieldQuestionIcon,
+    });
+
+const withTrustedKey = (payload: DriverConfigFormPayload, trustedKey?: string): DriverConfigFormPayload =>
+    trustedKey && payload.ssh ? { ...payload, ssh: { ...payload.ssh, trusted_key: trustedKey } } : payload;
+
 type ProjectDriverConfigProps = Pick<ProjectInfoProps, 'onStart' | 'onFinish'>;
+
+/**
+ * A tunnel as a string, to tell whether the saved one changed: the port may come back as a number.
+ */
+const sshKey = (ssh?: SSHConfiguration | null) => (ssh ? JSON.stringify(toSshPayload(toSshFormData(ssh))) : '');
 
 const getConnectionDefaults = (
     driverId: string,
@@ -158,11 +227,17 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
             ...getConnectionDefaults(driverId, defaults),
             password: defaults.password || '',
             database: defaults.database || '',
+            sshOpen: !!defaults.ssh,
+            ssh: defaults.ssh ? toSshFormData(defaults.ssh) : SSH_DEFAULTS,
         };
     });
 
     const setData = useCallback((values: Partial<DriverConfigFormData>) => {
         setFormData((prev) => ({ ...prev, ...values }));
+    }, []);
+
+    const setSshData = useCallback((values: Partial<SSHConfigFormData>) => {
+        setFormData((prev) => ({ ...prev, ssh: { ...prev.ssh, ...values } }));
     }, []);
 
     const getData = useCallback((): DriverConfigFormPayload => {
@@ -180,6 +255,10 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
             payload.port = data.port;
             payload.username = data.username;
             payload.password = data.password;
+
+            if (data.sshOpen) {
+                payload.ssh = toSshPayload(data.ssh);
+            }
         }
 
         return payload;
@@ -196,51 +275,78 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
             password: tempProject?.driver_config?.password,
             port: tempProject?.driver_config?.port,
             username: tempProject?.driver_config?.username,
+            ssh: sshKey(tempProject?.driver_config?.ssh),
         };
 
-        if (tempProject?.driver_config?.id && !isDirtyObject(oldData, formData)) {
+        if (tempProject?.driver_config?.id && !isDirtyObject(oldData, { ...formData, ssh: sshKey(formData.ssh) })) {
             return Promise.resolve({
                 driverConfig: tempProject?.driver_config,
             });
         }
 
-        optimistic(() => formData);
+        const send = async (trustedKey?: string): Promise<{ driverConfig: DriverConfig } | undefined> => {
+            let hostKey: string | undefined;
 
-        return await post(`/projects/${tempProject?.id}/store-driver-config`, {
-            onStart: onStart,
-            onFinish: onFinish,
-            onError: (errors) => {
-                if (errors.connectionFailed) {
-                    setTestConnectionState({
-                        success: false,
-                        triggered: true,
-                        message: errors.connectionFailed,
-                        willCreateDatabase: false,
-                    });
-                    toast.error(errors.connectionFailed);
-                }
-            },
-        });
+            optimistic(() => withTrustedKey(formData, trustedKey));
+
+            const response = await post(`/projects/${tempProject?.id}/store-driver-config`, {
+                onStart: onStart,
+                onFinish: onFinish,
+                onError: (errors) => {
+                    if (errors.hostKey) {
+                        hostKey = errors.hostKey;
+                    } else if (errors.connectionFailed) {
+                        setTestConnectionState({
+                            success: false,
+                            triggered: true,
+                            message: errors.connectionFailed,
+                            willCreateDatabase: false,
+                        });
+                        toast.error(errors.connectionFailed);
+                    }
+                },
+            }).catch(() => undefined);
+
+            if (hostKey && !trustedKey && (await trustHostKey(hostKey))) {
+                return send(hostKey);
+            }
+
+            return response;
+        };
+
+        return send();
     }, [getData, onFinish, onStart, optimistic, post, tempProject?.driver_config, tempProject?.id]);
 
     const handleTestConnection = useCallback(async () => {
-        setTestConnectionState(CONNECTION_TEST_DEFAULT);
+        const run = async (trustedKey?: string): Promise<ConnectionTestResult | undefined> => {
+            setTestConnectionState(CONNECTION_TEST_DEFAULT);
+            onStart?.();
 
-        onStart?.();
+            const result = await testConnection(
+                withTrustedKey(getData(), trustedKey) as unknown as DriverConfig,
+                ({ success, message, willCreateDatabase, hostKey }) => {
+                    if (!hostKey) {
+                        setTestConnectionState({
+                            success: success,
+                            triggered: true,
+                            message,
+                            willCreateDatabase,
+                        });
+                    }
 
-        return await testConnection(
-            getData() as unknown as DriverConfig,
-            ({ success, message, willCreateDatabase }) => {
-                setTestConnectionState({
-                    success: success,
-                    triggered: true,
-                    message,
-                    willCreateDatabase,
-                });
-                onFinish?.();
-            },
-            () => onFinish?.(),
-        );
+                    onFinish?.();
+                },
+                () => onFinish?.(),
+            );
+
+            if (result?.hostKey && !trustedKey && (await trustHostKey(result.hostKey))) {
+                return run(result.hostKey);
+            }
+
+            return result;
+        };
+
+        return run();
     }, [getData, onFinish, onStart, testConnection]);
 
     const resetData = useCallback(() => {
@@ -270,6 +376,7 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
         errors: translateErrors({ ...testErrors, ...errors }),
         data,
         setData,
+        setSshData,
         getData,
         changeDriver,
         setTestConnectionState,

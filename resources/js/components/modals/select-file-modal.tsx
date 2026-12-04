@@ -20,6 +20,8 @@ interface SelectFolderModalProps {
     onlyFolders?: boolean;
     targetFileExtensions?: string[];
     initialPath?: string;
+    /** Shows the hidden folders and files, as `~/.ssh`. */
+    showHidden?: boolean;
 }
 
 interface ModalContentProps extends SelectFolderModalProps {
@@ -33,7 +35,7 @@ interface TreeContentProps extends ModalContentProps {
 }
 
 const SelectFileModal = createCallable<SelectFolderModalProps, FileNode | null>(
-    ({ onlyFolders, targetFileExtensions, initialPath, call }) => {
+    ({ onlyFolders, targetFileExtensions, initialPath, showHidden, call }) => {
         const { t } = useLaravelReactI18n();
 
         return (
@@ -63,6 +65,7 @@ const SelectFileModal = createCallable<SelectFolderModalProps, FileNode | null>(
                     onlyFolders={onlyFolders}
                     targetFileExtensions={targetFileExtensions}
                     initialPath={initialPath}
+                    showHidden={showHidden}
                     onCancel={() => call.end(null)}
                     onConfirm={call.end}
                 />
@@ -72,13 +75,21 @@ const SelectFileModal = createCallable<SelectFolderModalProps, FileNode | null>(
     1000,
 );
 
-const ModalContent = ({ onCancel, onConfirm, onlyFolders, targetFileExtensions, initialPath }: ModalContentProps) => {
+const ModalContent = ({
+    onCancel,
+    onConfirm,
+    onlyFolders,
+    targetFileExtensions,
+    initialPath,
+    showHidden,
+}: ModalContentProps) => {
     const { t } = useLaravelReactI18n();
 
     const { rootFolder, isFetching, hasError, retry, fetchFolder } = useFileFetch(
         onlyFolders,
         targetFileExtensions,
         initialPath,
+        showHidden,
     );
 
     if (hasError) {

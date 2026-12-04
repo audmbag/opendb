@@ -7,14 +7,18 @@ import SelectFileModal from '@/components/modals/select-file-modal';
 type Props = {
     onlyFolders?: boolean;
     targetFileExtensions?: string[];
+    showHidden?: boolean;
+    label?: string;
     onChange?: (value: string) => void;
     value?: string;
     defaultValue?: string;
-} & Omit<React.ComponentPropsWithoutRef<typeof Input>, 'button' | 'label' | 'onChange' | 'value' | 'defaultValue'>;
+} & Omit<React.ComponentPropsWithoutRef<typeof Input>, 'button' | 'onChange' | 'value' | 'defaultValue'>;
 
 export default function InputFile({
     onlyFolders,
     targetFileExtensions,
+    showHidden,
+    label,
     value: controlledValue,
     defaultValue,
     onChange,
@@ -42,6 +46,7 @@ export default function InputFile({
         const file = await SelectFileModal.call({
             targetFileExtensions,
             onlyFolders,
+            showHidden,
             initialPath: value || undefined,
         });
 
@@ -59,7 +64,7 @@ export default function InputFile({
     return (
         <Input
             {...props}
-            label={selectLabel}
+            label={label || selectLabel}
             placeholder={placeholder || selectLabel}
             value={value}
             onChange={handleChange}

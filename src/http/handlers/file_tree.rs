@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::config::files::Files;
 
 /// The folder to read, by its absolute path, the home folder when there is none. `reveal` is a path to show at once:
-/// each folder leading to it comes with its entries.
+/// each folder leading to it comes with its entries. Hidden entries are shown on demand, as for a key in `~/.ssh`.
 #[laravel::query]
 pub struct FileTreeQuery {
     pub path: Option<String>,
@@ -21,6 +21,9 @@ pub struct FileTreeQuery {
     #[serde(rename = "targetFileExtensions")]
     pub target_file_extensions: Option<String>,
     pub reveal: Option<String>,
+    #[serde(rename = "showHidden")]
+    #[default]
+    pub show_hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -42,7 +45,8 @@ pub struct FileNode {
 }
 
 /// The entries of one folder of the home folder, never outside of it: the picker reads a folder when it is opened.
-/// Hidden entries and links are left out, and a file picker only lists the files of the extensions it accepts.
+/// Links are left out, hidden entries too unless asked for, and a file picker only lists the files of the extensions
+/// it accepts.
 pub async fn index(files: Section<Files>, Query(query): Query<FileTreeQuery>) -> laravel::Result<Json<FileNode>> {
     let root = files
         .root()
@@ -52,6 +56,7 @@ pub async fn index(files: Section<Files>, Query(query): Query<FileTreeQuery>) ->
         disk: storage::build(LocalDisk::new(&root))?,
         root,
         only_folders: query.only_folders,
+        show_hidden: query.show_hidden,
         extensions: query
             .target_file_extensions
             .iter()
@@ -89,6 +94,7 @@ struct Explorer {
     root: PathBuf,
     disk: Disk,
     only_folders: bool,
+    show_hidden: bool,
     extensions: Vec<String>,
 }
 
@@ -123,7 +129,7 @@ impl Explorer {
             let path = self.absolute(&entry);
             let name = name_of(&path);
 
-            if name.starts_with('.') {
+            if self.is_hidden(&name) {
                 continue;
             }
 
@@ -149,7 +155,7 @@ impl Explorer {
                 let path = self.absolute(&entry);
                 let name = name_of(&path);
 
-                if name.starts_with('.') || !self.accepts(&path) {
+                if self.is_hidden(&name) || !self.accepts(&path) {
                     continue;
                 }
 
@@ -169,6 +175,10 @@ impl Explorer {
         folders.append(&mut files);
 
         Ok(folders)
+    }
+
+    fn is_hidden(&self, name: &str) -> bool {
+        !self.show_hidden && name.starts_with('.')
     }
 
     fn accepts(&self, path: &Path) -> bool {

@@ -8,7 +8,8 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{ConnectionSettings, Driver};
+use crate::models::{ConnectionError, ConnectionSettings, Driver};
+use crate::ssh::{SshAuth, SshSettings, Tunnels};
 
 /// The connection typed in a project's form, the fields of a server left out for a SQLite file. Every user may submit
 /// it until the privileges arrive.
@@ -30,6 +31,27 @@ pub struct ConnectionInput {
     pub password: Option<String>,
     #[validate(required.message("validation.required"))]
     pub database: String,
+    pub ssh: Option<SshInput>,
+}
+
+/// The SSH server to reach the database through. It signs in with the user's SSH agent, a key file, or a password.
+#[laravel::input]
+pub struct SshInput {
+    #[validate(required.message("validation.required"))]
+    pub host: String,
+    #[validate(digits_between(1, 5).message("validation.numeric"))]
+    pub port: Option<String>,
+    #[validate(required.message("validation.required"))]
+    pub user: String,
+    #[validate(required.message("validation.required"))]
+    pub auth: SshAuth,
+    #[validate(required_if(auth, "key").message("validation.required"))]
+    pub id_file: Option<String>,
+    pub passphrase: Option<String>,
+    #[validate(required_if(auth, "password").message("validation.required"))]
+    pub password: Option<String>,
+    /// The fingerprint of the server's key, once the user trusted a server met for the first time.
+    pub trusted_key: Option<String>,
 }
 
 impl ConnectionInput {
@@ -42,6 +64,10 @@ impl ConnectionInput {
         }
 
         let server_field = |value: &Option<String>| if is_sqlite { None } else { value.clone() };
+        let ssh = match &self.ssh {
+            Some(ssh) if !is_sqlite => Some(ssh.settings()?),
+            _ => None,
+        };
 
         Ok(ConnectionSettings {
             driver: self.driver_id,
@@ -50,7 +76,56 @@ impl ConnectionInput {
             username: server_field(&self.username),
             password: server_field(&self.password),
             database: self.database.clone(),
+            ssh,
+            trusted_host_key: self.ssh.as_ref().and_then(|ssh| ssh.trusted_key.clone()),
         })
+    }
+}
+
+impl SshInput {
+    /// Only the secrets of the chosen way to sign in are kept. A key file may start with `~`, the home folder.
+    fn settings(&self) -> laravel::Result<SshSettings> {
+        let port = match self.port.as_deref().map(str::trim).filter(|port| !port.is_empty()) {
+            Some(port) => match port.parse::<u16>() {
+                Ok(port) if port > 0 => Some(port),
+                _ => invalid!("ssh.port" => "validation.numeric"),
+            },
+            None => None,
+        };
+        let id_file = match self.auth {
+            SshAuth::Key => self.id_file.as_deref().map(expand_home),
+            _ => None,
+        };
+
+        if id_file.as_deref().is_some_and(|id_file| !Path::new(id_file).is_file()) {
+            invalid!("ssh.id_file" => "requests.file");
+        }
+
+        Ok(SshSettings {
+            host: self.host.trim().to_owned(),
+            port,
+            user: self.user.trim().to_owned(),
+            auth: self.auth,
+            id_file,
+            passphrase: match self.auth {
+                SshAuth::Key => self.passphrase.clone().filter(|passphrase| !passphrase.is_empty()),
+                _ => None,
+            },
+            password: match self.auth {
+                SshAuth::Password => self.password.clone(),
+                _ => None,
+            },
+        })
+    }
+}
+
+fn expand_home(path: &str) -> String {
+    let path = path.trim();
+    let home = std::env::home_dir();
+
+    match (path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")), home) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => path.to_owned(),
     }
 }
 
@@ -83,20 +158,31 @@ pub struct ConnectionTestResult {
     message: String,
     connection: String,
     will_create_database: bool,
+    /// The fingerprint of an SSH server met for the first time, for the user to trust it or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_key: Option<String>,
 }
 
 /// Reach the database of the form without saving anything: its failure is an answer, not a validation error.
 pub async fn test_connection(
     database: Inject<DatabaseManager>,
+    tunnels: Inject<Tunnels>,
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<ConnectionTestResult>> {
     let settings = input.settings()?;
-    let tested = settings.test(&database).await;
+    let tested = settings.test(&database, &tunnels).await;
 
     Ok(Json(ConnectionTestResult {
         success: tested.is_ok(),
-        message: tested.err().unwrap_or_else(|| "projects.messages.connected".to_owned()),
+        message: match &tested {
+            Ok(()) => "projects.messages.connected".to_owned(),
+            Err(error) => error.to_string(),
+        },
         connection: settings.connection_string(),
         will_create_database: false,
+        host_key: match tested {
+            Err(ConnectionError::UnknownHostKey { fingerprint }) => Some(fingerprint),
+            _ => None,
+        },
     }))
 }

@@ -3,7 +3,7 @@ mod project;
 mod user;
 
 pub use driver_config::{
-    ConnectionLocation, ConnectionSettings, Driver, DriverConfig, DriverConfigFactory, TableColumns, TableInfo,
+    ConnectionError, ConnectionLocation, ConnectionSettings, Driver, DriverConfig, DriverConfigFactory, TableColumns, TableInfo,
 };
 pub use project::{Project, ProjectFactory, ProjectStatus};
 pub use user::{User, UserFactory};

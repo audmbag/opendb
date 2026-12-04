@@ -114,3 +114,17 @@ async fn the_explorer_never_leaves_the_home_folder(app: Application) -> laravel:
 
     Ok(())
 }
+
+#[laravel::test(app = explorer)]
+async fn hidden_entries_are_shown_on_demand(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.get("/helpers/file-tree?showHidden=true")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("children.0.name", ".cache")
+        .assert_json_count_at("children", 6);
+
+    Ok(())
+}

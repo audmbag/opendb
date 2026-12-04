@@ -49,7 +49,7 @@ const AlertDialog = createCallable<AlertDialogProps, boolean>(
                             {Icon ? <Icon className="size-5" /> : <CircleFadingPlusIcon className="size-5" />}
                         </AlertDialogMedia>
                         <AlertDialogTitle>{title}</AlertDialogTitle>
-                        <AlertDialogDescription>{description}</AlertDialogDescription>
+                        <AlertDialogDescription className="wrap-anywhere">{description}</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter className="bg-muted p-4">
                         <AlertDialogCancel onClick={() => call.end(false)}>

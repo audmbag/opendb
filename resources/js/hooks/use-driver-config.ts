@@ -16,6 +16,8 @@ export type ConnectionTestResult = {
     message: string;
     connection?: string;
     willCreateDatabase?: boolean;
+    /** The fingerprint of an SSH server met for the first time, for the user to trust it or not. */
+    hostKey?: string;
 };
 
 const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { id?: number } => {
@@ -34,6 +36,7 @@ const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { i
         username: driverConfig.username,
         password: driverConfig.password,
         database: driverConfig.database,
+        ssh: driverConfig.ssh,
         id: driverConfig.id,
     };
 };
@@ -95,7 +98,11 @@ const useDriverConfigTestConnection = () => {
                     };
 
                     successCallback?.(result);
-                    toast[result.success ? 'success' : 'error'](result.message);
+
+                    // A server met for the first time asks the user first, rather than failing.
+                    if (!result.hostKey) {
+                        toast[result.success ? 'success' : 'error'](result.message);
+                    }
                 },
                 onError: (errors) => {
                     if (errors.unexpectedError) {

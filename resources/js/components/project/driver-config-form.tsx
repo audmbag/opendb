@@ -1,9 +1,11 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { ComputerIcon, DatabaseIcon, EthernetPortIcon, UserIcon, UserKeyIcon } from 'lucide-react';
 import React, { useImperativeHandle } from 'react';
+import Collapsible from '@/components/collapsible';
 import Input from '@/components/form/input';
 import InputFile from '@/components/form/input-file';
 import DatabaseDriverSelector from '@/components/project/database-driver-selector';
+import SSHConfigForm from '@/components/project/ssh-config-form';
 import TestConnectionButton from '@/components/project/test-connection-button';
 import type { ConnectionTestResult } from '@/hooks/use-driver-config';
 import type { ProjectPartFromRef } from '@/hooks/use-project';
@@ -22,12 +24,22 @@ type Props = {
 };
 
 /**
- * The connection of a project. The SSH tunnel and the cloning come back with their own steps.
+ * The connection of a project, through an SSH tunnel when the database is only reachable from its server. The cloning
+ * comes back with its own step.
  */
 const DriverConfigForm = ({ ref, onStart, onFinish }: Props) => {
     const { t } = useLaravelReactI18n();
-    const { data, setData, changeDriver, testConnectionState, handleTestConnection, submit, processingTest, errors } =
-        useProjectDriverConfig({ onStart, onFinish });
+    const {
+        data,
+        setData,
+        setSshData,
+        changeDriver,
+        testConnectionState,
+        handleTestConnection,
+        submit,
+        processingTest,
+        errors,
+    } = useProjectDriverConfig({ onStart, onFinish });
 
     useImperativeHandle(ref, () => ({
         submit,
@@ -92,6 +104,16 @@ const DriverConfigForm = ({ ref, onStart, onFinish }: Props) => {
                             error={errors?.database}
                             icon={DatabaseIcon}
                         />
+                    </div>
+                    <div className="sm:col-span-2">
+                        <Collapsible
+                            label={t('projects.form.use_ssh')}
+                            open={data.sshOpen}
+                            onOpenChange={(sshOpen) => setData({ sshOpen })}
+                            className="rounded-md pt-2.5 data-[state=open]:bg-muted"
+                        >
+                            <SSHConfigForm data={data.ssh} onChange={setSshData} errors={errors} />
+                        </Collapsible>
                     </div>
                 </div>
             )}
