@@ -7,7 +7,7 @@ import type { CloningDriverConfig } from '@/components/cloning/cloning.types';
 import type { TablesSelectorFormRef } from '@/components/project/tables-selector';
 import type { ConnectionTestResult } from '@/hooks/use-driver-config';
 import { useDriverConfigTestConnection } from '@/hooks/use-driver-config';
-import { trans, translateErrors } from '@/lib/i18n';
+import { trans, translateErrors, translateMessage } from '@/lib/i18n';
 import { useTempProjectStore } from '@/store/use-project-store';
 import type { DriverConfig, SSHAuth, SSHConfiguration } from '@/types/databases';
 import { DefaultDrivers } from '@/types/databases';
@@ -472,4 +472,34 @@ const useSaveProject = () => {
     };
 };
 
-export { useProjectInfo, useProjectDriverConfig, useSaveProject };
+/**
+ * Open the folder of the project in the file explorer of the system. A failure says why: the folder is missing, or
+ * the explorer refused it.
+ */
+const useOpenProjectFolder = (projectId?: Project['id']) => {
+    const { post, processing } = useHttp<object, null>({});
+
+    const openFolder = useCallback(() => {
+        if (!projectId) {
+            return;
+        }
+
+        post(`/projects/${projectId}/open-folder`, {
+            onError: (errors: Record<string, string>) => {
+                toast.error(trans('projects.open_folder_failed'), {
+                    id: 'open-project-folder-error',
+                    description: errors.folder ? translateMessage(trans, errors.folder) : undefined,
+                });
+            },
+            onHttpException: () => {
+                toast.error(trans('projects.open_folder_failed'), { id: 'open-project-folder-error' });
+
+                return false;
+            },
+        }).catch(() => null);
+    }, [post, projectId]);
+
+    return { openFolder, processing };
+};
+
+export { useProjectInfo, useProjectDriverConfig, useSaveProject, useOpenProjectFolder };

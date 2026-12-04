@@ -1,0 +1,51 @@
+import { usePage } from '@inertiajs/react';
+import { useLaravelReactI18n } from 'laravel-react-i18n';
+import React from 'react';
+import AlertDialog from '@/components/alert-dialog';
+import { AppSidebar } from '@/components/app-sidebar';
+import { DatabaseStatusBar } from '@/components/database-status-bar';
+import DefaultPasswordNotice from '@/components/default-password-notice';
+import Toaster from '@/components/toaster';
+import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { useProjectDisconnect } from '@/hooks/use-project-disconnect';
+import type { Project } from '@/types/models/project';
+
+/**
+ * The frame of the pages of a project: its sidebar, and the bar of its database above the page. The commands, the
+ * settings and the settings of the project come back with their dialogs.
+ */
+export default function AppLayout({ children }: { children: React.ReactNode }) {
+    const { t } = useLaravelReactI18n();
+    const {
+        props: { project },
+    } = usePage<{ project: Project }>();
+    const { disconnect, processing: disconnecting } = useProjectDisconnect(project);
+
+    return (
+        <>
+            <SidebarProvider defaultOpen={false}>
+                <AppSidebar />
+                <SidebarInset className="h-screen gap-2 overflow-hidden py-2 pr-2 pl-2 md:pl-0">
+                    <div className="flex items-center gap-2">
+                        <SidebarTrigger className="flex md:hidden" aria-label={t('common.toggle_sidebar')} />
+                        {project.driver_config && (
+                            <DatabaseStatusBar
+                                driver_config={project.driver_config}
+                                path={project.path}
+                                projectId={project.id}
+                                buttons={['open-folder', 'reconnect', 'copy', 'disconnect']}
+                                onDisconnect={disconnect}
+                                disconnecting={disconnecting}
+                                className="ml-0.5"
+                            />
+                        )}
+                    </div>
+                    <main className="flex flex-1 flex-col overflow-auto">{children}</main>
+                </SidebarInset>
+            </SidebarProvider>
+            <AlertDialog />
+            <Toaster duration={5000} />
+            <DefaultPasswordNotice />
+        </>
+    );
+}

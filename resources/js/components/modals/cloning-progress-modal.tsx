@@ -111,13 +111,13 @@ export default function CloningProgressModal({ source, payload, onCancel }: Prop
         }).catch(() => null);
     }, [post, projectId]);
 
-    // The project now works on its clone: the wizard is done.
+    // The project now works on its clone: the wizard is done, and the project opens.
     const openProject = useCallback(() => {
         setCloningOpen(false);
         clearTempProject();
         toast.success(t('projects.created'));
-        router.reload();
-    }, [clearTempProject, setCloningOpen, t]);
+        router.visit(`/${projectId}`);
+    }, [clearTempProject, projectId, setCloningOpen, t]);
 
     return (
         <>

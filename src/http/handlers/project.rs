@@ -3,9 +3,10 @@ use std::path::Path;
 use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::db::{self, DatabaseManager};
-use laravel::http::Json;
+use laravel::http::{Json, NoContent};
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::process::Process;
 use laravel::str::Ulid;
 use laravel::validation::{InvalidInput, invalid};
 use serde_json::{Value, json};
@@ -183,6 +184,39 @@ pub async fn save_table_infos(mut project: Project, input: Valid<TableInfos>) ->
 }
 
 /// The folder of a project must exist, and the application must be able to write in it.
+/// Open the folder of the project in the file explorer of the system, on the machine opendb runs on.
+pub async fn open_folder(project: Project) -> laravel::Result<NoContent> {
+    let failed = |key: &str, error: Option<String>| {
+        json!({ "key": key, "params": { "path": project.path, "error": error.unwrap_or_default() } }).to_string()
+    };
+    let Ok(folder) = std::fs::canonicalize(&project.path).map(|path| path.to_string_lossy().into_owned()) else {
+        invalid!(folder => failed("files.errors.missing_folder", None));
+    };
+
+    if !Path::new(&folder).is_dir() {
+        invalid!(folder => failed("files.errors.missing_folder", None));
+    }
+
+    let explorer = match std::env::consts::OS {
+        "windows" => "explorer",
+        "macos" => "open",
+        _ => "xdg-open",
+    };
+
+    match Process::new([explorer, folder.as_str()])
+        .timeout(15.seconds())
+        .run()
+        .await
+    {
+        // The Windows explorer exits with a code other than 0 even when it opens.
+        Ok(result) if result.successful() || explorer == "explorer" => Ok(NoContent),
+        Ok(result) => {
+            invalid!(folder => failed("files.errors.open_folder", Some(result.error_output().trim().to_owned())))
+        }
+        Err(error) => invalid!(folder => failed("files.errors.open_folder", Some(error.to_string()))),
+    }
+}
+
 fn is_writable_directory(path: &str) -> bool {
     std::fs::metadata(Path::new(path)).is_ok_and(|metadata| metadata.is_dir() && !metadata.permissions().readonly())
 }

@@ -88,7 +88,7 @@ const ProjectForm = () => {
         if (project) {
             setIsProjectModalOpen(false);
             toast.success(t('projects.created'));
-            router.reload();
+            router.visit(`/${project.id}`);
         }
     }, [saveWithDisabledTables, setIsProjectModalOpen, t]);
 

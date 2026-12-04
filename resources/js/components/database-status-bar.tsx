@@ -5,9 +5,12 @@ import {
     CopyIcon,
     DatabaseIcon,
     EthernetPortIcon,
+    FolderIcon,
+    FolderOpenIcon,
     GlobeIcon,
     LockKeyholeIcon,
     RefreshCwIcon,
+    UnplugIcon,
     UserIcon,
 } from 'lucide-react';
 import React, { useCallback } from 'react';
@@ -17,10 +20,12 @@ import Tooltip from '@/components/tooltip';
 import { H6, Muted, Small } from '@/components/typograpfy/typography';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { useCopyConfig, useDriverConfigTestConnection } from '@/hooks/use-driver-config';
+import { useCopyConfig, useDriverConfigTestConnection, useSavedConnectionTest } from '@/hooks/use-driver-config';
+import { useOpenProjectFolder } from '@/hooks/use-project';
 import { cn } from '@/lib/utils';
 import { useDriverStore } from '@/store/driver-store';
 import type { ConnectionLocation, DriverConfig } from '@/types/databases';
+import type { Project } from '@/types/models/project';
 
 const DatabaseConnectionStatus = () => {
     const { t } = useLaravelReactI18n();
@@ -81,8 +86,17 @@ const DatabaseConnectionLocation = ({ location }: { location?: ConnectionLocatio
 
 type Props = {
     driver_config: DriverConfig;
-    buttons?: ('reconnect' | 'copy')[];
+    /** The folder of the project, shown and opened from the bar. */
+    path?: string;
+    /** The project whose saved connection the bar shows: the server tests it again with its own secrets. */
+    projectId?: Project['id'];
+    buttons?: ('open-folder' | 'reconnect' | 'copy' | 'disconnect')[];
     showLabels?: boolean;
+    /**
+     * Leaves the project: without it, the bar has no disconnect button.
+     */
+    onDisconnect?: () => void;
+    disconnecting?: boolean;
 } & React.ComponentProps<'div'>;
 
 /**
@@ -91,19 +105,31 @@ type Props = {
  */
 export function DatabaseStatusBar({
     driver_config,
+    path,
+    projectId,
     buttons = ['reconnect', 'copy'],
     showLabels = true,
+    onDisconnect,
+    disconnecting = false,
     className,
 }: Props) {
     const { t } = useLaravelReactI18n();
-    const { processing, testConnection } = useDriverConfigTestConnection();
+    const { processing: testingForm, testConnection } = useDriverConfigTestConnection();
+    const { processing: testingSaved, testSavedConnection } = useSavedConnectionTest(projectId);
     const { copying, handleCopy } = useCopyConfig(driver_config, 5000);
+    const { openFolder, processing: openingFolder } = useOpenProjectFolder(projectId);
     const drivers = useDriverStore((state) => state.drivers);
     const driver = driver_config.driver ?? drivers.find(({ id }) => id === driver_config.driver_id);
 
     const handleTestConnection = useCallback(async () => {
+        if (projectId) {
+            await testSavedConnection();
+
+            return;
+        }
+
         await testConnection(driver_config);
-    }, [driver_config, testConnection]);
+    }, [driver_config, projectId, testConnection, testSavedConnection]);
 
     return (
         <div
@@ -125,6 +151,15 @@ export function DatabaseStatusBar({
                 <DatabaseConnectionStatus />
                 <DatabaseConnectionLocation location={driver_config.connection_location} />
                 <div className="flex flex-1 scrollbar-none items-center gap-4 overflow-x-auto text-xs whitespace-nowrap">
+                    {path && (
+                        <>
+                            <Separator orientation="vertical" />
+                            <div className="flex items-center gap-2">
+                                <FolderIcon className="size-4 text-muted-foreground" />
+                                <Small>{path}</Small>
+                            </div>
+                        </>
+                    )}
                     <Separator orientation="vertical" />
                     {driver_config.driver_id !== 'sqlite' && (
                         <>
@@ -153,6 +188,16 @@ export function DatabaseStatusBar({
                 </div>
             </div>
             <div className="flex items-center gap-1">
+                {buttons.includes('open-folder') && path && projectId && (
+                    <Button
+                        icon={FolderOpenIcon}
+                        size="icon"
+                        variant="secondary"
+                        tooltip={t('projects.status.open_folder')}
+                        onClick={openFolder}
+                        processing={openingFolder}
+                    />
+                )}
                 {buttons.includes('reconnect') && (
                     <Button
                         icon={RefreshCwIcon}
@@ -160,7 +205,7 @@ export function DatabaseStatusBar({
                         variant="secondary"
                         tooltip={t('projects.status.reconnect')}
                         onClick={handleTestConnection}
-                        processing={processing}
+                        processing={testingForm || testingSaved}
                     />
                 )}
                 {buttons.includes('copy') && driver_config.connection_string && (
@@ -175,6 +220,16 @@ export function DatabaseStatusBar({
                         }
                         onClick={handleCopy}
                         stateAppearance={copying ? 'success' : undefined}
+                    />
+                )}
+                {buttons.includes('disconnect') && onDisconnect && (
+                    <Button
+                        icon={UnplugIcon}
+                        size="icon"
+                        variant="destructive"
+                        tooltip={t('projects.status.disconnect')}
+                        onClick={onDisconnect}
+                        processing={disconnecting}
                     />
                 )}
             </div>

@@ -61,8 +61,9 @@ struct RecentProject {
     can_manage: bool,
 }
 
+/// A connection as the list of the projects shows it, without its secrets.
 #[derive(Serialize)]
-struct ConnectionSummary {
+pub struct ConnectionSummary {
     id: u64,
     driver_id: Driver,
     driver: DriverSummary,

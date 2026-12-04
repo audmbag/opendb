@@ -8,7 +8,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{ConnectionError, ConnectionSettings, Driver};
+use crate::models::{ConnectionError, ConnectionSettings, Driver, DriverConfig, Project};
 use crate::ssh::{SshAuth, SshSettings, Tunnels};
 
 /// The connection typed in a project's form, the fields of a server left out for a SQLite file. Every user may submit
@@ -180,6 +180,32 @@ pub struct ConnectionTestResult {
     /// The fingerprint of an SSH server met for the first time, for the user to trust it or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_key: Option<String>,
+}
+
+/// Reach the saved database of a project again: its secrets never leave the server, unlike opendb, which sent them to
+/// the page to test them.
+pub async fn test_saved(
+    project: Project,
+    database: Inject<DatabaseManager>,
+    tunnels: Inject<Tunnels>,
+) -> laravel::Result<Json<ConnectionTestResult>> {
+    let settings = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await?
+        .settings();
+    let tested = settings.test(&database, &tunnels).await;
+
+    Ok(Json(ConnectionTestResult {
+        success: tested.is_ok(),
+        message: match &tested {
+            Ok(()) => "projects.messages.connected".to_owned(),
+            Err(error) => error.to_string(),
+        },
+        connection: settings.connection_string(),
+        will_create_database: false,
+        host_key: None,
+    }))
 }
 
 /// Reach the database of the form without saving anything: its failure is an answer, not a validation error.

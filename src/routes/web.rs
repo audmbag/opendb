@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::{PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
-use crate::http::handlers::{agent_tables, cloning, driver_config, file_tree, home, project, session};
+use crate::http::handlers::{agent_tables, cloning, driver_config, file_tree, home, project, project_home, session};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -26,6 +26,8 @@ pub fn routes(route: &mut Router) {
             route.post("/{project}/store-driver-config", project::store_driver_config);
             route.post("/{project}/save-table-infos", project::save_table_infos);
             route.get("/{project}/settings/agent-tables", agent_tables::index);
+            route.post("/{project}/test-connection", driver_config::test_saved);
+            route.post("/{project}/open-folder", project::open_folder);
             // A cloning lasts as long as its database: it stops itself once the page stops polling its progress.
             route
                 .post("/{project}/save-with-cloning", cloning::store)
@@ -33,6 +35,11 @@ pub fn routes(route: &mut Router) {
             route.get("/{project}/cloning/anonymisation", cloning::anonymisation);
             route.get("/{project}/cloning/{cloning}/progress", cloning::progress);
             route.post("/{project}/cloning/{cloning}/cancel", cloning::cancel);
+        });
+
+        route.prefix("/{project}").group(|route| {
+            route.get("/", project_home::show);
+            route.post("/disconnect", project_home::disconnect);
         });
     });
 

@@ -1,0 +1,14 @@
+import type { BaseModel } from '@/types/models/base-model';
+
+export interface User extends BaseModel<number> {
+    name: string;
+    is_root: boolean;
+}
+
+/**
+ * The props every page receives from the server.
+ */
+export type SharedProps = {
+    name: string;
+    auth: { user: User };
+};

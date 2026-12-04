@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState } from 'react';
+import { router, usePage } from '@inertiajs/react';
+import React, { createContext, useCallback, useContext, useState } from 'react';
 
 type ProjectModalContextType = {
     open: boolean;
@@ -29,8 +30,37 @@ export const useProjectModal = () => {
     return context;
 };
 
+/**
+ * A creation asked from a page of a project, where there is no creation modal: the home page opens it once loaded.
+ * Kept outside of React, since the layout of the home page replaces the one of the project.
+ */
+let isCreationPending = false;
+
+/**
+ * Opens the creation of a project from anywhere: on the home page directly, from the others once back on it.
+ */
+export const useCreateProject = () => {
+    const { setOpen } = useProjectModal();
+    const { component } = usePage();
+
+    return useCallback(() => {
+        if (component === 'home') {
+            setOpen(true);
+
+            return;
+        }
+
+        isCreationPending = true;
+        router.visit('/', {
+            onFinish: () => {
+                isCreationPending = false;
+            },
+        });
+    }, [component, setOpen]);
+};
+
 export const ProjectModalProvider = ({ children }: { children: React.ReactNode }) => {
-    const [open, _setOpen_] = useState(false);
+    const [open, _setOpen_] = useState(() => isCreationPending);
     const [step, setStep] = useState(1);
     const [cloningOpen, setCloningOpen] = useState(false);
 

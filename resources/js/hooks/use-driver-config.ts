@@ -130,6 +130,34 @@ const useDriverConfigTestConnection = () => {
 /**
  * Copies the address of the connection, its password masked; `copying` stays true for `duration` milliseconds.
  */
+/**
+ * Reach the saved database of a project again, tested by the server with its own secrets: the page never holds them.
+ */
+const useSavedConnectionTest = (projectId?: string) => {
+    const { post, processing } = useHttp<object, ConnectionTestResult>({});
+
+    const testSavedConnection = useCallback(async () => {
+        if (!projectId) {
+            return;
+        }
+
+        await post(`/projects/${projectId}/test-connection`, {
+            onSuccess: (answer) => {
+                const message = trans(answer.message, { connection: answer.connection ?? '' });
+
+                toast[answer.success ? 'success' : 'error'](message);
+            },
+            onHttpException: () => {
+                toast.error(trans('common.unexpected_error'));
+
+                return false;
+            },
+        }).catch(() => null);
+    }, [post, projectId]);
+
+    return { processing, testSavedConnection };
+};
+
 const useCopyConfig = (driverConfig: Pick<DriverConfig, 'connection_string'>, duration: number = 1000) => {
     const [copying, setCopying] = useState(false);
     const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,4 +185,4 @@ const useCopyConfig = (driverConfig: Pick<DriverConfig, 'connection_string'>, du
     return { copying, handleCopy };
 };
 
-export { useDriverConfigTestConnection, useCopyConfig, useDriverConfig };
+export { useDriverConfigTestConnection, useSavedConnectionTest, useCopyConfig, useDriverConfig };
