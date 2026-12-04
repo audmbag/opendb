@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::cloning::anonymisation::column::{Category, ColumnInfo, Strategy};
 use crate::cloning::anonymisation::faker::{self, FakerMethod, MethodOption};
 use crate::cloning::anonymisation::matchers::{self, Sensitivity};
-use crate::cloning::anonymisation::remapping;
+use crate::cloning::anonymisation::remapping::{self, Reference};
 use crate::cloning::anonymisation::{HashAlgorithm, Rule, Transformation};
 use crate::cloning::schema::DatabaseSchema;
 
@@ -42,6 +42,8 @@ struct ProposedColumn {
     suggested_faker_method: Option<MethodOption>,
     /// The primary key the column references, whose remapping it follows.
     references: Option<KeyReference>,
+    /// The column that names the table of the key a polymorphic column references.
+    morph_type: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,10 +71,11 @@ pub fn propose(schema: &DatabaseSchema) -> Proposal {
         let mut columns = Vec::new();
 
         for column in table.stored_columns() {
-            let info = ColumnInfo::of(table, column);
+            let info = ColumnInfo::of(schema, table, column);
             let options = info.strategies();
             let can_fake = options.contains(&Strategy::Fake);
             let detected = matchers::detect(&column.name);
+            let reference = remapping::reference(schema, &table.name, &column.name);
             let suggested = detected.map(|matcher| fitting(&matcher.transformation, &info));
             let catalog = match can_fake {
                 true => faker::catalog(&info),
@@ -95,8 +98,9 @@ pub fn propose(schema: &DatabaseSchema) -> Proposal {
                 name: column.name.clone(),
                 native: column.native.clone(),
                 max_length: info.max_length(),
-                // The integer and uuid primary keys are remapped, as opendb did with its integer keys.
-                transformation: match options.contains(&Strategy::Remapping) {
+                // The keys that number their rows or hold random identifiers are remapped, as opendb did with its
+                // integer keys.
+                transformation: match info.proposes_remapping() {
                     true => Transformation::Remapping,
                     false => suggested.clone().unwrap_or(Transformation::Keep),
                 },
@@ -117,12 +121,17 @@ pub fn propose(schema: &DatabaseSchema) -> Proposal {
                 }),
                 options,
                 faker_catalog_key: catalog_key,
-                references: remapping::referenced_key(schema, &table.name, &column.name).map(|(table, column)| {
-                    KeyReference {
-                        table: table.to_owned(),
-                        column: column.to_owned(),
-                    }
-                }),
+                references: match &reference {
+                    Some(Reference::Key { table, column }) => Some(KeyReference {
+                        table: table.clone(),
+                        column: column.clone(),
+                    }),
+                    _ => None,
+                },
+                morph_type: match reference {
+                    Some(Reference::Morph { type_column }) => Some(type_column),
+                    _ => None,
+                },
             });
         }
 

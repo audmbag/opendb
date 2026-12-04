@@ -89,6 +89,8 @@ interface CloningColumnBase {
     suggestedFakerMethod: FakerMethodOption | null;
     /** The primary key the column references, whose remapping it follows. */
     references: KeyReference | null;
+    /** The column that names the table of the key a polymorphic column references. */
+    morphType: string | null;
 }
 
 export type CloningColumn = CloningColumnBase & ColumnTransformation;

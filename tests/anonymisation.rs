@@ -540,3 +540,162 @@ async fn a_unique_index_that_runs_out_of_fake_values_fails_its_table(app: Applic
 
     Ok(())
 }
+
+/// A shelf whose keys opendb didn't remap: ULIDs, uuids written in a `char(36)`, a composite key, a reference by its
+/// name alone, and comments on books or on reviewers.
+async fn shelf() -> laravel::Result<ConnectionSettings> {
+    let settings = sqlite("shelf");
+    let mut database = open(&settings, true).await?;
+
+    for statement in [
+        "create table authors (code char(26) primary key, name varchar(100) not null)",
+        "create table books (id char(36) primary key, author_code char(26) not null references authors (code), \
+         title varchar(100) not null)",
+        "create table copies (book_id char(36) not null references books (id), number integer not null, \
+         shelf varchar(10) not null, primary key (book_id, number))",
+        "create table reviewers (id integer primary key, email varchar(100) not null)",
+        "create table reviews (id integer primary key, book_id char(36) not null, reviewer_id integer not null, \
+         stars integer not null)",
+        "create table comments (id integer primary key, commentable_type varchar(100) not null, \
+         commentable_id varchar(36) not null, body text not null)",
+    ] {
+        database.execute(statement).await?;
+    }
+
+    for number in 1..=30 {
+        let author = laravel::str::ulid().to_string();
+        let book = format!("00000000-0000-4000-8000-{number:012}");
+        let reviewer = number * 2;
+
+        for statement in [
+            format!("insert into authors (code, name) values ('{author}', 'Author {number}')"),
+            format!("insert into books (id, author_code, title) values ('{book}', '{author}', 'Book {number}')"),
+            format!(
+                "insert into copies (book_id, number, shelf) values ('{book}', {}, 'A{number}'), ('{book}', {}, 'B{number}')",
+                number * 10 + 1,
+                number * 10 + 2
+            ),
+            format!("insert into reviewers (id, email) values ({reviewer}, 'r{number}@example.org')"),
+            format!(
+                "insert into reviews (book_id, reviewer_id, stars) values ('{book}', {reviewer}, {})",
+                number % 5 + 1
+            ),
+            format!(
+                "insert into comments (commentable_type, commentable_id, body) values \
+                 ('App\\Models\\Book', '{book}', 'On book {number}'), ('reviewer', '{reviewer}', 'On reviewer {number}')"
+            ),
+        ] {
+            database.execute(&statement).await?;
+        }
+    }
+
+    database.close().await;
+
+    Ok(settings)
+}
+
+#[laravel::test]
+async fn the_keys_of_texts_and_their_references_without_foreign_keys_are_remapped(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let source = shelf().await?;
+    let target = sqlite("shelf_remapped");
+    let config = project_on(&source).await?;
+    let proposal = app
+        .get(format!("/projects/{}/cloning/anonymisation", config.project_id))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .json();
+
+    // ULIDs and uuids are remapped by default, a column of a composite key only on demand.
+    assert_eq!(column(&proposal, "authors", "code")["strategy"], "remapping");
+    assert_eq!(column(&proposal, "books", "id")["strategy"], "remapping");
+    assert_eq!(column(&proposal, "copies", "number")["strategy"], "keep");
+    assert_eq!(
+        column(&proposal, "copies", "number")["options"],
+        json!(["keep", "remapping"])
+    );
+    assert_eq!(
+        column(&proposal, "reviews", "book_id")["references"],
+        json!({ "table": "books", "column": "id" })
+    );
+    assert_eq!(column(&proposal, "reviews", "reviewer_id")["options"], json!(["keep"]));
+    assert_eq!(
+        column(&proposal, "comments", "commentable_id")["morphType"],
+        "commentable_type"
+    );
+
+    app.post(format!("/projects/{}/save-with-cloning", config.project_id))
+        .acting_as(&user)
+        .json(json!({
+            "cloningId": "shelf",
+            "cloningDriverConfig": { "driver_id": "sqlite", "database": target.database, "create_database_if_not_exists": true },
+            "anonymisation": {
+                "automatic": true,
+                "locale": "fr",
+                "tables": {
+                    "authors": { "code": { "strategy": "remapping" } },
+                    "books": { "id": { "strategy": "remapping" } },
+                    "copies": { "number": { "strategy": "remapping" } },
+                    "reviewers": { "id": { "strategy": "remapping" } },
+                },
+            },
+        }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "success");
+
+    let books = "select b.title, a.name from books b join authors a on a.code = b.author_code order by b.title";
+    let copies = "select b.title, c.shelf from copies c join books b on b.id = c.book_id order by c.shelf";
+    let reviews = "select b.title, r.email, cast(v.stars as text) from reviews v join books b on b.id = v.book_id \
+                   join reviewers r on r.id = v.reviewer_id order by b.title";
+    let comments = "select c.body, coalesce(b.title, r.email) from comments c \
+                    left join books b on c.commentable_type = 'App\\Models\\Book' and b.id = c.commentable_id \
+                    left join reviewers r on c.commentable_type = 'reviewer' and cast(r.id as text) = c.commentable_id \
+                    order by c.body";
+
+    // Each row keeps its relations, through the new keys, whether a foreign key, a name or a type says so.
+    for sql in [books, copies, reviews, comments] {
+        assert_eq!(rows(&target, sql).await?, rows(&source, sql).await?, "{sql}");
+    }
+
+    let codes = rows(&target, "select code from authors order by name").await?;
+    let old_codes = rows(&source, "select code from authors order by name").await?;
+
+    for (new, old) in codes.iter().zip(&old_codes) {
+        let (new, old) = (new[0].as_deref().unwrap(), old[0].as_deref().unwrap());
+
+        assert_ne!(new, old);
+        assert_eq!(new.len(), 26);
+        assert!(
+            new.chars()
+                .all(|character| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(character))
+        );
+    }
+
+    assert!(rows(&target, "select id from books").await?.iter().all(|row| {
+        row[0]
+            .as_deref()
+            .is_some_and(|uuid| uuid.len() == 36 && &uuid[14..15] == "4" && !uuid.starts_with("00000000-"))
+    }));
+    let numbers = rows(&target, "select cast(number as text) from copies order by shelf").await?;
+
+    // The numbers of the copies are drawn again within their range, and the copies of a book stay distinct.
+    assert_ne!(
+        numbers,
+        rows(&source, "select cast(number as text) from copies order by shelf").await?
+    );
+    assert!(numbers.iter().all(|row| {
+        row[0]
+            .as_deref()
+            .and_then(|number| number.parse::<i64>().ok())
+            .is_some_and(|number| (1..=302).contains(&number))
+    }));
+
+    let _ = std::fs::remove_file(&source.database);
+    let _ = std::fs::remove_file(&target.database);
+
+    Ok(())
+}

@@ -1,12 +1,20 @@
-//! The remapping of the keys: the primary key of a table gets new values, and the foreign keys that reference it follow.
+//! The remapping of the keys: the primary key of a table gets new values, and the columns that reference it follow,
+//! whether by a foreign key, by their name, such as `user_id`, or by the table the row names, as Laravel's polymorphic
+//! relations do.
 //!
 //! The new values come from a secret permutation drawn for each cloning, so that nothing is kept in memory: a key
 //! always gets the same new value, two keys never share one, and the order of the new values says nothing of the old.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 
+use laravel::str::Str;
+
 use crate::cloning::copy::Value;
-use crate::cloning::schema::DatabaseSchema;
+use crate::cloning::schema::{ColumnSchema, DatabaseSchema, Kind, TableSchema};
+
+/// The classes of characters a text key keeps, each character taking another of its class: digits, the hexadecimal
+/// letters, and the letters of Crockford's base 32, which ULIDs are written in. The letters keep their case.
+const CLASSES: [&str; 5] = ["01234567", "89", "abcdef", "ghjkmnpqrstvwxyz", "ilou"];
 
 /// The rounds of the Feistel network: enough to mix every bit of the key into each half.
 const ROUNDS: u8 = 8;
@@ -16,6 +24,8 @@ const ROUNDS: u8 = 8;
 pub enum KeyKind {
     Integer,
     Uuid,
+    /// A text, such as a ULID, a code or a uuid written in a `char(36)`.
+    Text,
 }
 
 /// The new values of a remapped primary key.
@@ -26,6 +36,11 @@ pub enum KeyMap {
     Integer { largest: u64, permutation: Permutation },
     /// Any uuid onto a new version 4 uuid.
     Uuid(RandomState),
+    /// A text that holds a uuid onto a new uuid written alike, any other text onto another of its length and classes.
+    Text {
+        uuids: RandomState,
+        permutation: TextPermutation,
+    },
 }
 
 impl KeyMap {
@@ -41,6 +56,13 @@ impl KeyMap {
 
     pub fn uuid() -> Self {
         Self::Uuid(RandomState::new())
+    }
+
+    pub fn text() -> Self {
+        Self::Text {
+            uuids: RandomState::new(),
+            permutation: TextPermutation::new(),
+        }
     }
 
     pub fn apply(&self, value: Value) -> Value {
@@ -60,6 +82,10 @@ impl KeyMap {
             (Self::Uuid(keys), Value::Bytes(bytes)) if bytes.len() == 16 => {
                 Value::Bytes(new_uuid(keys, &bytes).to_vec())
             }
+            (Self::Text { uuids, permutation }, Value::Text(text)) => Value::Text(match uuid_hex(&text) {
+                Some(hex) => format_like(&text, &new_uuid(uuids, hex.as_bytes())),
+                None => permutation.apply(&text),
+            }),
             (_, value) => value,
         }
     }
@@ -111,6 +137,76 @@ impl Permutation {
     }
 }
 
+/// A keyed permutation of the texts of one length and one pattern of classes: each character takes another of its
+/// class, shifted by a hash of those before it, then of those after it. Each step can be undone, one character after
+/// the other: two texts never share a new one, and each new character depends on the whole text. A letter is shifted
+/// as its lowercase is, so that two keys a collation takes as equal, or as different, stay so.
+#[derive(Debug)]
+pub struct TextPermutation {
+    keys: RandomState,
+}
+
+impl TextPermutation {
+    pub fn new() -> Self {
+        Self {
+            keys: RandomState::new(),
+        }
+    }
+
+    pub fn apply(&self, text: &str) -> String {
+        let forward = self.pass(text.chars(), 0);
+        let backward = self.pass(forward.into_iter().rev(), 1);
+
+        backward.into_iter().rev().collect()
+    }
+
+    fn pass(&self, characters: impl Iterator<Item = char>, round: u8) -> Vec<char> {
+        let mut state = self.keys.build_hasher();
+
+        state.write_u8(round);
+
+        characters
+            .map(|character| {
+                let lower = character.to_ascii_lowercase();
+                let shifted = CLASSES
+                    .iter()
+                    .find_map(|class| class.find(lower).map(|index| (class.as_bytes(), index)))
+                    .map_or(character, |(class, index)| {
+                        let shift = (state.finish() % class.len() as u64) as usize;
+                        let new = class[(index + shift) % class.len()] as char;
+
+                        match character.is_ascii_uppercase() {
+                            true => new.to_ascii_uppercase(),
+                            false => new,
+                        }
+                    });
+
+                state.write_u32(lower as u32);
+                shifted
+            })
+            .collect()
+    }
+}
+
+impl Default for TextPermutation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The new uuid written as the old one: with its dashes or without, in its case.
+fn format_like(old: &str, bytes: &[u8; 16]) -> String {
+    let new = match old.contains('-') {
+        true => format_uuid(bytes),
+        false => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+    };
+
+    match old.chars().any(|character| character.is_ascii_uppercase()) {
+        true => new.to_uppercase(),
+        false => new,
+    }
+}
+
 /// The 32 lowercase hexadecimal digits of a uuid written as text, with or without its dashes.
 fn uuid_hex(text: &str) -> Option<String> {
     let hex: String = text
@@ -153,17 +249,88 @@ fn format_uuid(bytes: &[u8; 16]) -> String {
     )
 }
 
-/// The primary key a column of a table references, when it is the whole primary key of the referenced table: the
-/// only key a remapping renews.
-pub fn referenced_key<'a>(schema: &'a DatabaseSchema, table: &str, column: &str) -> Option<(&'a str, &'a str)> {
-    schema.table(table)?.foreign_keys.iter().find_map(|key| {
+/// What a column takes the new values of, when the key it references is remapped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reference {
+    /// A column of the primary key of a table, by a foreign key, or by the name of the column when the table has no
+    /// foreign key on it: `user_id` references the key of `users`.
+    Key { table: String, column: String },
+    /// The key of the table its row names in another column, as Laravel's polymorphic relations do:
+    /// `commentable_id` references the key of the table `commentable_type` names.
+    Morph { type_column: String },
+}
+
+/// The key a column of a table references, if any.
+pub fn reference(schema: &DatabaseSchema, table: &str, column: &str) -> Option<Reference> {
+    let source = schema.table(table)?;
+
+    if let Some(key) = source
+        .foreign_keys
+        .iter()
+        .find(|key| key.columns.iter().any(|name| name == column))
+    {
         let position = key.columns.iter().position(|name| name == column)?;
         let referenced_column = key.referenced_columns.get(position)?;
         let referenced = schema.table(&key.referenced_table)?;
 
-        (referenced.primary_key.len() == 1 && &referenced.primary_key[0] == referenced_column)
-            .then_some((referenced.name.as_str(), referenced_column.as_str()))
+        return referenced
+            .primary_key
+            .contains(referenced_column)
+            .then(|| Reference::Key {
+                table: referenced.name.clone(),
+                column: referenced_column.clone(),
+            });
+    }
+
+    let base = column.strip_suffix("_id")?;
+    let type_column = format!("{base}_type");
+
+    if source.column(&type_column).is_some() {
+        return Some(Reference::Morph { type_column });
+    }
+
+    let referenced = table_named(schema, base)?;
+    let [key] = referenced.primary_key.as_slice() else {
+        return None;
+    };
+
+    // A key of its own table references nothing.
+    if referenced.name == table && key == column {
+        return None;
+    }
+
+    alike(source.column(column)?, referenced.column(key)?).then(|| Reference::Key {
+        table: referenced.name.clone(),
+        column: key.clone(),
     })
+}
+
+/// The table a polymorphic column names: by its name, or by the class of its model, `App\Models\BlogPost` naming
+/// `blog_posts`.
+pub fn morph_table<'a>(tables: impl Iterator<Item = &'a str> + Clone, named: &str) -> Option<&'a str> {
+    let class = named.after_last("\\");
+    let snake = class.snake();
+
+    [named.to_owned(), class.to_owned(), snake.plural(), snake]
+        .into_iter()
+        .find_map(|candidate| tables.clone().find(|table| table.eq_ignore_ascii_case(&candidate)))
+}
+
+/// The table a name such as `user` or `category` points to: `user`, else `users`, `categories`.
+fn table_named<'a>(schema: &'a DatabaseSchema, name: &str) -> Option<&'a TableSchema> {
+    [name.to_owned(), name.plural()].into_iter().find_map(|candidate| {
+        schema
+            .tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case(&candidate))
+    })
+}
+
+/// Whether a column can hold the values of a key: integers both, or texts both, a uuid being one.
+fn alike(column: &ColumnSchema, key: &ColumnSchema) -> bool {
+    let textual = |kind: &Kind| matches!(kind, Kind::Char(_) | Kind::Varchar(_) | Kind::Text | Kind::Uuid);
+
+    (column.kind.is_integer() && key.kind.is_integer()) || (textual(&column.kind) && textual(&key.kind))
 }
 
 #[cfg(test)]
@@ -229,5 +396,65 @@ mod tests {
             Value::Text(new)
         );
         assert_eq!(map.apply(Value::Text("abc".into())), Value::Text("abc".into()));
+    }
+
+    #[test]
+    fn a_text_key_becomes_another_of_its_length_and_classes() {
+        let permutation = TextPermutation::new();
+        let letters: Vec<char> = ('a'..='z').collect();
+        let texts: HashSet<String> = letters
+            .iter()
+            .flat_map(|first| letters.iter().map(move |second| format!("{first}{second}")))
+            .map(|text| permutation.apply(&text))
+            .collect();
+
+        // Every text of two letters has its own new one.
+        assert_eq!(texts.len(), 26 * 26);
+
+        let ulid = "01KBN6T3QZ8XW2YV5R4M7P9HJD";
+        let new = permutation.apply(ulid);
+
+        assert_ne!(new, ulid);
+        assert_eq!(new.len(), 26);
+        assert!(
+            new.chars()
+                .all(|character| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(character))
+        );
+        assert!(new.starts_with(|first: char| ('0'..='7').contains(&first)));
+        assert_eq!(permutation.apply(ulid), new);
+        assert_eq!(permutation.apply(&ulid.to_lowercase()), new.to_lowercase());
+        assert_eq!(permutation.apply("FR-75"), permutation.apply("fr-75").to_uppercase());
+        assert_eq!(&permutation.apply("FR-75")[2..3], "-");
+    }
+
+    #[test]
+    fn a_text_that_holds_a_uuid_gets_a_uuid_written_alike() {
+        let map = KeyMap::text();
+        let Value::Text(new) = map.apply(Value::Text("0B6A3E52-9F1C-4C3E-8E0A-5D2F7A1B9C4D".into())) else {
+            panic!("a text stays text");
+        };
+
+        assert_eq!(new.len(), 36);
+        assert_eq!(new, new.to_uppercase());
+        assert_eq!(&new[14..15], "4");
+
+        let Value::Text(bare) = map.apply(Value::Text("0b6a3e529f1c4c3e8e0a5d2f7a1b9c4d".into())) else {
+            panic!("a text stays text");
+        };
+
+        assert_eq!(bare, new.replace('-', "").to_lowercase());
+    }
+
+    #[test]
+    fn a_polymorphic_type_names_its_table() {
+        let tables = ["blog_posts", "users", "categories"];
+
+        assert_eq!(
+            morph_table(tables.iter().copied(), "App\\Models\\BlogPost"),
+            Some("blog_posts")
+        );
+        assert_eq!(morph_table(tables.iter().copied(), "user"), Some("users"));
+        assert_eq!(morph_table(tables.iter().copied(), "category"), Some("categories"));
+        assert_eq!(morph_table(tables.iter().copied(), "App\\Models\\Tag"), None);
     }
 }

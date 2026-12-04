@@ -27,6 +27,11 @@ const TablesAnonymisationColumn = ({ table, column }: ColumnProps) => {
             ? `${references.table}.${references.column}`
             : null;
     });
+    // A polymorphic column follows the remapped key of the table its row names, whichever it is.
+    const followsMorph = useCloningStore(
+        (s) =>
+            Boolean(s.meta[key]?.morphType) && Object.values(s.values).some((value) => value.strategy === 'remapping'),
+    );
     const { t } = useLaravelReactI18n();
     const labels = useCloningLabels();
 
@@ -57,11 +62,13 @@ const TablesAnonymisationColumn = ({ table, column }: ColumnProps) => {
                             </span>
                         </Muted>
                     )}
-                    {followedKey && transformation.strategy === 'keep' && (
+                    {(followedKey || followsMorph) && transformation.strategy === 'keep' && (
                         <Muted className="flex min-w-0 items-center gap-1 text-xs">
                             <KeyRoundIcon className="size-3 shrink-0" />
                             <span className="truncate">
-                                {t('cloning.ui.remapping.follows', { column: followedKey })}
+                                {followedKey
+                                    ? t('cloning.ui.remapping.follows', { column: followedKey })
+                                    : t('cloning.ui.remapping.follows_morph', { column: meta.morphType ?? '' })}
                             </span>
                         </Muted>
                     )}

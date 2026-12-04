@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cloning::anonymisation::remapping::KeyKind;
-use crate::cloning::schema::{ColumnSchema, Kind, TableSchema};
+use crate::cloning::anonymisation::remapping::{self, KeyKind};
+use crate::cloning::schema::{ColumnSchema, DatabaseSchema, Kind, TableSchema};
 
 /// The largest integer the page handles exactly, as JavaScript's numbers.
 pub const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -45,13 +45,14 @@ pub struct ColumnInfo<'a> {
     pub primary_key: bool,
     /// The whole primary key of its table, alone.
     pub sole_primary_key: bool,
+    /// A foreign key, or a column that references a key by its name or as a polymorphic relation does.
     pub foreign_key: bool,
     /// Alone in a unique index, other than the primary key.
     pub unique: bool,
 }
 
 impl<'a> ColumnInfo<'a> {
-    pub fn of(table: &TableSchema, column: &'a ColumnSchema) -> Self {
+    pub fn of(schema: &DatabaseSchema, table: &TableSchema, column: &'a ColumnSchema) -> Self {
         let name = column.name.as_str();
 
         Self {
@@ -61,7 +62,8 @@ impl<'a> ColumnInfo<'a> {
             foreign_key: table
                 .foreign_keys
                 .iter()
-                .any(|key| key.columns.iter().any(|column| column == name)),
+                .any(|key| key.columns.iter().any(|column| column == name))
+                || remapping::reference(schema, &table.name, name).is_some(),
             unique: table
                 .indexes
                 .iter()
@@ -169,8 +171,8 @@ impl<'a> ColumnInfo<'a> {
         }
     }
 
-    /// The strategies that keep the copy of the column valid. A key keeps its values, or for a primary key alone in
-    /// its table, gets new ones: a foreign key follows the primary key it references.
+    /// The strategies that keep the copy of the column valid. A key keeps its values, or for a column of a primary
+    /// key, gets new ones: a foreign key follows the primary key it references.
     pub fn strategies(&self) -> Vec<Strategy> {
         use Strategy::*;
 
@@ -216,18 +218,31 @@ impl<'a> ColumnInfo<'a> {
             .collect()
     }
 
-    /// What the new values of the column are, if it can be remapped: a primary key alone in its table, that doesn't
-    /// follow another table's key, of integers that may start at 1, or of uuids.
+    /// What the new values of the column are, if it can be remapped: a column of a primary key that doesn't follow
+    /// another table's key, of integers that may start at 1, of uuids or of texts. Each column of a composite key is
+    /// remapped on its own, which keeps its rows distinct.
     pub fn remapped_as(&self) -> Option<KeyKind> {
-        if !self.sole_primary_key || self.foreign_key {
+        if !self.primary_key || self.foreign_key {
             return None;
         }
 
         match self.category() {
             Category::Integer if self.integer_range().is_some_and(|(low, _)| low <= 1) => Some(KeyKind::Integer),
             Category::Uuid => Some(KeyKind::Uuid),
+            Category::Text => Some(KeyKind::Text),
             _ => None,
         }
+    }
+
+    /// Whether the page proposes to remap the column: a key alone in its table, that numbers its rows or holds
+    /// identifiers drawn at random, as uuids and ULIDs, rather than codes that mean something, such as a country's.
+    pub fn proposes_remapping(&self) -> bool {
+        self.sole_primary_key
+            && match self.remapped_as() {
+                Some(KeyKind::Integer | KeyKind::Uuid) => true,
+                Some(KeyKind::Text) => matches!(self.column.kind, Kind::Char(Some(26 | 36))),
+                None => false,
+            }
     }
 
     /// Whether the shortest of the hashes, MD5's 32 characters, fits in the column.

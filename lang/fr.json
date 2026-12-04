@@ -551,6 +551,7 @@
     "cloning.ui.remapping.description": "Chaque identifiant reçoit une nouvelle valeur, tirée au hasard, que les clés étrangères qui le référencent reprennent.",
     "cloning.ui.remapping.followers": "Suivent aussi : :columns.",
     "cloning.ui.remapping.follows": "Suit le remappage de :column",
+    "cloning.ui.remapping.follows_morph": "Suit le remappage de la clé de la table que nomme :column",
     "cloning.ui.report.skipped_by_cascade": "Table « :table » laissée de côté : ses clés étrangères pointent vers une table laissée de côté",
     "cloning.ui.report.skipped_by_failure": "Table « :table » non copiée : le clonage s'est arrêté à la première erreur",
     "cloning.ui.report.skipped_by_flag": "Table « :table » laissée de côté",

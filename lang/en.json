@@ -551,6 +551,7 @@
     "cloning.ui.remapping.description": "Each identifier gets a new random value, which the foreign keys that reference it take as well.",
     "cloning.ui.remapping.followers": "Followed by: :columns.",
     "cloning.ui.remapping.follows": "Follows the remapping of :column",
+    "cloning.ui.remapping.follows_morph": "Follows the remapping of the key of the table :column names",
     "cloning.ui.report.skipped_by_cascade": "Table \":table\" left out: its foreign keys point to a table left out",
     "cloning.ui.report.skipped_by_failure": "Table \":table\" not copied: the cloning stopped at the first error",
     "cloning.ui.report.skipped_by_flag": "Table \":table\" left out",

@@ -26,6 +26,7 @@ export interface ColumnMeta {
     fakerCatalogKey: string | null;
     suggestedFakerMethod: FakerMethodOption | null;
     references: KeyReference | null;
+    morphType: string | null;
 }
 
 /**
@@ -122,6 +123,7 @@ export const useCloningStore = create<CloningState>()((set, get) => {
                         fakerCatalogKey,
                         suggestedFakerMethod,
                         references,
+                        morphType,
                         ...transformation
                     } = column;
 
@@ -135,6 +137,7 @@ export const useCloningStore = create<CloningState>()((set, get) => {
                         fakerCatalogKey,
                         suggestedFakerMethod,
                         references,
+                        morphType,
                     };
                     values[key] = transformation as ColumnTransformation;
                 }
