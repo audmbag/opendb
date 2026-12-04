@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::cloning::anonymisation::remapping::KeyKind;
 use crate::cloning::schema::{ColumnSchema, Kind, TableSchema};
 
 /// The largest integer the page handles exactly, as JavaScript's numbers.
@@ -17,6 +18,8 @@ pub enum Strategy {
     Mask,
     Null,
     Static,
+    /// New values for a primary key, which the foreign keys that reference it follow.
+    Remapping,
 }
 
 /// What a column holds, as the anonymisation sees it.
@@ -40,6 +43,8 @@ pub enum Category {
 pub struct ColumnInfo<'a> {
     pub column: &'a ColumnSchema,
     pub primary_key: bool,
+    /// The whole primary key of its table, alone.
+    pub sole_primary_key: bool,
     pub foreign_key: bool,
     /// Alone in a unique index, other than the primary key.
     pub unique: bool,
@@ -52,6 +57,7 @@ impl<'a> ColumnInfo<'a> {
         Self {
             column,
             primary_key: table.primary_key.iter().any(|key| key == name),
+            sole_primary_key: table.primary_key.len() == 1 && table.primary_key[0] == name,
             foreign_key: table
                 .foreign_keys
                 .iter()
@@ -163,13 +169,16 @@ impl<'a> ColumnInfo<'a> {
         }
     }
 
-    /// The strategies that keep the copy of the column valid. The keys stay as they are: their renumbering comes with
-    /// the remapping of the keys.
+    /// The strategies that keep the copy of the column valid. A key keeps its values, or for a primary key alone in
+    /// its table, gets new ones: a foreign key follows the primary key it references.
     pub fn strategies(&self) -> Vec<Strategy> {
         use Strategy::*;
 
         if self.primary_key {
-            return vec![Keep];
+            return match self.remapped_as().is_some() {
+                true => vec![Keep, Remapping],
+                false => vec![Keep],
+            };
         }
 
         if self.foreign_key {
@@ -202,6 +211,20 @@ impl<'a> ColumnInfo<'a> {
                 _ => true,
             })
             .collect()
+    }
+
+    /// What the new values of the column are, if it can be remapped: a primary key alone in its table, that doesn't
+    /// follow another table's key, of integers that may start at 1, or of uuids.
+    pub fn remapped_as(&self) -> Option<KeyKind> {
+        if !self.sole_primary_key || self.foreign_key {
+            return None;
+        }
+
+        match self.category() {
+            Category::Integer if self.integer_range().is_some_and(|(low, _)| low <= 1) => Some(KeyKind::Integer),
+            Category::Uuid => Some(KeyKind::Uuid),
+            _ => None,
+        }
     }
 
     /// Whether the shortest of the hashes, MD5's 32 characters, fits in the column.

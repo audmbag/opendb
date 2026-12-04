@@ -24,7 +24,7 @@ export type CloningConfigurationData = {
 
 export type Sensitivity = 'low' | 'medium' | 'high' | 'critical';
 
-export type AvailableStrategy = 'keep' | 'fake' | 'hash' | 'mask' | 'null' | 'static';
+export type AvailableStrategy = 'keep' | 'fake' | 'hash' | 'mask' | 'null' | 'static' | 'remapping';
 
 export type HashAlgorithm = 'sha256' | 'sha512' | 'sha1' | 'md5';
 
@@ -37,7 +37,8 @@ export type ColumnTransformation =
     | { strategy: 'static'; value: string | number | boolean | null }
     | { strategy: 'fake'; fakerMethod: string; fakerArguments: FakerArgument[] }
     | { strategy: 'hash'; algorithm: HashAlgorithm }
-    | { strategy: 'mask'; visibleChars: number; maskChar: string; preserveFormat: boolean };
+    | { strategy: 'mask'; visibleChars: number; maskChar: string; preserveFormat: boolean }
+    | { strategy: 'remapping' };
 
 /**
  * The personal data recognized by the name of a column, named by the page from its key and its group.
@@ -71,6 +72,12 @@ export interface FakerMethodOption {
 
 export type FakerCatalog = FakerMethodOption[];
 
+/** A primary key, whose remapping the foreign keys that reference it follow. */
+export interface KeyReference {
+    table: string;
+    column: string;
+}
+
 interface CloningColumnBase {
     name: string;
     type: string;
@@ -80,6 +87,8 @@ interface CloningColumnBase {
     options: AvailableStrategy[];
     fakerCatalogKey: string | null;
     suggestedFakerMethod: FakerMethodOption | null;
+    /** The primary key the column references, whose remapping it follows. */
+    references: KeyReference | null;
 }
 
 export type CloningColumn = CloningColumnBase & ColumnTransformation;

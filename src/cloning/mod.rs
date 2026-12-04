@@ -160,13 +160,20 @@ pub async fn clone_database(
         },
         Err(error) => Err(CloningError::from(error)),
     };
-    let (source_schema, anonymiser) = match prepared {
+    let (source_schema, mut anonymiser) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             source.close().await;
             return Err(error);
         }
     };
+
+    if let Some(anonymiser) = anonymiser.as_mut()
+        && let Err(error) = anonymiser.read_keys(&mut source).await
+    {
+        source.close().await;
+        return Err(error.into());
+    }
     let opened = async {
         if request.create_database {
             connection::create_database(&request.target, tunnels).await?;

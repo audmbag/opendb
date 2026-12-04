@@ -81,6 +81,31 @@ impl Database {
         }
     }
 
+    /// The largest value of an integer column, if the table has a row: past `i64::MAX`, that one.
+    pub async fn largest_key(&mut self, table: &str, column: &str) -> Result<Option<i64>, sqlx::Error> {
+        let family = self.family();
+        let (table, column) = (quote(family, table), quote(family, column));
+        let sql = sqlx::AssertSqlSafe(match family {
+            Family::Mysql => format!("select cast(max({column}) as char) from {table}"),
+            Family::Postgres => format!("select max({column})::text from {table}"),
+            Family::Sqlite => format!("select cast(max({column}) as text) from {table}"),
+        });
+        let largest: Option<String> = match self {
+            Self::Mysql { connection, .. } => sqlx::query_scalar(sql).fetch_one(connection).await?,
+            Self::Postgres(connection) => sqlx::query_scalar(sql).fetch_one(connection).await?,
+            Self::Sqlite(connection) => sqlx::query_scalar(sql).fetch_one(connection).await?,
+        };
+
+        Ok(largest.and_then(|largest| {
+            let largest = largest.trim();
+
+            largest
+                .parse::<i64>()
+                .ok()
+                .or_else(|| largest.parse::<u64>().ok().map(|_| i64::MAX))
+        }))
+    }
+
     pub async fn close(self) {
         let _ = match self {
             Self::Mysql { connection, .. } => connection.close().await,

@@ -5,6 +5,7 @@ pub mod column;
 pub mod faker;
 pub mod matchers;
 mod proposal;
+pub mod remapping;
 
 use std::collections::HashMap;
 
@@ -14,10 +15,12 @@ use serde_json::{Value as Json, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 
+use crate::cloning::connection::Database;
 use crate::cloning::copy::Value;
 use crate::cloning::schema::DatabaseSchema;
 use column::{Category, ColumnInfo, Strategy};
 use faker::{Fake, FakerMethod, Generator, Locale};
+use remapping::{KeyKind, KeyMap};
 
 pub use proposal::{Proposal, propose};
 
@@ -91,6 +94,7 @@ pub enum Transformation {
         #[serde(rename = "preserveFormat")]
         preserve_format: bool,
     },
+    Remapping,
 }
 
 impl Transformation {
@@ -102,6 +106,7 @@ impl Transformation {
             Self::Fake { .. } => Strategy::Fake,
             Self::Hash { .. } => Strategy::Hash,
             Self::Mask { .. } => Strategy::Mask,
+            Self::Remapping => Strategy::Remapping,
         }
     }
 }
@@ -193,7 +198,8 @@ impl Rule {
         }
 
         Ok(Some(match transformation {
-            Transformation::Keep => return Ok(None),
+            // A remapping is no rule of its own column: its keys, and those that reference them, are renewed together.
+            Transformation::Keep | Transformation::Remapping => return Ok(None),
             Transformation::Null => Rule::Null,
             Transformation::Static { value } => Rule::Static(static_value(value, info).ok_or(Reason::StaticValue)?),
             Transformation::Fake { method, arguments } => {
@@ -368,6 +374,13 @@ pub struct AnonymisationRequest {
 /// The rules of the columns a cloning transforms, checked against the schema of its source.
 pub struct Anonymiser {
     tables: HashMap<String, Vec<(String, Rule)>>,
+    /// The primary keys to remap: their table, their column and what they hold.
+    remapped: Vec<(String, String, KeyKind)>,
+    /// The new values of the remapped keys, by table, once read from the source.
+    keys: HashMap<String, KeyMap>,
+    /// The columns that take the new values of a remapped key, by table: the key itself, and the foreign keys that
+    /// reference it, with the table of the key.
+    remapped_columns: HashMap<String, Vec<(String, String)>>,
     generator: Generator,
     /// The salt of the hashes: one value hashes the same throughout the cloning, but not from one cloning to another.
     salt: String,
@@ -376,6 +389,7 @@ pub struct Anonymiser {
 impl Anonymiser {
     pub fn new(request: &AnonymisationRequest, schema: &DatabaseSchema) -> Result<Self, AnonymisationError> {
         let mut tables = HashMap::new();
+        let mut remapped = Vec::new();
         let error = |table: &str, column: Option<&str>, reason| AnonymisationError {
             table: table.to_owned(),
             column: column.map(str::to_owned),
@@ -399,7 +413,11 @@ impl Anonymiser {
 
                 match Rule::new(&transformation, &info) {
                     Ok(Some(rule)) => rules.push((column_name.clone(), rule)),
-                    Ok(None) => {}
+                    Ok(None) => {
+                        if let (Transformation::Remapping, Some(kind)) = (&transformation, info.remapped_as()) {
+                            remapped.push((table_name.clone(), column_name.clone(), kind));
+                        }
+                    }
                     Err(reason) => return Err(error(table_name, Some(column_name), reason)),
                 }
             }
@@ -409,31 +427,82 @@ impl Anonymiser {
             }
         }
 
+        let mut remapped_columns: HashMap<String, Vec<(String, String)>> = HashMap::new();
+
+        for (table, column, _) in &remapped {
+            remapped_columns
+                .entry(table.clone())
+                .or_default()
+                .push((column.clone(), table.clone()));
+        }
+
+        for table in &schema.tables {
+            for column in table.stored_columns() {
+                let followed =
+                    remapping::referenced_key(schema, &table.name, &column.name).filter(|(key_table, key)| {
+                        remapped
+                            .iter()
+                            .any(|(remapped_table, remapped_key, _)| remapped_table == key_table && remapped_key == key)
+                    });
+
+                if let Some((key_table, _)) = followed {
+                    remapped_columns
+                        .entry(table.name.clone())
+                        .or_default()
+                        .push((column.name.clone(), key_table.to_owned()));
+                }
+            }
+        }
+
         let salt: [u8; 32] = fake::rand::random();
 
         Ok(Self {
             tables,
+            remapped,
+            keys: HashMap::new(),
+            remapped_columns,
             generator: Generator::new(request.locale),
             salt: salt.iter().map(|byte| format!("{byte:02x}")).collect(),
         })
     }
 
+    /// Draw the new values of the remapped keys: those of integers need the largest key of their table.
+    pub async fn read_keys(&mut self, source: &mut Database) -> Result<(), laravel::db::sqlx::Error> {
+        for (table, column, kind) in &self.remapped {
+            let map = match kind {
+                KeyKind::Integer => KeyMap::integer(source.largest_key(table, column).await?),
+                KeyKind::Uuid => Some(KeyMap::uuid()),
+            };
+
+            if let Some(map) = map {
+                self.keys.insert(table.clone(), map);
+            }
+        }
+
+        Ok(())
+    }
+
     /// The transformation of the rows of a table, whose columns are read in this order; none if it keeps them all.
     pub fn rows<'a>(&'a mut self, table: &str, columns: &[&str]) -> Option<RowAnonymiser<'a>> {
+        let position = |column: &str| columns.iter().position(|name| *name == column);
         let rules: Vec<(usize, &Rule)> = self
             .tables
-            .get(table)?
-            .iter()
-            .filter_map(|(column, rule)| {
-                columns
-                    .iter()
-                    .position(|name| name == column)
-                    .map(|index| (index, rule))
-            })
+            .get(table)
+            .into_iter()
+            .flatten()
+            .filter_map(|(column, rule)| position(column).map(|index| (index, rule)))
+            .collect();
+        let keys: Vec<(usize, &KeyMap)> = self
+            .remapped_columns
+            .get(table)
+            .into_iter()
+            .flatten()
+            .filter_map(|(column, key_table)| position(column).zip(self.keys.get(key_table)))
             .collect();
 
-        (!rules.is_empty()).then(|| RowAnonymiser {
+        (!rules.is_empty() || !keys.is_empty()).then(|| RowAnonymiser {
             rules,
+            keys,
             generator: &mut self.generator,
             salt: &self.salt,
         })
@@ -442,12 +511,19 @@ impl Anonymiser {
 
 pub struct RowAnonymiser<'a> {
     rules: Vec<(usize, &'a Rule)>,
+    keys: Vec<(usize, &'a KeyMap)>,
     generator: &'a mut Generator,
     salt: &'a str,
 }
 
 impl RowAnonymiser<'_> {
     pub fn apply(&mut self, values: &mut [Value]) {
+        for (index, map) in &self.keys {
+            let value = std::mem::replace(&mut values[*index], Value::Null);
+
+            values[*index] = map.apply(value);
+        }
+
         for (index, rule) in &self.rules {
             let value = std::mem::replace(&mut values[*index], Value::Null);
 

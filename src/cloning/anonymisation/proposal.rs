@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::cloning::anonymisation::column::{Category, ColumnInfo, Strategy};
 use crate::cloning::anonymisation::faker::{self, FakerMethod, MethodOption};
 use crate::cloning::anonymisation::matchers::{self, Sensitivity};
+use crate::cloning::anonymisation::remapping;
 use crate::cloning::anonymisation::{HashAlgorithm, Rule, Transformation};
 use crate::cloning::schema::DatabaseSchema;
 
@@ -39,6 +40,14 @@ struct ProposedColumn {
     options: Vec<Strategy>,
     faker_catalog_key: Option<String>,
     suggested_faker_method: Option<MethodOption>,
+    /// The primary key the column references, whose remapping it follows.
+    references: Option<KeyReference>,
+}
+
+#[derive(Debug, Serialize)]
+struct KeyReference {
+    table: String,
+    column: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,7 +95,11 @@ pub fn propose(schema: &DatabaseSchema) -> Proposal {
                 name: column.name.clone(),
                 native: column.native.clone(),
                 max_length: info.max_length(),
-                transformation: suggested.clone().unwrap_or(Transformation::Keep),
+                // The integer and uuid primary keys are remapped, as opendb did with its integer keys.
+                transformation: match options.contains(&Strategy::Remapping) {
+                    true => Transformation::Remapping,
+                    false => suggested.clone().unwrap_or(Transformation::Keep),
+                },
                 suggested_faker_method: match &suggested {
                     Some(Transformation::Fake { method, arguments }) => {
                         let mut option = faker::definition(*method, Some(&info));
@@ -104,6 +117,12 @@ pub fn propose(schema: &DatabaseSchema) -> Proposal {
                 }),
                 options,
                 faker_catalog_key: catalog_key,
+                references: remapping::referenced_key(schema, &table.name, &column.name).map(|(table, column)| {
+                    KeyReference {
+                        table: table.to_owned(),
+                        column: column.to_owned(),
+                    }
+                }),
             });
         }
 

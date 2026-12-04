@@ -1,5 +1,5 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { ChevronDownIcon, TriangleAlertIcon } from 'lucide-react';
+import { ChevronDownIcon, KeyRoundIcon, TriangleAlertIcon } from 'lucide-react';
 import React, { useState } from 'react';
 import CardFrame from '@/components/card-frame';
 import { columnKey, useCloningStore } from '@/components/cloning/cloning-store';
@@ -19,6 +19,14 @@ const TablesAnonymisationColumn = ({ table, column }: ColumnProps) => {
     const meta = useCloningStore((s) => s.meta[key]);
     const transformation = useCloningStore((s) => s.values[key]);
     const setStrategy = useCloningStore((s) => s.setStrategy);
+    // A foreign key kept as it is takes the new values of the remapped key it references.
+    const followedKey = useCloningStore((s) => {
+        const references = s.meta[key]?.references;
+
+        return references && s.values[columnKey(references.table, references.column)]?.strategy === 'remapping'
+            ? `${references.table}.${references.column}`
+            : null;
+    });
     const { t } = useLaravelReactI18n();
     const labels = useCloningLabels();
 
@@ -46,6 +54,14 @@ const TablesAnonymisationColumn = ({ table, column }: ColumnProps) => {
                                     group: labels.group(meta.detectedMatcher.group),
                                     matcher: labels.matcher(meta.detectedMatcher.key),
                                 })}
+                            </span>
+                        </Muted>
+                    )}
+                    {followedKey && transformation.strategy === 'keep' && (
+                        <Muted className="flex min-w-0 items-center gap-1 text-xs">
+                            <KeyRoundIcon className="size-3 shrink-0" />
+                            <span className="truncate">
+                                {t('cloning.ui.remapping.follows', { column: followedKey })}
                             </span>
                         </Muted>
                     )}

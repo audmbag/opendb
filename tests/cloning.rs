@@ -1,3 +1,4 @@
+use app::cloning::anonymisation::AnonymisationRequest;
 use app::cloning::connection::Database;
 use app::cloning::progress::CloningProgress;
 use app::cloning::schema::{DatabaseSchema, Family};
@@ -428,6 +429,93 @@ async fn each_engine_is_cloned_into_each_engine(_app: Application) -> laravel::R
         for target in drivers {
             println!("{source:?} → {target:?}");
             clone_and_check(source, target).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Clone the shop with its keys remapped, then check that each row keeps its relations.
+async fn remap_and_check(source: Driver, target: Driver) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let source_settings = shop(source).await?;
+    let target_settings = server(target, &unique_name("remapped"));
+    let remapped = serde_json::json!({ "id": { "strategy": "remapping" } });
+    let request = CloningRequest {
+        source: source_settings.clone(),
+        target: target_settings.clone(),
+        create_database: true,
+        options: CloningOptions::default(),
+        excluded: Vec::new(),
+        anonymisation: Some(AnonymisationRequest {
+            tables: ["users", "posts", "tags"]
+                .into_iter()
+                .map(|table| (table.to_owned(), serde_json::from_value(remapped.clone()).unwrap()))
+                .collect(),
+            ..AnonymisationRequest::default()
+        }),
+    };
+
+    let report = clone_database(&request, &tunnels, &CloningProgress::detached()).await;
+    let checked = async {
+        let report = report.map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let pair = format!("{source:?} → {target:?}");
+
+        assert_eq!(report.status, CloningStatus::Success, "{pair}: {report:#?}");
+
+        let mut original = open(&source_settings, false).await?;
+        let mut clone = open(&target_settings, false).await?;
+
+        for sql in [
+            "select u.email, p.title from posts p join users u on u.id = p.user_id order by p.title",
+            "select p.title, t.label from post_tag pt join posts p on p.id = pt.post_id \
+             join tags t on t.id = pt.tag_id order by p.title, t.label",
+        ] {
+            assert_eq!(
+                texts(&mut clone, sql).await?,
+                texts(&mut original, sql).await?,
+                "{pair}: {sql}"
+            );
+        }
+
+        let ids = |family| format!("select {} from posts order by title", as_text(family, "id"));
+        let (new_sql, old_sql) = (ids(clone.family()), ids(original.family()));
+        let new_ids = texts(&mut clone, &new_sql).await?;
+
+        assert_ne!(new_ids, texts(&mut original, &old_sql).await?, "{pair}");
+        assert!(
+            new_ids.iter().all(|row| row[0]
+                .as_deref()
+                .and_then(|id| id.parse::<i64>().ok())
+                .is_some_and(|id| (1..=2500).contains(&id))),
+            "{pair}"
+        );
+
+        // The sequence goes on after the new keys.
+        clone.execute("insert into tags (label) values ('new')").await?;
+
+        original.close().await;
+        clone.close().await;
+
+        Ok::<(), laravel::Error>(())
+    }
+    .await;
+
+    drop_database(&source_settings).await;
+    drop_database(&target_settings).await;
+
+    checked
+}
+
+#[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
+async fn each_engine_remaps_its_keys_into_each_engine(_app: Application) -> laravel::Result<()> {
+    let drivers = [Driver::Mysql, Driver::Mariadb, Driver::Pgsql, Driver::Sqlite];
+
+    for source in drivers {
+        for target in drivers {
+            println!("{source:?} → {target:?}");
+            remap_and_check(source, target).await?;
         }
     }
 

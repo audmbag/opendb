@@ -122,9 +122,12 @@ async fn the_personal_data_of_the_source_is_recognized(app: Application) -> lara
     assert_eq!(email["options"], json!(["keep", "fake", "hash", "mask"]));
     assert_eq!(name["fakerMethod"], "name");
     assert_eq!(name["suggestedFakerMethod"]["fakerMethod"], "name");
-    assert_eq!(id["strategy"], "keep");
-    assert_eq!(id["options"], json!(["keep"]));
+    // An integer primary key is remapped, and the foreign keys that reference it follow.
+    assert_eq!(id["strategy"], "remapping");
+    assert_eq!(id["options"], json!(["keep", "remapping"]));
     assert_eq!(customer["options"], json!(["keep"]));
+    assert_eq!(customer["references"], json!({ "table": "customers", "column": "id" }));
+    assert_eq!(email["references"], Value::Null);
     assert_eq!(column(&proposal, "customers", "note")["strategy"], "keep");
     assert!(
         proposal["data"]["fakerCatalogs"][email["fakerCatalogKey"].as_str().unwrap()]
@@ -259,6 +262,15 @@ async fn a_transformation_its_column_refuses_stops_the_cloning_before_it_starts(
             json!({ "customers": { "missing": { "strategy": "null" } } }),
             "anonymisation.tables.customers.missing",
         ),
+        // Only a primary key is remapped; a foreign key follows the key it references.
+        (
+            json!({ "customers": { "email": { "strategy": "remapping" } } }),
+            "anonymisation.tables.customers.email",
+        ),
+        (
+            json!({ "orders": { "customer_id": { "strategy": "remapping" } } }),
+            "anonymisation.tables.orders.customer_id",
+        ),
     ] {
         app.post(&url)
             .acting_as(&user)
@@ -286,6 +298,120 @@ async fn a_transformation_its_column_refuses_stops_the_cloning_before_it_starts(
         rows(&target, "select email from customers order by id").await?[0][0].as_deref(),
         Some("obrien@example.com")
     );
+
+    let _ = std::fs::remove_file(&source.database);
+    let _ = std::fs::remove_file(&target.database);
+
+    Ok(())
+}
+
+/// A club whose members sponsor each other, hold uuid cards, and whose old ids skip some numbers.
+async fn club() -> laravel::Result<ConnectionSettings> {
+    let settings = sqlite("club");
+    let mut database = open(&settings, true).await?;
+
+    for statement in [
+        "create table members (id integer primary key, email varchar(255) not null unique, \
+         sponsor_id integer references members (id))",
+        "create table cards (id uuid primary key, member_id integer not null references members (id), \
+         label varchar(20) not null)",
+        "create table visits (member_id integer not null references members (id), \
+         card_id uuid references cards (id), day date not null, primary key (member_id, day))",
+    ] {
+        database.execute(statement).await?;
+    }
+
+    for id in 1..=40 {
+        // Some numbers are skipped, as after deleted rows.
+        let id = id * 3;
+        let sponsor = match id > 3 {
+            true => (id - 3).to_string(),
+            false => "null".into(),
+        };
+
+        database
+            .execute(&format!(
+                "insert into members (id, email, sponsor_id) values ({id}, 'm{id}@example.org', {sponsor})"
+            ))
+            .await?;
+        database
+            .execute(&format!(
+                "insert into cards (id, member_id, label) values \
+                 ('00000000-0000-4000-8000-{id:012}', {id}, 'card {id}')"
+            ))
+            .await?;
+        database
+            .execute(&format!(
+                "insert into visits (member_id, card_id, day) values \
+                 ({id}, '00000000-0000-4000-8000-{id:012}', '2026-12-04')"
+            ))
+            .await?;
+    }
+
+    database.close().await;
+
+    Ok(settings)
+}
+
+#[laravel::test]
+async fn the_remapped_keys_are_renewed_and_the_foreign_keys_follow_them(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let source = club().await?;
+    let target = sqlite("remapped");
+    let config = project_on(&source).await?;
+
+    app.post(format!("/projects/{}/save-with-cloning", config.project_id))
+        .acting_as(&user)
+        .json(json!({
+            "cloningId": "remapped",
+            "cloningDriverConfig": { "driver_id": "sqlite", "database": target.database, "create_database_if_not_exists": true },
+            "anonymisation": {
+                "automatic": true,
+                "locale": "fr",
+                "tables": {
+                    "members": { "id": { "strategy": "remapping" } },
+                    "cards": { "id": { "strategy": "remapping" } },
+                },
+            },
+        }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "success");
+
+    let members = "select m.email, s.email from members m left join members s on s.id = m.sponsor_id order by m.email";
+    let cards = "select c.label, m.email from cards c join members m on m.id = c.member_id order by c.label";
+    let visits = "select m.email, c.label from visits v join members m on m.id = v.member_id \
+                  join cards c on c.id = v.card_id order by m.email";
+
+    // Each row keeps its relations, through the new keys.
+    for sql in [members, cards, visits] {
+        assert_eq!(rows(&target, sql).await?, rows(&source, sql).await?);
+    }
+
+    let ids: Vec<i64> = rows(&target, "select cast(id as text) from members order by email")
+        .await?
+        .into_iter()
+        .map(|row| row[0].as_deref().unwrap().parse().unwrap())
+        .collect();
+    let old_ids: Vec<i64> = rows(&source, "select cast(id as text) from members order by email")
+        .await?
+        .into_iter()
+        .map(|row| row[0].as_deref().unwrap().parse().unwrap())
+        .collect();
+    let distinct: std::collections::HashSet<i64> = ids.iter().copied().collect();
+
+    // The new keys stay between 1 and the largest old key, without a duplicate.
+    assert_eq!(distinct.len(), 40);
+    assert!(ids.iter().all(|id| (1..=120).contains(id)));
+    assert_ne!(ids, old_ids);
+
+    let uuids = rows(&target, "select id from cards").await?;
+
+    assert!(uuids.iter().all(|row| {
+        row[0]
+            .as_deref()
+            .is_some_and(|uuid| uuid.len() == 36 && &uuid[14..15] == "4" && !uuid.starts_with("00000000-"))
+    }));
 
     let _ = std::fs::remove_file(&source.database);
     let _ = std::fs::remove_file(&target.database);

@@ -2,6 +2,7 @@ import React from 'react';
 import FakerOptions from '@/components/cloning/strategy-options/faker-options';
 import HashOptions from '@/components/cloning/strategy-options/hash-options';
 import MaskOptions from '@/components/cloning/strategy-options/mask-options';
+import RemappingOptions from '@/components/cloning/strategy-options/remapping-options';
 import StaticOptions from '@/components/cloning/strategy-options/static-options';
 import type { StrategyOptionsProps } from '@/components/cloning/strategy-options/types';
 
@@ -18,6 +19,8 @@ const StrategyOptions = (props: StrategyOptionsProps) => {
             return <HashOptions {...props} />;
         case 'static':
             return <StaticOptions {...props} />;
+        case 'remapping':
+            return <RemappingOptions {...props} />;
         default:
             return null;
     }

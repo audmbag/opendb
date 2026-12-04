@@ -8,6 +8,7 @@ import type {
     FakerArgument,
     FakerCatalog,
     FakerMethodOption,
+    KeyReference,
 } from '@/components/cloning/cloning.types';
 import { getLocale } from '@/hooks/use-locale';
 
@@ -24,6 +25,7 @@ export interface ColumnMeta {
     options: AvailableStrategy[];
     fakerCatalogKey: string | null;
     suggestedFakerMethod: FakerMethodOption | null;
+    references: KeyReference | null;
 }
 
 /**
@@ -35,6 +37,8 @@ function defaultTransformationFor(strategy: AvailableStrategy, meta: ColumnMeta)
             return { strategy: 'keep' };
         case 'null':
             return { strategy: 'null' };
+        case 'remapping':
+            return { strategy: 'remapping' };
         case 'static':
             return { strategy: 'static', value: '' };
         case 'hash':
@@ -117,6 +121,7 @@ export const useCloningStore = create<CloningState>()((set, get) => {
                         options,
                         fakerCatalogKey,
                         suggestedFakerMethod,
+                        references,
                         ...transformation
                     } = column;
 
@@ -129,6 +134,7 @@ export const useCloningStore = create<CloningState>()((set, get) => {
                         options,
                         fakerCatalogKey,
                         suggestedFakerMethod,
+                        references,
                     };
                     values[key] = transformation as ColumnTransformation;
                 }
