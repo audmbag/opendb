@@ -8,10 +8,13 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::Process;
 use laravel::str::Ulid;
+use laravel::time::Timestamp;
 use laravel::validation::{InvalidInput, invalid};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::http::handlers::driver_config::ConnectionInput;
+use crate::http::handlers::home::ConnectionSummary;
 use crate::models::{ConnectionError, DriverConfig, Project, ProjectStatus, User};
 use crate::ssh::Tunnels;
 
@@ -42,6 +45,46 @@ pub struct TableInfos {
 pub struct ProjectDeletion {
     #[validate(required.message("requests.project_deletion.required"))]
     pub name: String,
+}
+
+/// A project as the command palette lists it to open one of them, without the secrets of its connection.
+#[derive(Serialize)]
+pub struct ProjectChoice {
+    id: Ulid,
+    name: String,
+    description: Option<String>,
+    path: String,
+    created_at: Timestamp,
+    driver_config: Option<ConnectionSummary>,
+}
+
+impl From<Project> for ProjectChoice {
+    fn from(project: Project) -> Self {
+        let driver_config = project.driver_config.as_ref().map(ConnectionSummary::from);
+
+        ProjectChoice {
+            id: project.id,
+            name: project.name,
+            description: project.description,
+            path: project.path,
+            created_at: project.created_at,
+            driver_config,
+        }
+    }
+}
+
+/// Every project the user may open, the latest first, loaded by the command palette when it shows them.
+pub async fn index(user: Authenticated<User>) -> laravel::Result<Json<Value>> {
+    let projects = Project::query()
+        .filter(Project::is_not_draft())
+        .scope(|query| Project::accessible_by(query, &user))
+        .with(Project::driver_config)
+        .order_by(Project::created_at.desc())
+        .get()
+        .await?;
+    let projects: Vec<ProjectChoice> = projects.into_iter().map(ProjectChoice::from).collect();
+
+    Ok(Json(json!({ "data": projects })))
 }
 
 /// Save the first step as a draft, or change the draft the user came back to.

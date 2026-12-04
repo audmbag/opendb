@@ -1,9 +1,12 @@
 import { CircleQuestionMarkIcon } from 'lucide-react';
 import { GitHubIcon } from '@/components/icons/icons';
 import { buttonVariants } from '@/components/ui/button';
-import { DOCUMENTATION_URL, REPOSITORY_URL } from '@/lib/links';
+import { useLocale } from '@/hooks/use-locale';
+import { documentationUrl, REPOSITORY_URL } from '@/lib/links';
 
 export default function SocialButtons() {
+    const { locale } = useLocale();
+
     return (
         <div className="flex items-center justify-center gap-2">
             <a
@@ -18,7 +21,7 @@ export default function SocialButtons() {
             </a>
             <a
                 target="_blank"
-                href={DOCUMENTATION_URL}
+                href={documentationUrl(locale)}
                 className={buttonVariants({
                     size: 'icon-lg',
                     variant: 'secondary',

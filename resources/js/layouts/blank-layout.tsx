@@ -2,29 +2,34 @@ import React from 'react';
 import AlertDialog from '@/components/alert-dialog';
 import AppLogo from '@/components/app-logo';
 import DefaultPasswordNotice from '@/components/default-password-notice';
+import CommandModal from '@/components/modals/command-modal';
 import SelectFileModal from '@/components/modals/select-file-modal';
 import SocialButtons from '@/components/social-buttons';
 import Toaster from '@/components/toaster';
+import { CommandModalProvider } from '@/hooks/use-command-modal';
 import { ProjectModalProvider } from '@/hooks/use-project-modal';
 
 export default function BlankLayout({ children }: { children: React.ReactNode }) {
     return (
         <ProjectModalProvider>
-            <div className="flex h-screen w-full flex-col p-4">
-                <main className="flex flex-1 flex-col">
-                    <div className="flex flex-1 flex-col items-center justify-center gap-4">
-                        <AppLogo icon />
-                        {children}
-                    </div>
-                </main>
-                <footer className="pt-4">
-                    <SocialButtons />
-                </footer>
-            </div>
-            <Toaster duration={5000} />
-            <DefaultPasswordNotice />
-            <AlertDialog />
-            <SelectFileModal />
+            <CommandModalProvider>
+                <div className="flex h-screen w-full flex-col p-4">
+                    <main className="flex flex-1 flex-col">
+                        <div className="flex flex-1 flex-col items-center justify-center gap-4">
+                            <AppLogo icon />
+                            {children}
+                        </div>
+                    </main>
+                    <footer className="pt-4">
+                        <SocialButtons />
+                    </footer>
+                </div>
+                <Toaster duration={5000} />
+                <DefaultPasswordNotice />
+                <AlertDialog />
+                <SelectFileModal />
+                <CommandModal />
+            </CommandModalProvider>
         </ProjectModalProvider>
     );
 }

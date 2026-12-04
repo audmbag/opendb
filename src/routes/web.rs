@@ -22,6 +22,7 @@ pub fn routes(route: &mut Router) {
         });
 
         route.prefix("/projects").group(|route| {
+            route.get("/", project::index);
             route.post("/store-infos", project::store_infos);
             route.post("/{project}/store-driver-config", project::store_driver_config);
             route.post("/{project}/save-table-infos", project::save_table_infos);

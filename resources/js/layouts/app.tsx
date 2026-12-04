@@ -5,14 +5,16 @@ import AlertDialog from '@/components/alert-dialog';
 import { AppSidebar } from '@/components/app-sidebar';
 import { DatabaseStatusBar } from '@/components/database-status-bar';
 import DefaultPasswordNotice from '@/components/default-password-notice';
+import CommandModal from '@/components/modals/command-modal';
 import Toaster from '@/components/toaster';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { CommandModalProvider } from '@/hooks/use-command-modal';
 import { useProjectDisconnect } from '@/hooks/use-project-disconnect';
 import type { Project } from '@/types/models/project';
 
 /**
- * The frame of the pages of a project: its sidebar, and the bar of its database above the page. The commands, the
- * settings and the settings of the project come back with their dialogs.
+ * The frame of the pages of a project: its sidebar, the bar of its database above the page and the command palette.
+ * The settings and the settings of the project come back with their dialogs.
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
     const { t } = useLaravelReactI18n();
@@ -22,7 +24,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const { disconnect, processing: disconnecting } = useProjectDisconnect(project);
 
     return (
-        <>
+        <CommandModalProvider>
             <SidebarProvider defaultOpen={false}>
                 <AppSidebar />
                 <SidebarInset className="h-screen gap-2 overflow-hidden py-2 pr-2 pl-2 md:pl-0">
@@ -45,7 +47,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </SidebarProvider>
             <AlertDialog />
             <Toaster duration={5000} />
+            <CommandModal />
             <DefaultPasswordNotice />
-        </>
+        </CommandModalProvider>
     );
 }
