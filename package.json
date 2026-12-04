@@ -78,7 +78,7 @@
         "cn": "^0.5.2",
         "concurrently": "^10.0.7",
         "elkjs": "^0.12.1",
-        "globals": "^15.14.0",
+        "globals": "^17.14.0",
         "html-to-image": "^1.11.13",
         "immer": "^11.2.10",
         "laravel-react-i18n": "^2.0.5",
