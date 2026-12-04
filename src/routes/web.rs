@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{driver_config, home, project, session};
+use crate::http::handlers::{agent_tables, driver_config, home, project, session};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -24,6 +24,7 @@ pub fn routes(route: &mut Router) {
             route.post("/store-infos", project::store_infos);
             route.post("/{project}/store-driver-config", project::store_driver_config);
             route.post("/{project}/save-table-infos", project::save_table_infos);
+            route.get("/{project}/settings/agent-tables", agent_tables::index);
         });
     });
 

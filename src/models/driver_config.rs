@@ -1,9 +1,9 @@
 use laravel::config::database::ConnectionConfig;
 use laravel::crypt::Encrypted;
-use laravel::db::DatabaseManager;
 use laravel::db::sqlx::mysql::MySqlConnectOptions;
 use laravel::db::sqlx::postgres::PgConnectOptions;
 use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+use laravel::db::{self, AnyConnection, DatabaseManager};
 use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Ulid;
@@ -102,6 +102,27 @@ impl DriverConfig {
         self.settings().connection_string()
     }
 
+    /// The tables of the project's database, with whether its agent may read them. A table kept from the agent is
+    /// left out of its clones too.
+    pub async fn tables_info(&self, database: &DatabaseManager) -> Result<Vec<TableInfo>, String> {
+        let disabled = self.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
+        let tables = self.settings().tables(database).await?;
+
+        Ok(tables
+            .into_iter()
+            .map(|table| {
+                let enabled = !disabled.contains(&table.name);
+
+                TableInfo {
+                    name: table.name,
+                    columns: table.columns,
+                    agent_access_enabled: enabled,
+                    cloning_including_enabled: enabled,
+                }
+            })
+            .collect())
+    }
+
     pub fn connection_location(&self) -> ConnectionLocation {
         let has_ssh = self
             .ssh
@@ -120,8 +141,18 @@ impl DriverConfig {
     }
 }
 
-/// How long a test waits for the database to answer, so that an unreachable host fails quickly.
-const CONNECTION_TEST_TIMEOUT: i64 = 5;
+/// A table of a project's database, as the page of its tables shows it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableInfo {
+    pub name: String,
+    pub columns: i64,
+    pub agent_access_enabled: bool,
+    pub cloning_including_enabled: bool,
+}
+
+/// How long the database has to answer, so that an unreachable host fails quickly.
+const CONNECTION_TIMEOUT: i64 = 5;
 
 /// The connection to a project's database, as typed in its form or read from its saved configuration.
 #[derive(Clone, Debug)]
@@ -132,6 +163,13 @@ pub struct ConnectionSettings {
     pub username: Option<String>,
     pub password: Option<String>,
     pub database: String,
+}
+
+/// A table of a project's database, as the database lists it.
+#[derive(Clone, Debug, db::FromRow)]
+pub struct TableColumns {
+    pub name: String,
+    pub columns: i64,
 }
 
 impl ConnectionSettings {
@@ -177,19 +215,57 @@ impl ConnectionSettings {
             Driver::Mariadb => ConnectionConfig::mariadb(self.mysql_options()),
         };
 
-        config.acquire_timeout(CONNECTION_TEST_TIMEOUT.seconds())
+        config.acquire_timeout(CONNECTION_TIMEOUT.seconds())
     }
 
     /// Reach the database once, then close the connection. The error is the driver's own message, shown as is.
     pub async fn test(&self, database: &DatabaseManager) -> Result<(), String> {
-        let connection = database
-            .connect(self.connection_config())
-            .map_err(|error| root_cause(&error))?;
+        let connection = self.connect(database)?;
         let answer = connection.server_version().await;
 
         connection.close().await;
 
         answer.map(|_| ()).map_err(|error| root_cause(&error))
+    }
+
+    /// The tables of the database with their number of columns, by name. One query for them all, rather than one per
+    /// table, so that a remote database answers quickly.
+    pub async fn tables(&self, database: &DatabaseManager) -> Result<Vec<TableColumns>, String> {
+        let connection = self.connect(database)?;
+        let query = match self.driver {
+            Driver::Pgsql => db::query!(
+                connection,
+                "select c.relname as name, count(a.attnum) as columns from pg_class c \
+                 join pg_namespace n on n.oid = c.relnamespace \
+                 left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped \
+                 where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) \
+                 group by n.nspname, c.relname order by c.relname"
+            ),
+            Driver::Mysql | Driver::Mariadb => db::query!(
+                connection,
+                "select t.table_name as `name`, count(c.column_name) as `columns` from information_schema.tables t \
+                 left join information_schema.columns c on c.table_schema = t.table_schema and c.table_name = t.table_name \
+                 where t.table_schema = database() and t.table_type in ('BASE TABLE', 'SYSTEM VERSIONED') \
+                 group by t.table_name order by t.table_name"
+            ),
+            Driver::Sqlite => db::query!(
+                connection,
+                "select t.name, (select count(*) from pragma_table_xinfo(t.name, 'main') where hidden <> 1) as columns \
+                 from pragma_table_list t where t.schema = 'main' and t.type in ('table', 'virtual') \
+                 and t.name not like 'sqlite!_%' escape '!' order by t.name"
+            ),
+        };
+        let tables = query.select_as::<TableColumns>().await;
+
+        connection.close().await;
+
+        tables.map_err(|error| root_cause(&error))
+    }
+
+    fn connect(&self, database: &DatabaseManager) -> Result<AnyConnection, String> {
+        database
+            .connect(self.connection_config())
+            .map_err(|error| root_cause(&error))
     }
 
     fn port(&self) -> Option<u16> {

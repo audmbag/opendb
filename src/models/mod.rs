@@ -2,6 +2,8 @@ mod driver_config;
 mod project;
 mod user;
 
-pub use driver_config::{ConnectionLocation, ConnectionSettings, Driver, DriverConfig, DriverConfigFactory};
+pub use driver_config::{
+    ConnectionLocation, ConnectionSettings, Driver, DriverConfig, DriverConfigFactory, TableColumns, TableInfo,
+};
 pub use project::{Project, ProjectFactory, ProjectStatus};
 pub use user::{User, UserFactory};

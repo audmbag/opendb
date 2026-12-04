@@ -1,6 +1,13 @@
 import { router } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DatabaseIcon, FolderIcon } from 'lucide-react';
+import {
+    BrainCircuitIcon,
+    CheckCircle2Icon,
+    ChevronLeftIcon,
+    ChevronRightIcon,
+    DatabaseIcon,
+    FolderIcon,
+} from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import Button from '@/components/form/button';
@@ -10,13 +17,14 @@ import type { DriverConfigFormProps } from '@/components/project/driver-config-f
 import DriverConfigForm from '@/components/project/driver-config-form';
 import type { ProjectInfoFormRef } from '@/components/project/project-info-form';
 import ProjectInfoForm from '@/components/project/project-info-form';
+import TablesSelector from '@/components/project/tables-selector';
 import { useSaveProject } from '@/hooks/use-project';
 import { useProjectModal } from '@/hooks/use-project-modal';
 import { useTempProjectStore } from '@/store/use-project-store';
 
 /**
- * The steps of a new project. The step of its tables comes later: until then, the project is created from the step of
- * its database, and the home page shows it instead of opening it.
+ * The steps of a new project: its folder, its database, then the tables its agent may read. Until the page of a project
+ * comes, the home page shows the new project instead of opening it.
  */
 const ProjectForm = () => {
     const { t } = useLaravelReactI18n();
@@ -28,7 +36,7 @@ const ProjectForm = () => {
     const projectInfoFormRef = useRef<ProjectInfoFormRef>(null);
     const driverConfigRef = useRef<DriverConfigFormProps>(null);
 
-    const { saveWithDisabledTables, processing: processingSave } = useSaveProject();
+    const { saveWithDisabledTables, tablesSelectorRef, processing: processingSave } = useSaveProject();
     const setDriverConfig = useTempProjectStore((d) => d.setDriverConfig);
 
     const handleNextStep = useCallback(async () => {
@@ -39,17 +47,18 @@ const ProjectForm = () => {
                 setCurrentStep((c) => c + 1);
             }
         }
-    }, [currentStep, setCurrentStep]);
+
+        if (currentStep === 2 && driverConfigRef.current) {
+            const response = await driverConfigRef.current.submit();
+
+            if (response?.driverConfig) {
+                setDriverConfig(response.driverConfig);
+                setCurrentStep((c) => c + 1);
+            }
+        }
+    }, [currentStep, setCurrentStep, setDriverConfig]);
 
     const saveProject = useCallback(async () => {
-        const response = await driverConfigRef.current?.submit();
-
-        if (!response?.driverConfig) {
-            return;
-        }
-
-        setDriverConfig(response.driverConfig);
-
         const project = await saveWithDisabledTables();
 
         if (project) {
@@ -57,7 +66,7 @@ const ProjectForm = () => {
             toast.success(t('projects.created'));
             router.reload();
         }
-    }, [saveWithDisabledTables, setDriverConfig, setIsProjectModalOpen, t]);
+    }, [saveWithDisabledTables, setIsProjectModalOpen, t]);
 
     const steps = useMemo<WizardStep[]>(
         () => [
@@ -91,8 +100,17 @@ const ProjectForm = () => {
                     />
                 ),
             },
+            {
+                id: 'tables',
+                header: {
+                    title: t('projects.steps.tables'),
+                    description: t('projects.steps.tables_description'),
+                    icon: BrainCircuitIcon,
+                },
+                content: <TablesSelector ref={tablesSelectorRef} />,
+            },
         ],
-        [t],
+        [tablesSelectorRef, t],
     );
 
     return (

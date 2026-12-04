@@ -1,6 +1,7 @@
 import { useHttp } from '@inertiajs/react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import type { TablesSelectorFormRef } from '@/components/project/tables-selector';
 import type { ConnectionTestResult } from '@/hooks/use-driver-config';
 import { useDriverConfigTestConnection } from '@/hooks/use-driver-config';
 import { translateErrors } from '@/lib/i18n';
@@ -287,23 +288,28 @@ type SaveProjectDataType = {
 };
 
 /**
- * The last step turns the draft into a project. Until the step of its tables comes, the agent may read every table.
+ * The last step turns the draft into a project, with the tables its agent may not read.
  */
 const useSaveProject = () => {
     const tempProject = useTempProjectStore((d) => d.tmpProject);
     const clearTempProject = useTempProjectStore((d) => d.clear);
 
-    const { post, processing } = useHttp<SaveProjectDataType, Project>({ agentDisabled: [] });
+    const tablesSelectorRef = useRef<TablesSelectorFormRef>(null);
+
+    const { post, processing, optimistic } = useHttp<SaveProjectDataType, Project>({ agentDisabled: [] });
 
     const saveWithDisabledTables = useCallback(async () => {
+        optimistic(() => ({ agentDisabled: tablesSelectorRef.current?.submit().agentDisabled ?? [] }));
+
         return await post(`/projects/${tempProject?.id}/save-table-infos`, {
             onSuccess: () => clearTempProject(),
         });
-    }, [clearTempProject, post, tempProject?.id]);
+    }, [clearTempProject, optimistic, post, tempProject?.id]);
 
     return {
         processing,
         saveWithDisabledTables,
+        tablesSelectorRef,
     };
 };
 
