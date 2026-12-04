@@ -1,6 +1,6 @@
 import { useHttp } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { RefreshCwIcon, SparklesIcon, Table2Icon } from 'lucide-react';
+import { CopyIcon, RefreshCwIcon, SparklesIcon, Table2Icon } from 'lucide-react';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import type { Ref } from 'react';
 import Alert from '@/components/alert';
@@ -19,6 +19,7 @@ import type { Table } from '@/types/databases';
 
 export type TableFormProps = {
     agentDisabled: string[];
+    cloningDisabled?: string[];
 };
 
 export type TablesSelectorFormRef = ProjectPartFromRef<TableFormProps>;
@@ -27,10 +28,17 @@ const NO_TABLES: Table[] = [];
 
 type TableItemProps = {
     table: Table;
-    onToggleAgentAccess: (tableName: string, enabled: boolean) => void;
+    onToggle: (tableName: string, enabled: boolean, setting: TableSetting) => void;
+    cloning: boolean;
 };
 
-const TableItem = memo(function TableItem({ table, onToggleAgentAccess }: TableItemProps) {
+type TableSetting = 'agentAccessEnabled' | 'cloningIncludingEnabled';
+
+/**
+ * A table and the switch of its agent's access; in a cloning, the switch that keeps it in the clone first, the agent's
+ * one only for a table that is cloned.
+ */
+const TableItem = memo(function TableItem({ table, onToggle, cloning }: TableItemProps) {
     const { t, tChoice } = useLaravelReactI18n();
 
     return (
@@ -43,25 +51,58 @@ const TableItem = memo(function TableItem({ table, onToggleAgentAccess }: TableI
                 <Separator orientation="vertical" />
                 <Badge variant="secondary">{tChoice('tables.counts.columns', table.columns)}</Badge>
             </div>
-            <div className="flex items-center">
-                <span
-                    title={
-                        table.agentAccessEnabled
-                            ? t('projects.tables.will_be_accessible', { table: table.name })
-                            : t('projects.tables.will_be_inaccessible', { table: table.name })
-                    }
-                >
-                    <SparklesIcon
-                        className={cn('h-4 w-4', table.agentAccessEnabled ? 'text-primary' : 'text-muted-foreground')}
-                    />
-                </span>
-                <Switch
-                    className="w-auto"
-                    orientation="horizontal"
-                    aria-label={t('projects.tables.make_accessible', { table: table.name })}
-                    checked={table.agentAccessEnabled}
-                    onCheckedChange={(checked) => onToggleAgentAccess(table.name, checked)}
-                />
+            <div className="flex items-center gap-2">
+                {cloning && (
+                    <div className="flex items-center">
+                        <span
+                            title={
+                                table.cloningIncludingEnabled
+                                    ? t('projects.tables.will_be_cloned', { table: table.name })
+                                    : t('projects.tables.will_be_skipped', { table: table.name })
+                            }
+                        >
+                            <CopyIcon
+                                className={cn(
+                                    'h-4 w-4',
+                                    table.cloningIncludingEnabled ? 'text-primary' : 'text-muted-foreground',
+                                )}
+                            />
+                        </span>
+                        <Switch
+                            className="w-auto"
+                            orientation="horizontal"
+                            aria-label={t('projects.tables.clone_table', { table: table.name })}
+                            checked={table.cloningIncludingEnabled}
+                            onCheckedChange={(checked) => onToggle(table.name, checked, 'cloningIncludingEnabled')}
+                        />
+                    </div>
+                )}
+                {cloning && table.cloningIncludingEnabled && <Separator orientation="vertical" />}
+                {(!cloning || table.cloningIncludingEnabled) && (
+                    <div className="flex items-center">
+                        <span
+                            title={
+                                table.agentAccessEnabled
+                                    ? t('projects.tables.will_be_accessible', { table: table.name })
+                                    : t('projects.tables.will_be_inaccessible', { table: table.name })
+                            }
+                        >
+                            <SparklesIcon
+                                className={cn(
+                                    'h-4 w-4',
+                                    table.agentAccessEnabled ? 'text-primary' : 'text-muted-foreground',
+                                )}
+                            />
+                        </span>
+                        <Switch
+                            className="w-auto"
+                            orientation="horizontal"
+                            aria-label={t('projects.tables.make_accessible', { table: table.name })}
+                            checked={table.agentAccessEnabled}
+                            onCheckedChange={(checked) => onToggle(table.name, checked, 'agentAccessEnabled')}
+                        />
+                    </div>
+                )}
             </div>
         </div>
     );
@@ -129,7 +170,7 @@ const TableItemSkeleton = memo(function TableItemSkeleton() {
  * The tables of the new project's database, each with whether its agent may read it. A database that does not answer
  * shows its error alone, without the empty frame of its tables.
  */
-const TablesSelector = ({ ref }: { ref?: Ref<TablesSelectorFormRef> }) => {
+const TablesSelector = ({ ref, cloning = false }: { ref?: Ref<TablesSelectorFormRef>; cloning?: boolean }) => {
     const { t: translate, tChoice } = useLaravelReactI18n();
     const [search, setSearch] = useState('');
 
@@ -145,8 +186,9 @@ const TablesSelector = ({ ref }: { ref?: Ref<TablesSelectorFormRef> }) => {
     );
 
     const agentEnabledCount = useMemo(() => tables.filter((t) => t.agentAccessEnabled).length, [tables]);
+    const cloningEnabledCount = useMemo(() => tables.filter((t) => t.cloningIncludingEnabled).length, [tables]);
 
-    const handleToggle = useCallback((tableName: string, enabled: boolean) => {
+    const handleToggle = useCallback((tableName: string, enabled: boolean, setting: TableSetting) => {
         const { tmpProject, setDriverConfig } = useTempProjectStore.getState();
         const config = tmpProject?.driver_config;
 
@@ -157,7 +199,7 @@ const TablesSelector = ({ ref }: { ref?: Ref<TablesSelectorFormRef> }) => {
         setDriverConfig({
             ...config,
             tables_info: (config.tables_info ?? []).map((t): Table =>
-                t.name === tableName ? { ...t, agentAccessEnabled: enabled } : t,
+                t.name === tableName ? { ...t, [setting]: enabled } : t,
             ),
         });
     }, []);
@@ -167,9 +209,12 @@ const TablesSelector = ({ ref }: { ref?: Ref<TablesSelectorFormRef> }) => {
         () => ({
             submit: () => ({
                 agentDisabled: tables.filter((t) => !t.agentAccessEnabled).map((t) => t.name),
+                ...(cloning && {
+                    cloningDisabled: tables.filter((t) => !t.cloningIncludingEnabled).map((t) => t.name),
+                }),
             }),
         }),
-        [tables],
+        [cloning, tables],
     );
 
     return (
@@ -185,6 +230,12 @@ const TablesSelector = ({ ref }: { ref?: Ref<TablesSelectorFormRef> }) => {
                     <Muted>{tChoice('tables.counts.tables', tables.length)}</Muted>
                     <Separator orientation="vertical" />
                     <Muted>{tChoice('projects.tables.accessible_count', agentEnabledCount)}</Muted>
+                    {cloning && (
+                        <>
+                            <Separator orientation="vertical" />
+                            <Muted>{tChoice('projects.tables.clonable_count', cloningEnabledCount)}</Muted>
+                        </>
+                    )}
                 </div>
             </div>
             {error ? (
@@ -217,7 +268,7 @@ const TablesSelector = ({ ref }: { ref?: Ref<TablesSelectorFormRef> }) => {
                         )}
                         {!loading &&
                             filteredTables.map((table) => (
-                                <TableItem key={table.name} table={table} onToggleAgentAccess={handleToggle} />
+                                <TableItem key={table.name} table={table} onToggle={handleToggle} cloning={cloning} />
                             ))}
                         {!loading && filteredTables.length === 0 && (
                             <EmptyState

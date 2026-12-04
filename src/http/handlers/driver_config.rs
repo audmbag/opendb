@@ -32,6 +32,9 @@ pub struct ConnectionInput {
     #[validate(required.message("validation.required"))]
     pub database: String,
     pub ssh: Option<SshInput>,
+    /// The target of a cloning may not exist yet: it is then created.
+    #[serde(default)]
+    pub create_database_if_not_exists: Option<bool>,
 }
 
 /// The SSH server to reach the database through. It signs in with the user's SSH agent, a key file, or a password.
@@ -55,11 +58,17 @@ pub struct SshInput {
 }
 
 impl ConnectionInput {
-    /// The settings to connect with, once a SQLite file is known to exist: a test never creates one.
+    /// The settings to connect with, once a SQLite file is known to exist, or its folder writable when it is to be
+    /// created.
     pub fn settings(&self) -> laravel::Result<ConnectionSettings> {
         let is_sqlite = self.driver_id == Driver::Sqlite;
+        let path = Path::new(&self.database);
+        let usable = match self.creates_database() {
+            true => path.is_file() || path.parent().is_some_and(is_writable_directory),
+            false => path.is_file(),
+        };
 
-        if is_sqlite && !Path::new(&self.database).is_file() {
+        if is_sqlite && !usable {
             invalid!(database => "requests.writable_file");
         }
 
@@ -80,6 +89,16 @@ impl ConnectionInput {
             trusted_host_key: self.ssh.as_ref().and_then(|ssh| ssh.trusted_key.clone()),
         })
     }
+}
+
+impl ConnectionInput {
+    pub fn creates_database(&self) -> bool {
+        self.create_database_if_not_exists.unwrap_or(false)
+    }
+}
+
+fn is_writable_directory(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir() && !metadata.permissions().readonly())
 }
 
 impl SshInput {
@@ -170,7 +189,15 @@ pub async fn test_connection(
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<ConnectionTestResult>> {
     let settings = input.settings()?;
-    let tested = settings.test(&database, &tunnels).await;
+
+    // A database to create only needs its server to answer.
+    let (tested, will_create_database) = match input.creates_database() {
+        true => match crate::cloning::connection::database_exists(&settings, &tunnels).await {
+            Ok(exists) => (Ok(()), !exists),
+            Err(error) => (Err(error), false),
+        },
+        false => (settings.test(&database, &tunnels).await, false),
+    };
 
     Ok(Json(ConnectionTestResult {
         success: tested.is_ok(),
@@ -179,7 +206,7 @@ pub async fn test_connection(
             Err(error) => error.to_string(),
         },
         connection: settings.connection_string(),
-        will_create_database: false,
+        will_create_database,
         host_key: match tested {
             Err(ConnectionError::UnknownHostKey { fingerprint }) => Some(fingerprint),
             _ => None,

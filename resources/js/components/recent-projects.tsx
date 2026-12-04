@@ -3,6 +3,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { FolderOpenIcon, FolderPlusIcon } from 'lucide-react';
 import { EmptyState } from '@/components/empty-state';
 import Button from '@/components/form/button';
+import CloningDatabaseModal from '@/components/modals/cloning-database-modal';
 import CreateProjectModal from '@/components/modals/create-project-modal';
 import ProjectItem, { ProjectItemSkeleton } from '@/components/project/project-item';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
@@ -21,6 +22,7 @@ export function RecentProjects() {
     return (
         <>
             <CreateProjectModal />
+            <CloningDatabaseModal />
             <Frame className="w-full">
                 {!!projectCount && (
                     <FrameHeader className="flex flex-row items-center justify-between">

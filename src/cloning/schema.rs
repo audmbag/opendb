@@ -1,0 +1,935 @@
+//! The schema of a database as the cloning reads it: one grouped query per kind of object and engine, rather than
+//! several queries per table, so that a remote database answers quickly.
+
+use std::collections::{BTreeMap, HashMap};
+
+use laravel::db::sqlx::{self, Row};
+
+use crate::cloning::connection::Database;
+use crate::models::Driver;
+
+/// The family of engines whose native types and expressions may be written as they are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Mysql,
+    Postgres,
+    Sqlite,
+}
+
+impl Family {
+    pub fn of(driver: Driver) -> Self {
+        match driver {
+            Driver::Mysql | Driver::Mariadb => Self::Mysql,
+            Driver::Pgsql => Self::Postgres,
+            Driver::Sqlite => Self::Sqlite,
+        }
+    }
+}
+
+/// What a column holds, whatever the engine: how it is read, converted and declared in another engine.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Boolean,
+    SmallInt,
+    Integer,
+    BigInt,
+    /// A MySQL `bigint unsigned`, whose values may not fit in a signed 64-bit integer.
+    UnsignedBigInt,
+    Decimal(Option<(u32, u32)>),
+    Float,
+    Double,
+    Char(Option<u32>),
+    Varchar(Option<u32>),
+    Text,
+    Binary,
+    Date,
+    Time,
+    DateTime,
+    TimestampTz,
+    Json,
+    Uuid,
+    /// A type of the source engine alone, such as an enum or an array: copied as text into another engine.
+    Other,
+}
+
+impl Kind {
+    pub fn is_integer(&self) -> bool {
+        matches!(
+            self,
+            Self::SmallInt | Self::Integer | Self::BigInt | Self::UnsignedBigInt
+        )
+    }
+}
+
+/// The default value of a column, in a form another engine can write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColumnDefault {
+    Null,
+    /// A text value, unquoted.
+    Text(String),
+    /// A number, as written in SQL.
+    Number(String),
+    Bool(bool),
+    CurrentTimestamp,
+    /// An expression of the source engine, only written into the same family.
+    Expression(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ColumnSchema {
+    pub name: String,
+    pub kind: Kind,
+    /// The type as the source engine declares it, written as is into the same family.
+    pub native: String,
+    pub nullable: bool,
+    pub default: Option<ColumnDefault>,
+    pub auto_increment: bool,
+    /// A MySQL column that takes the current time on each update of its row.
+    pub on_update_current_timestamp: bool,
+    /// A generated column is computed by the database: neither created nor copied for now.
+    pub generated: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct IndexSchema {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    /// The statement that recreates the index in the same family, for those whose columns don't say it all, such as
+    /// an index on an expression or a partial one.
+    pub definition: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForeignKeySchema {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+    pub on_update: Option<String>,
+    pub on_delete: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableSchema {
+    pub name: String,
+    pub columns: Vec<ColumnSchema>,
+    pub primary_key: Vec<String>,
+    pub indexes: Vec<IndexSchema>,
+    pub foreign_keys: Vec<ForeignKeySchema>,
+}
+
+impl TableSchema {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            columns: Vec::new(),
+            primary_key: Vec::new(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+        }
+    }
+
+    pub fn column(&self, name: &str) -> Option<&ColumnSchema> {
+        self.columns.iter().find(|column| column.name == name)
+    }
+
+    /// The columns that hold data of their own, in their order.
+    pub fn stored_columns(&self) -> impl Iterator<Item = &ColumnSchema> {
+        self.columns.iter().filter(|column| !column.generated)
+    }
+}
+
+/// A PostgreSQL enum type, recreated in another PostgreSQL database.
+#[derive(Clone, Debug)]
+pub struct EnumType {
+    pub name: String,
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DatabaseSchema {
+    pub tables: Vec<TableSchema>,
+    pub enum_types: Vec<EnumType>,
+}
+
+impl DatabaseSchema {
+    pub fn table(&self, name: &str) -> Option<&TableSchema> {
+        self.tables.iter().find(|table| table.name == name)
+    }
+
+    /// Read the tables of the database, with their columns, keys and indexes.
+    pub async fn read(database: &mut Database) -> Result<Self, sqlx::Error> {
+        match database {
+            Database::Mysql { connection, mariadb } => read_mysql(connection, *mariadb).await,
+            Database::Postgres(connection) => read_postgres(connection).await,
+            Database::Sqlite(connection) => read_sqlite(connection).await,
+        }
+    }
+}
+
+/// The tables in name order, each built once its rows are read.
+#[derive(Default)]
+struct Tables(BTreeMap<String, TableSchema>);
+
+impl Tables {
+    fn get(&mut self, name: &str) -> &mut TableSchema {
+        self.0.entry(name.to_owned()).or_insert_with(|| TableSchema::new(name))
+    }
+
+    fn existing(&mut self, name: &str) -> Option<&mut TableSchema> {
+        self.0.get_mut(name)
+    }
+
+    fn into_schema(self, enum_types: Vec<EnumType>) -> DatabaseSchema {
+        let mut tables: Vec<TableSchema> = self.0.into_values().collect();
+
+        for column in tables.iter_mut().flat_map(|table| table.columns.iter_mut()) {
+            column.default = column.default.take().map(|default| fit_default(default, &column.kind));
+        }
+
+        DatabaseSchema { tables, enum_types }
+    }
+}
+
+async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Result<DatabaseSchema, sqlx::Error> {
+    let mut tables = Tables::default();
+
+    let columns = sqlx::query(
+        "select cast(c.table_name as char), cast(c.column_name as char), cast(c.column_type as char), \
+         cast(c.is_nullable as char), cast(c.column_default as char), cast(c.extra as char), \
+         cast(c.column_key as char) \
+         from information_schema.columns c join information_schema.tables t \
+         on t.table_schema = c.table_schema and t.table_name = c.table_name \
+         where c.table_schema = database() and t.table_type = 'BASE TABLE' \
+         order by c.table_name, c.ordinal_position",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in columns {
+        let table: String = row.try_get(0)?;
+        let native: String = row.try_get(2)?;
+        let extra: String = row.try_get::<Option<String>, _>(5)?.unwrap_or_default().to_lowercase();
+        let raw_default: Option<String> = row.try_get(4)?;
+        let kind = mysql_kind(&native);
+        let default = match mariadb {
+            true => raw_default.as_deref().and_then(|value| mariadb_default(value, &kind)),
+            false => raw_default.map(|value| mysql_default(value, &kind, extra.contains("default_generated"))),
+        };
+
+        tables.get(&table).columns.push(ColumnSchema {
+            name: row.try_get(1)?,
+            kind,
+            native,
+            nullable: row.try_get::<String, _>(3)? == "YES",
+            default,
+            auto_increment: extra.contains("auto_increment"),
+            on_update_current_timestamp: extra.contains("on update current_timestamp"),
+            generated: extra.contains("generated") && !extra.contains("default_generated"),
+        });
+    }
+
+    let indexes = sqlx::query(
+        "select cast(table_name as char), cast(index_name as char), cast(non_unique as signed), \
+         cast(column_name as char) \
+         from information_schema.statistics where table_schema = database() \
+         order by table_name, index_name, seq_in_index",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    let mut functional = Vec::new();
+
+    for row in indexes {
+        let table: String = row.try_get(0)?;
+        let name: String = row.try_get(1)?;
+        let column: Option<String> = row.try_get(3)?;
+        let Some(schema) = tables.existing(&table) else {
+            continue;
+        };
+        let Some(column) = column else {
+            functional.push((table, name));
+            continue;
+        };
+
+        if name == "PRIMARY" {
+            schema.primary_key.push(column);
+            continue;
+        }
+
+        match schema.indexes.iter_mut().find(|index| index.name == name) {
+            Some(index) => index.columns.push(column),
+            None => schema.indexes.push(IndexSchema {
+                name,
+                columns: vec![column],
+                unique: row.try_get::<i64, _>(2)? == 0,
+                definition: None,
+            }),
+        }
+    }
+
+    // An index on an expression is left out: its columns alone would make another index.
+    for (table, name) in functional {
+        if let Some(schema) = tables.existing(&table) {
+            schema.indexes.retain(|index| index.name != name);
+        }
+    }
+
+    let foreign_keys = sqlx::query(
+        "select cast(k.table_name as char), cast(k.constraint_name as char), cast(k.column_name as char), \
+         cast(k.referenced_table_name as char), cast(k.referenced_column_name as char), \
+         cast(r.update_rule as char), cast(r.delete_rule as char) \
+         from information_schema.key_column_usage k join information_schema.referential_constraints r \
+         on r.constraint_schema = k.constraint_schema and r.constraint_name = k.constraint_name \
+         and r.table_name = k.table_name \
+         where k.table_schema = database() and k.referenced_table_name is not null \
+         order by k.table_name, k.constraint_name, k.ordinal_position",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in foreign_keys {
+        let table: String = row.try_get(0)?;
+
+        if let Some(schema) = tables.existing(&table) {
+            push_foreign_key(
+                schema,
+                row.try_get(1)?,
+                row.try_get(2)?,
+                row.try_get(3)?,
+                row.try_get(4)?,
+                row.try_get(5)?,
+                row.try_get(6)?,
+            );
+        }
+    }
+
+    Ok(tables.into_schema(Vec::new()))
+}
+
+async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSchema, sqlx::Error> {
+    let mut tables = Tables::default();
+
+    let columns = sqlx::query(
+        "select c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod), t.typname::text, \
+         t.typtype::text, not a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity <> '', \
+         a.attgenerated <> '' \
+         from pg_attribute a join pg_class c on c.oid = a.attrelid \
+         join pg_namespace n on n.oid = c.relnamespace join pg_type t on t.oid = a.atttypid \
+         left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum \
+         where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) \
+         and a.attnum > 0 and not a.attisdropped order by c.relname, a.attnum",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in columns {
+        let table: String = row.try_get(0)?;
+        let native: String = row.try_get(2)?;
+        let is_enum = row.try_get::<String, _>(4)? == "e";
+        let kind = if is_enum { Kind::Other } else { postgres_kind(&native) };
+        let expression: Option<String> = row.try_get(6)?;
+        let serial = expression.as_deref().is_some_and(|value| value.starts_with("nextval("));
+        let generated: bool = row.try_get(8)?;
+
+        tables.get(&table).columns.push(ColumnSchema {
+            name: row.try_get(1)?,
+            default: match (serial, generated) {
+                (false, false) => expression.as_deref().map(postgres_default),
+                _ => None,
+            },
+            kind,
+            native,
+            nullable: row.try_get(5)?,
+            auto_increment: serial || row.try_get::<bool, _>(7)?,
+            on_update_current_timestamp: false,
+            generated,
+        });
+    }
+
+    let indexes = sqlx::query(
+        "select c.relname::text, i.relname::text, ix.indisunique, ix.indisprimary, \
+         ix.indexprs is not null or ix.indpred is not null, pg_get_indexdef(ix.indexrelid), \
+         array(select a.attname::text from unnest(ix.indkey) with ordinality k(attnum, position) \
+         join pg_attribute a on a.attrelid = c.oid and a.attnum = k.attnum order by k.position) \
+         from pg_index ix join pg_class i on i.oid = ix.indexrelid join pg_class c on c.oid = ix.indrelid \
+         join pg_namespace n on n.oid = c.relnamespace \
+         where n.nspname = any(current_schemas(false)) order by c.relname, i.relname",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in indexes {
+        let table: String = row.try_get(0)?;
+        let Some(schema) = tables.existing(&table) else {
+            continue;
+        };
+        let columns: Vec<String> = row.try_get(6)?;
+
+        if row.try_get::<bool, _>(3)? {
+            schema.primary_key = columns;
+            continue;
+        }
+
+        let partial_or_expression: bool = row.try_get(4)?;
+
+        schema.indexes.push(IndexSchema {
+            name: row.try_get(1)?,
+            columns,
+            unique: row.try_get(2)?,
+            definition: partial_or_expression.then(|| row.try_get(5)).transpose()?,
+        });
+    }
+
+    let foreign_keys = sqlx::query(
+        "select c.relname::text, k.conname::text, \
+         array(select a.attname::text from unnest(k.conkey) with ordinality u(attnum, position) \
+         join pg_attribute a on a.attrelid = k.conrelid and a.attnum = u.attnum order by u.position), \
+         r.relname::text, \
+         array(select a.attname::text from unnest(k.confkey) with ordinality u(attnum, position) \
+         join pg_attribute a on a.attrelid = k.confrelid and a.attnum = u.attnum order by u.position), \
+         k.confupdtype::text, k.confdeltype::text \
+         from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_class r on r.oid = k.confrelid \
+         join pg_namespace n on n.oid = c.relnamespace \
+         where k.contype = 'f' and n.nspname = any(current_schemas(false)) order by c.relname, k.conname",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in foreign_keys {
+        let table: String = row.try_get(0)?;
+
+        if let Some(schema) = tables.existing(&table) {
+            let action = |code: String| match code.as_str() {
+                "r" => Some("RESTRICT".to_owned()),
+                "c" => Some("CASCADE".to_owned()),
+                "n" => Some("SET NULL".to_owned()),
+                "d" => Some("SET DEFAULT".to_owned()),
+                _ => None,
+            };
+
+            schema.foreign_keys.push(ForeignKeySchema {
+                name: row.try_get(1)?,
+                columns: row.try_get(2)?,
+                referenced_table: row.try_get(3)?,
+                referenced_columns: row.try_get(4)?,
+                on_update: action(row.try_get(5)?),
+                on_delete: action(row.try_get(6)?),
+            });
+        }
+    }
+
+    let enum_types = sqlx::query(
+        "select t.typname::text, array(select e.enumlabel::text from pg_enum e where e.enumtypid = t.oid \
+         order by e.enumsortorder) from pg_type t join pg_namespace n on n.oid = t.typnamespace \
+         where t.typtype = 'e' and n.nspname = any(current_schemas(false)) order by t.typname",
+    )
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok(EnumType {
+            name: row.try_get(0)?,
+            labels: row.try_get(1)?,
+        })
+    })
+    .collect::<Result<_, sqlx::Error>>()?;
+
+    Ok(tables.into_schema(enum_types))
+}
+
+async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<DatabaseSchema, sqlx::Error> {
+    let mut tables = Tables::default();
+    let tables_filter = "t.schema = 'main' and t.type = 'table' and t.name not like 'sqlite!_%' escape '!'";
+
+    let autoincrement: Vec<String> =
+        sqlx::query_scalar("select name from sqlite_schema where type = 'table' and upper(sql) like '%AUTOINCREMENT%'")
+            .fetch_all(&mut *connection)
+            .await?;
+
+    let columns = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select t.name, c.name, c.type, c.\"notnull\", c.dflt_value, c.pk, c.hidden \
+         from pragma_table_list t, pragma_table_xinfo(t.name, 'main') c where {tables_filter} \
+         order by t.name, c.cid"
+    )))
+    .fetch_all(&mut *connection)
+    .await?;
+
+    let mut primary_keys: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+
+    for row in columns {
+        let table: String = row.try_get(0)?;
+        let name: String = row.try_get(1)?;
+        let native: String = row.try_get(2)?;
+        let position: i64 = row.try_get(5)?;
+        let hidden: i64 = row.try_get(6)?;
+
+        if position > 0 {
+            primary_keys
+                .entry(table.clone())
+                .or_default()
+                .push((position, name.clone()));
+        }
+
+        tables.get(&table).columns.push(ColumnSchema {
+            name,
+            kind: sqlite_kind(&native),
+            native,
+            nullable: row.try_get::<i64, _>(3)? == 0,
+            default: row.try_get::<Option<String>, _>(4)?.as_deref().map(sqlite_default),
+            auto_increment: false,
+            on_update_current_timestamp: false,
+            generated: hidden >= 2,
+        });
+    }
+
+    for (table, mut columns) in primary_keys {
+        columns.sort();
+
+        if let Some(schema) = tables.existing(&table) {
+            schema.primary_key = columns.into_iter().map(|(_, name)| name).collect();
+
+            // A single integer key is the rowid: it numbers new rows, as an auto-increment does.
+            if let [key] = schema.primary_key.as_slice() {
+                let key = key.clone();
+                let rowid = autoincrement.contains(&table);
+
+                if let Some(column) = schema.columns.iter_mut().find(|column| column.name == key) {
+                    column.auto_increment = rowid || column.native.eq_ignore_ascii_case("integer");
+                }
+            }
+        }
+    }
+
+    let indexes = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select t.name, l.name, l.\"unique\", l.origin, l.partial, i.name, s.sql \
+         from pragma_table_list t, pragma_index_list(t.name, 'main') l, pragma_index_info(l.name, 'main') i \
+         left join sqlite_schema s on s.type = 'index' and s.name = l.name \
+         where {tables_filter} and l.origin <> 'pk' order by t.name, l.name, i.seqno"
+    )))
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for row in indexes {
+        let table: String = row.try_get(0)?;
+        let name: String = row.try_get(1)?;
+        let column: Option<String> = row.try_get(5)?;
+        let partial: i64 = row.try_get(4)?;
+        let Some(schema) = tables.existing(&table) else {
+            continue;
+        };
+        let definition: Option<String> = match column.is_none() || partial == 1 {
+            true => row.try_get(6)?,
+            false => None,
+        };
+
+        match schema.indexes.iter_mut().find(|index| index.name == name) {
+            Some(index) => {
+                index.columns.extend(column);
+                index.definition = index.definition.take().or(definition);
+            }
+            None => schema.indexes.push(IndexSchema {
+                name,
+                columns: column.into_iter().collect(),
+                unique: row.try_get::<i64, _>(2)? == 1,
+                definition,
+            }),
+        }
+    }
+
+    let foreign_keys = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "select t.name, f.id, f.\"from\", f.\"table\", f.\"to\", f.on_update, f.on_delete \
+         from pragma_table_list t, pragma_foreign_key_list(t.name, 'main') f where {tables_filter} \
+         order by t.name, f.id, f.seq"
+    )))
+    .fetch_all(&mut *connection)
+    .await?;
+
+    let mut implicit = Vec::new();
+
+    for row in foreign_keys {
+        let table: String = row.try_get(0)?;
+        let id: i64 = row.try_get(1)?;
+        let to: Option<String> = row.try_get(4)?;
+        let referenced: String = row.try_get(3)?;
+
+        if to.is_none() {
+            implicit.push((table.clone(), format!("{table}_fk_{id}"), referenced.clone()));
+        }
+
+        if let Some(schema) = tables.existing(&table) {
+            push_foreign_key(
+                schema,
+                format!("{table}_fk_{id}"),
+                row.try_get(2)?,
+                referenced,
+                to.unwrap_or_default(),
+                row.try_get(5)?,
+                row.try_get(6)?,
+            );
+        }
+    }
+
+    // A key that names no column targets the primary key of the table it references.
+    for (table, name, referenced) in implicit {
+        let primary_key = tables
+            .existing(&referenced)
+            .map(|schema| schema.primary_key.clone())
+            .unwrap_or_default();
+
+        if let Some(key) = tables
+            .existing(&table)
+            .and_then(|schema| schema.foreign_keys.iter_mut().find(|key| key.name == name))
+        {
+            key.referenced_columns = primary_key;
+        }
+    }
+
+    Ok(tables.into_schema(Vec::new()))
+}
+
+fn push_foreign_key(
+    schema: &mut TableSchema,
+    name: String,
+    column: String,
+    referenced_table: String,
+    referenced_column: String,
+    on_update: String,
+    on_delete: String,
+) {
+    let action = |rule: String| {
+        let rule = rule.to_uppercase();
+
+        (!rule.is_empty() && rule != "NO ACTION").then_some(rule)
+    };
+
+    match schema.foreign_keys.iter_mut().find(|key| key.name == name) {
+        Some(key) => {
+            key.columns.push(column);
+
+            if !referenced_column.is_empty() {
+                key.referenced_columns.push(referenced_column);
+            }
+        }
+        None => schema.foreign_keys.push(ForeignKeySchema {
+            name,
+            columns: vec![column],
+            referenced_table,
+            referenced_columns: match referenced_column.is_empty() {
+                true => Vec::new(),
+                false => vec![referenced_column],
+            },
+            on_update: action(on_update),
+            on_delete: action(on_delete),
+        }),
+    }
+}
+
+/// The name of a type and the numbers in its parentheses, such as `decimal` and `[10, 2]`.
+fn split_type(native: &str) -> (String, Vec<u32>) {
+    let lower = native.trim().to_lowercase();
+    let (name, arguments) = match lower.split_once('(') {
+        Some((name, rest)) => (
+            name.trim().to_owned(),
+            rest.split(')').next().unwrap_or_default().to_owned(),
+        ),
+        None => (lower.clone(), String::new()),
+    };
+    let numbers = arguments
+        .split(',')
+        .filter_map(|part| part.trim().parse().ok())
+        .collect();
+
+    (name, numbers)
+}
+
+fn decimal(numbers: &[u32]) -> Kind {
+    Kind::Decimal(match numbers {
+        [precision, scale] => Some((*precision, *scale)),
+        [precision] => Some((*precision, 0)),
+        _ => None,
+    })
+}
+
+pub fn mysql_kind(native: &str) -> Kind {
+    let lower = native.to_lowercase();
+    let unsigned = lower.contains("unsigned");
+    let (name, numbers) = split_type(&lower.replace("unsigned", "").replace("zerofill", ""));
+
+    match name.as_str() {
+        "tinyint" if numbers.first() == Some(&1) => Kind::Boolean,
+        "bit" if numbers.first().is_none_or(|bits| *bits == 1) => Kind::Boolean,
+        "bool" | "boolean" => Kind::Boolean,
+        "tinyint" | "smallint" | "year" => Kind::SmallInt,
+        "mediumint" | "int" | "integer" if !unsigned => Kind::Integer,
+        "mediumint" | "int" | "integer" => Kind::BigInt,
+        "bigint" if unsigned => Kind::UnsignedBigInt,
+        "bigint" => Kind::BigInt,
+        "decimal" | "numeric" => decimal(&numbers),
+        "float" => Kind::Float,
+        "double" | "real" => Kind::Double,
+        "char" => Kind::Char(numbers.first().copied()),
+        "varchar" => Kind::Varchar(numbers.first().copied()),
+        "tinytext" | "text" | "mediumtext" | "longtext" => Kind::Text,
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => Kind::Binary,
+        "date" => Kind::Date,
+        "time" => Kind::Time,
+        "datetime" => Kind::DateTime,
+        "timestamp" => Kind::TimestampTz,
+        "json" => Kind::Json,
+        _ => Kind::Other,
+    }
+}
+
+pub fn postgres_kind(native: &str) -> Kind {
+    if native.ends_with("[]") {
+        return Kind::Other;
+    }
+
+    let lower = native.to_lowercase();
+
+    if lower.starts_with("timestamp") {
+        return match lower.contains("with time zone") {
+            true => Kind::TimestampTz,
+            false => Kind::DateTime,
+        };
+    }
+
+    if lower.starts_with("time") {
+        return Kind::Time;
+    }
+
+    let (name, numbers) = split_type(native);
+
+    match name.as_str() {
+        "boolean" => Kind::Boolean,
+        "smallint" => Kind::SmallInt,
+        "integer" => Kind::Integer,
+        "bigint" => Kind::BigInt,
+        "numeric" => decimal(&numbers),
+        "real" => Kind::Float,
+        "double precision" => Kind::Double,
+        "character" => Kind::Char(numbers.first().copied()),
+        "character varying" => Kind::Varchar(numbers.first().copied()),
+        "text" | "citext" => Kind::Text,
+        "bytea" => Kind::Binary,
+        "date" => Kind::Date,
+        "json" | "jsonb" => Kind::Json,
+        "uuid" => Kind::Uuid,
+        _ => Kind::Other,
+    }
+}
+
+/// SQLite accepts any declared type: its name says what it holds, as SQLite's own affinity rules read it.
+pub fn sqlite_kind(native: &str) -> Kind {
+    let (name, numbers) = split_type(native);
+
+    match name.as_str() {
+        "" => Kind::Text,
+        "boolean" | "bool" => Kind::Boolean,
+        // Laravel declares its booleans so in SQLite.
+        "tinyint" if numbers.first() == Some(&1) => Kind::Boolean,
+        "tinyint" | "smallint" => Kind::SmallInt,
+        "mediumint" => Kind::Integer,
+        // SQLite stores every integer on 64 bits, whatever its column declares.
+        "int" | "integer" | "bigint" => Kind::BigInt,
+        "decimal" | "numeric" => decimal(&numbers),
+        "float" | "real" => Kind::Double,
+        "double" | "double precision" => Kind::Double,
+        "char" | "character" | "nchar" => Kind::Char(numbers.first().copied()),
+        "varchar" | "character varying" | "nvarchar" | "varying character" => Kind::Varchar(numbers.first().copied()),
+        "blob" => Kind::Binary,
+        "date" => Kind::Date,
+        "time" => Kind::Time,
+        "datetime" | "timestamp" => Kind::DateTime,
+        "json" | "jsonb" => Kind::Json,
+        "uuid" => Kind::Uuid,
+        _ if name.contains("int") => Kind::BigInt,
+        _ if name.contains("char") || name.contains("clob") || name.contains("text") => Kind::Text,
+        _ if name.contains("blob") => Kind::Binary,
+        _ if name.contains("real") || name.contains("floa") || name.contains("doub") => Kind::Double,
+        _ => Kind::Text,
+    }
+}
+
+/// A default written as text in a numeric column, as SQLite and MySQL allow: `'1'` is the number, or the boolean.
+fn fit_default(default: ColumnDefault, kind: &Kind) -> ColumnDefault {
+    let numeric = matches!(
+        kind,
+        Kind::SmallInt
+            | Kind::Integer
+            | Kind::BigInt
+            | Kind::UnsignedBigInt
+            | Kind::Decimal(_)
+            | Kind::Float
+            | Kind::Double
+    );
+
+    match (default, kind) {
+        (ColumnDefault::Text(text) | ColumnDefault::Number(text), Kind::Boolean) => {
+            match text.trim().to_lowercase().as_str() {
+                "1" | "true" | "t" => ColumnDefault::Bool(true),
+                "0" | "false" | "f" => ColumnDefault::Bool(false),
+                _ => ColumnDefault::Text(text),
+            }
+        }
+        (ColumnDefault::Text(text), _) if numeric && is_number(text.trim()) => {
+            ColumnDefault::Number(text.trim().to_owned())
+        }
+        (default, _) => default,
+    }
+}
+
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.parse::<f64>().is_ok()
+}
+
+fn is_current_timestamp(expression: &str) -> bool {
+    let lower = expression.trim().to_lowercase();
+
+    ["current_timestamp", "now()", "localtimestamp", "current_timestamp()"]
+        .iter()
+        .any(|keyword| lower == *keyword || lower.starts_with(&format!("{keyword}(")))
+}
+
+/// MySQL gives a literal default as its unquoted value, and an expression as SQL with `DEFAULT_GENERATED`.
+fn mysql_default(value: String, kind: &Kind, expression: bool) -> ColumnDefault {
+    if expression {
+        return match is_current_timestamp(&value) {
+            true => ColumnDefault::CurrentTimestamp,
+            false => ColumnDefault::Expression(value),
+        };
+    }
+
+    if is_current_timestamp(&value) {
+        return ColumnDefault::CurrentTimestamp;
+    }
+
+    match kind {
+        Kind::Boolean => ColumnDefault::Bool(value != "0" && value != "b'0'"),
+        _ if is_number(&value) && !matches!(kind, Kind::Char(_) | Kind::Varchar(_) | Kind::Text) => {
+            ColumnDefault::Number(value)
+        }
+        _ => ColumnDefault::Text(value),
+    }
+}
+
+/// MariaDB gives every default as SQL: a quoted literal, a number, `NULL` or an expression.
+fn mariadb_default(value: &str, kind: &Kind) -> Option<ColumnDefault> {
+    if value.eq_ignore_ascii_case("null") {
+        return None;
+    }
+
+    Some(match unquote(value, '\'') {
+        Some(text) => match kind {
+            Kind::Boolean => ColumnDefault::Bool(text != "0"),
+            _ => ColumnDefault::Text(text),
+        },
+        None if is_current_timestamp(value) => ColumnDefault::CurrentTimestamp,
+        None if is_number(value) => match kind {
+            Kind::Boolean => ColumnDefault::Bool(value != "0"),
+            _ => ColumnDefault::Number(value.to_owned()),
+        },
+        None => ColumnDefault::Expression(value.to_owned()),
+    })
+}
+
+/// PostgreSQL gives a default as SQL, often with a cast: `'draft'::character varying`.
+fn postgres_default(expression: &str) -> ColumnDefault {
+    let trimmed = expression.trim();
+    let without_cast = match trimmed.starts_with('\'') {
+        true => trimmed.rsplit_once("::").map_or(trimmed, |(value, _)| value),
+        false => trimmed,
+    };
+
+    if let Some(text) = unquote(without_cast, '\'') {
+        return ColumnDefault::Text(text);
+    }
+
+    let number = without_cast.trim_start_matches('(').trim_end_matches(')');
+
+    match without_cast.to_lowercase().as_str() {
+        "null" => ColumnDefault::Null,
+        "true" => ColumnDefault::Bool(true),
+        "false" => ColumnDefault::Bool(false),
+        _ if is_current_timestamp(without_cast) => ColumnDefault::CurrentTimestamp,
+        _ if is_number(number) => ColumnDefault::Number(number.to_owned()),
+        _ => ColumnDefault::Expression(trimmed.to_owned()),
+    }
+}
+
+fn sqlite_default(expression: &str) -> ColumnDefault {
+    let trimmed = expression.trim();
+
+    if let Some(text) = unquote(trimmed, '\'') {
+        return ColumnDefault::Text(text);
+    }
+
+    match trimmed.to_lowercase().as_str() {
+        "null" => ColumnDefault::Null,
+        "true" => ColumnDefault::Bool(true),
+        "false" => ColumnDefault::Bool(false),
+        _ if is_current_timestamp(trimmed) => ColumnDefault::CurrentTimestamp,
+        _ if is_number(trimmed) => ColumnDefault::Number(trimmed.to_owned()),
+        _ => ColumnDefault::Expression(trimmed.to_owned()),
+    }
+}
+
+/// The text of a quoted SQL literal, its doubled quotes made single; `None` when it isn't one literal.
+fn unquote(value: &str, quote: char) -> Option<String> {
+    let inner = value.strip_prefix(quote)?.strip_suffix(quote)?;
+    let doubled = format!("{quote}{quote}");
+
+    // A quote alone inside would end the literal: `'a' || 'b'` is an expression.
+    if inner.replace(&doubled, "").contains(quote) {
+        return None;
+    }
+
+    Some(inner.replace(&doubled, &quote.to_string()).replace("\\'", "'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_types_are_read_as_kinds() {
+        assert_eq!(mysql_kind("tinyint(1)"), Kind::Boolean);
+        assert_eq!(mysql_kind("int(10) unsigned"), Kind::BigInt);
+        assert_eq!(mysql_kind("bigint unsigned"), Kind::UnsignedBigInt);
+        assert_eq!(mysql_kind("decimal(10,2)"), Kind::Decimal(Some((10, 2))));
+        assert_eq!(mysql_kind("enum('a','b')"), Kind::Other);
+        assert_eq!(postgres_kind("character varying(255)"), Kind::Varchar(Some(255)));
+        assert_eq!(postgres_kind("timestamp(3) with time zone"), Kind::TimestampTz);
+        assert_eq!(postgres_kind("time without time zone"), Kind::Time);
+        assert_eq!(postgres_kind("integer[]"), Kind::Other);
+        assert_eq!(sqlite_kind("VARCHAR(40)"), Kind::Varchar(Some(40)));
+        assert_eq!(sqlite_kind("UNSIGNED BIG INT"), Kind::BigInt);
+        assert_eq!(sqlite_kind(""), Kind::Text);
+    }
+
+    #[test]
+    fn defaults_are_read_without_their_quotes_or_casts() {
+        assert_eq!(
+            postgres_default("'draft'::character varying"),
+            ColumnDefault::Text("draft".into())
+        );
+        assert_eq!(postgres_default("'it''s'::text"), ColumnDefault::Text("it's".into()));
+        assert_eq!(postgres_default("0"), ColumnDefault::Number("0".into()));
+        assert_eq!(postgres_default("now()"), ColumnDefault::CurrentTimestamp);
+        assert_eq!(
+            sqlite_default("'a' || 'b'"),
+            ColumnDefault::Expression("'a' || 'b'".into())
+        );
+        assert_eq!(
+            mariadb_default("'x'", &Kind::Text),
+            Some(ColumnDefault::Text("x".into()))
+        );
+        assert_eq!(mariadb_default("NULL", &Kind::Text), None);
+        assert_eq!(
+            mysql_default("CURRENT_TIMESTAMP".into(), &Kind::DateTime, true),
+            ColumnDefault::CurrentTimestamp
+        );
+    }
+}

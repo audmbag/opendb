@@ -1,9 +1,11 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { ComputerIcon, DatabaseIcon, EthernetPortIcon, UserIcon, UserKeyIcon } from 'lucide-react';
 import React, { useImperativeHandle } from 'react';
+import type { CloningDriverConfig } from '@/components/cloning/cloning.types';
 import Collapsible from '@/components/collapsible';
 import Input from '@/components/form/input';
 import InputFile from '@/components/form/input-file';
+import Switch from '@/components/form/switch';
 import DatabaseDriverSelector from '@/components/project/database-driver-selector';
 import SSHConfigForm from '@/components/project/ssh-config-form';
 import TestConnectionButton from '@/components/project/test-connection-button';
@@ -15,35 +17,40 @@ import { DefaultDrivers } from '@/types/databases';
 
 export type DriverConfigFormProps = ProjectPartFromRef<Promise<{ driverConfig: DriverConfig } | undefined>> & {
     testConnection: () => Promise<ConnectionTestResult | undefined>;
+    getCloningData: () => CloningDriverConfig;
 };
 
 type Props = {
     ref?: React.Ref<DriverConfigFormProps>;
     onStart?: () => void;
     onFinish?: () => void;
+    /** The target of a cloning: no SSH tunnel, and a database that may be created. */
+    cloning?: boolean;
 };
 
 /**
- * The connection of a project, through an SSH tunnel when the database is only reachable from its server. The cloning
- * comes back with its own step.
+ * The connection of a project, through an SSH tunnel when the database is only reachable from its server; or the
+ * database a project's database is cloned into.
  */
-const DriverConfigForm = ({ ref, onStart, onFinish }: Props) => {
+const DriverConfigForm = ({ ref, onStart, onFinish, cloning = false }: Props) => {
     const { t } = useLaravelReactI18n();
     const {
         data,
         setData,
         setSshData,
+        getCloningData,
         changeDriver,
         testConnectionState,
         handleTestConnection,
         submit,
         processingTest,
         errors,
-    } = useProjectDriverConfig({ onStart, onFinish });
+    } = useProjectDriverConfig({ onStart, onFinish, cloning });
 
     useImperativeHandle(ref, () => ({
         submit,
         testConnection: handleTestConnection,
+        getCloningData,
     }));
 
     return (
@@ -105,16 +112,18 @@ const DriverConfigForm = ({ ref, onStart, onFinish }: Props) => {
                             icon={DatabaseIcon}
                         />
                     </div>
-                    <div className="sm:col-span-2">
-                        <Collapsible
-                            label={t('projects.form.use_ssh')}
-                            open={data.sshOpen}
-                            onOpenChange={(sshOpen) => setData({ sshOpen })}
-                            className="rounded-md pt-2.5 data-[state=open]:bg-muted"
-                        >
-                            <SSHConfigForm data={data.ssh} onChange={setSshData} errors={errors} />
-                        </Collapsible>
-                    </div>
+                    {!cloning && (
+                        <div className="sm:col-span-2">
+                            <Collapsible
+                                label={t('projects.form.use_ssh')}
+                                open={data.sshOpen}
+                                onOpenChange={(sshOpen) => setData({ sshOpen })}
+                                className="rounded-md pt-2.5 data-[state=open]:bg-muted"
+                            >
+                                <SSHConfigForm data={data.ssh} onChange={setSshData} errors={errors} />
+                            </Collapsible>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -129,6 +138,16 @@ const DriverConfigForm = ({ ref, onStart, onFinish }: Props) => {
                         icon={DatabaseIcon}
                     />
                 </div>
+            )}
+
+            {cloning && (
+                <Switch
+                    label={t('projects.form.create_database')}
+                    name="create_database_if_not_exists"
+                    orientation="horizontal"
+                    checked={data.create_database_if_not_exists}
+                    onCheckedChange={(checked) => setData({ create_database_if_not_exists: checked })}
+                />
             )}
 
             <TestConnectionButton

@@ -5,11 +5,11 @@ use app::models::User;
 use app::ssh::{SshAuth, SshSettings, TunnelError, Tunnels};
 use laravel::Application;
 use laravel::testing::prelude::*;
+use russh::Channel;
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{HashAlg, PrivateKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
-use russh::Channel;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -21,8 +21,14 @@ fn ssh_app() -> Application {
     let folder = std::env::temp_dir().join(format!("opendb-ssh-{}", laravel::str::ulid()));
 
     app::testing::configure()
-        .with_env("OPENDB_SSH_KNOWN_HOSTS", folder.join("user_known_hosts").to_string_lossy().into_owned())
-        .with_env("OPENDB_SSH_TRUSTED_HOSTS", folder.join("known_hosts").to_string_lossy().into_owned())
+        .with_env(
+            "OPENDB_SSH_KNOWN_HOSTS",
+            folder.join("user_known_hosts").to_string_lossy().into_owned(),
+        )
+        .with_env(
+            "OPENDB_SSH_TRUSTED_HOSTS",
+            folder.join("known_hosts").to_string_lossy().into_owned(),
+        )
         .create()
 }
 
@@ -38,8 +44,11 @@ fn fingerprint(key: &PrivateKey) -> String {
 fn id_file() -> PathBuf {
     let path = std::env::temp_dir().join(format!("opendb-id-{}", laravel::str::ulid()));
 
-    std::fs::write(&path, key(2).to_openssh(LineEnding::LF).expect("the key encodes").as_bytes())
-        .expect("the temporary folder is writable");
+    std::fs::write(
+        &path,
+        key(2).to_openssh(LineEnding::LF).expect("the key encodes").as_bytes(),
+    )
+    .expect("the temporary folder is writable");
 
     path
 }
@@ -92,11 +101,19 @@ impl server::Handler for SshServer {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if user == USER && password == PASSWORD { Auth::Accept } else { Auth::reject() })
+        Ok(if user == USER && password == PASSWORD {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
     }
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
-        Ok(if user == USER && *key.public_key == *self::key(2).public_key() { Auth::Accept } else { Auth::reject() })
+        Ok(if user == USER && *key.public_key == *self::key(2).public_key() {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
     }
 
     async fn channel_open_direct_tcpip(
@@ -136,7 +153,9 @@ fn with_password(port: u16, password: &str) -> SshSettings {
 }
 
 async fn echo_through(local_port: u16) -> String {
-    let mut socket = TcpStream::connect(("127.0.0.1", local_port)).await.expect("the tunnel listens");
+    let mut socket = TcpStream::connect(("127.0.0.1", local_port))
+        .await
+        .expect("the tunnel listens");
     let mut answer = [0; 4];
 
     socket.write_all(b"ping").await.expect("the tunnel accepts data");
@@ -192,7 +211,10 @@ async fn the_tunnel_signs_in_with_a_key_file_and_is_reused(_app: Application) ->
     assert_eq!(echo_through(port).await, "ping");
     assert_eq!(echo_through(port).await, "ping");
 
-    let again = tunnels.forward(&ssh, "127.0.0.1", echo, None).await.expect("the tunnel is open");
+    let again = tunnels
+        .forward(&ssh, "127.0.0.1", echo, None)
+        .await
+        .expect("the tunnel is open");
     assert_eq!(again, port);
 
     Ok(())
@@ -265,7 +287,9 @@ async fn the_ssh_server_needs_what_its_way_to_sign_in_asks_for(app: Application)
     app.post("/helpers/test-connection")
         .acting_as(&user)
         .header("accept", "application/json")
-        .json(connection(json!({ "host": "server", "user": USER, "auth": "password" })))
+        .json(connection(
+            json!({ "host": "server", "user": USER, "auth": "password" }),
+        ))
         .await
         .assert_unprocessable()
         .assert_invalid(&["ssh.password"]);
@@ -273,7 +297,9 @@ async fn the_ssh_server_needs_what_its_way_to_sign_in_asks_for(app: Application)
     app.post("/helpers/test-connection")
         .acting_as(&user)
         .header("accept", "application/json")
-        .json(connection(json!({ "host": "server", "user": USER, "auth": "key", "id_file": "/missing/id_ed25519" })))
+        .json(connection(
+            json!({ "host": "server", "user": USER, "auth": "key", "id_file": "/missing/id_ed25519" }),
+        ))
         .await
         .assert_unprocessable()
         .assert_invalid(&["ssh.id_file"]);

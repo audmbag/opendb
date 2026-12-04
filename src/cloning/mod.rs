@@ -1,0 +1,609 @@
+//! The cloning of a database into another, of the same engine or not: its schema, its rows, then its foreign keys.
+
+pub mod connection;
+pub mod copy;
+pub mod ddl;
+pub mod progress;
+pub mod schema;
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use laravel::db::sqlx;
+use serde::{Deserialize, Serialize};
+
+use crate::cloning::connection::{Database, quote};
+use crate::cloning::copy::CopyError;
+use crate::cloning::ddl::Dialects;
+use crate::cloning::progress::{CloningProgress, Phase};
+use crate::cloning::schema::{DatabaseSchema, Family, TableSchema};
+use crate::models::{ConnectionError, ConnectionSettings};
+use crate::ssh::Tunnels;
+
+/// The switches of the cloning, as the page sends them.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct CloningOptions {
+    /// Add to a table the target already has the columns of the source it lacks.
+    #[serde(default = "enabled")]
+    pub enforce_column_types: bool,
+    /// Copy the rows without checking their foreign keys.
+    #[serde(default = "enabled")]
+    pub disable_fk_checks: bool,
+    /// Drop the tables of the target that the source doesn't have.
+    #[serde(default)]
+    pub drop_unknown_tables: bool,
+    /// Drop the columns of the target's tables that the source doesn't have.
+    #[serde(default)]
+    pub drop_extra_columns: bool,
+    /// Stop at the first table that fails.
+    #[serde(default)]
+    pub break_on_failure: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+impl Default for CloningOptions {
+    fn default() -> Self {
+        Self {
+            enforce_column_types: true,
+            disable_fk_checks: true,
+            drop_unknown_tables: false,
+            drop_extra_columns: false,
+            break_on_failure: false,
+        }
+    }
+}
+
+pub struct CloningRequest {
+    pub source: ConnectionSettings,
+    pub target: ConnectionSettings,
+    pub create_database: bool,
+    pub options: CloningOptions,
+    /// The tables the user left out.
+    pub excluded: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CloningError {
+    #[error("The cloning was cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Connection(#[from] ConnectionError),
+    #[error("{0}")]
+    Database(String),
+}
+
+impl From<sqlx::Error> for CloningError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(match &error {
+            sqlx::Error::Database(database) => database.message().to_owned(),
+            _ => error.to_string(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableStatus {
+    Transferred,
+    Failed,
+    /// Left out by the user.
+    SkippedByFlag,
+    /// Its foreign keys need a table the user left out.
+    SkippedByCascade,
+    /// The target couldn't make it.
+    SkippedBySchemaFailure,
+    /// Not reached: an earlier table failed and the cloning stops at the first failure.
+    SkippedByFailure,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableReport {
+    pub name: String,
+    pub status: TableStatus,
+    pub rows: u64,
+    pub expected_rows: Option<i64>,
+    pub error: Option<String>,
+    pub duration_ms: u128,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloningStatus {
+    Success,
+    /// Done, but a table failed or a part of the schema couldn't be made.
+    Warning,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloningReport {
+    pub status: CloningStatus,
+    pub successful: bool,
+    pub source: String,
+    pub target: String,
+    pub tables: Vec<TableReport>,
+    pub total_rows: u64,
+    pub duration_seconds: f64,
+    pub warnings: Vec<String>,
+}
+
+/// Clone the source into the target. A table that fails doesn't stop the others, unless the options say so.
+pub async fn clone_database(
+    request: &CloningRequest,
+    tunnels: &Tunnels,
+    progress: &CloningProgress,
+) -> Result<CloningReport, CloningError> {
+    let started = Instant::now();
+
+    progress.phase_started(Phase::Preparing);
+
+    if request.create_database {
+        connection::create_database(&request.target, tunnels).await?;
+    }
+
+    let mut source = Database::open(&request.source, tunnels, false).await?;
+    let mut target = Database::open(&request.target, tunnels, request.create_database).await?;
+    let result = Cloning::new(request, &mut source, &mut target, progress).run().await;
+
+    source.close().await;
+    target.close().await;
+
+    let (tables, warnings) = result?;
+    let successful = tables.iter().all(|table| {
+        !matches!(
+            table.status,
+            TableStatus::Failed | TableStatus::SkippedBySchemaFailure | TableStatus::SkippedByFailure
+        )
+    });
+
+    Ok(CloningReport {
+        status: match successful && warnings.is_empty() {
+            true => CloningStatus::Success,
+            false => CloningStatus::Warning,
+        },
+        successful,
+        source: request.source.connection_string(),
+        target: request.target.connection_string(),
+        total_rows: tables.iter().map(|table| table.rows).sum(),
+        tables,
+        duration_seconds: started.elapsed().as_secs_f64(),
+        warnings,
+    })
+}
+
+struct Cloning<'a> {
+    request: &'a CloningRequest,
+    source: &'a mut Database,
+    target: &'a mut Database,
+    progress: &'a CloningProgress,
+    dialects: Dialects,
+    reports: Vec<TableReport>,
+    warnings: Vec<String>,
+}
+
+impl<'a> Cloning<'a> {
+    fn new(
+        request: &'a CloningRequest,
+        source: &'a mut Database,
+        target: &'a mut Database,
+        progress: &'a CloningProgress,
+    ) -> Self {
+        let dialects = Dialects {
+            source: source.family(),
+            target: target.family(),
+        };
+
+        Self {
+            request,
+            source,
+            target,
+            progress,
+            dialects,
+            reports: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn check_cancelled(&self) -> Result<(), CloningError> {
+        match self.progress.is_cancelled() {
+            true => Err(CloningError::Cancelled),
+            false => Ok(()),
+        }
+    }
+
+    fn report(&mut self, name: &str, status: TableStatus, error: Option<String>) {
+        self.reports.push(TableReport {
+            name: name.to_owned(),
+            status,
+            rows: 0,
+            expected_rows: None,
+            error,
+            duration_ms: 0,
+        });
+    }
+
+    async fn run(mut self) -> Result<(Vec<TableReport>, Vec<String>), CloningError> {
+        let source_schema = DatabaseSchema::read(self.source).await?;
+
+        self.prepare_sessions().await;
+        self.check_cancelled()?;
+
+        let excluded: HashSet<&str> = self.request.excluded.iter().map(String::as_str).collect();
+        let cascade = cascade_exclusions(&source_schema, &excluded);
+        let mut cloned: Vec<&TableSchema> = Vec::new();
+
+        for table in &source_schema.tables {
+            match (
+                excluded.contains(table.name.as_str()),
+                cascade.contains(table.name.as_str()),
+            ) {
+                (true, _) => self.report(&table.name, TableStatus::SkippedByFlag, None),
+                (false, true) => self.report(&table.name, TableStatus::SkippedByCascade, None),
+                (false, false) => cloned.push(table),
+            }
+        }
+
+        let cloned = dependency_order(cloned);
+
+        self.progress.phase_started(Phase::Schema);
+
+        let created = self.replicate_schema(&source_schema, &cloned).await?;
+        let target_schema = DatabaseSchema::read(self.target).await?;
+        let mut stopped = false;
+
+        for (position, table) in cloned.iter().enumerate() {
+            if !created.contains(table.name.as_str()) {
+                // The schema stopped at a failure before this table.
+                if !self.reports.iter().any(|report| report.name == table.name) {
+                    self.report(&table.name, TableStatus::SkippedByFailure, None);
+                }
+
+                continue;
+            }
+
+            if stopped {
+                self.report(&table.name, TableStatus::SkippedByFailure, None);
+                continue;
+            }
+
+            self.check_cancelled()?;
+
+            let Some(target_table) = target_schema.table(&table.name) else {
+                self.report(&table.name, TableStatus::SkippedBySchemaFailure, None);
+                continue;
+            };
+
+            let report = self.transfer(table, target_table, position + 1, cloned.len()).await?;
+
+            stopped = report.status == TableStatus::Failed && self.request.options.break_on_failure;
+            self.reports.push(report);
+        }
+
+        if !stopped {
+            self.add_foreign_keys(&cloned, &created, &target_schema).await;
+        }
+
+        let order: HashMap<&str, usize> = source_schema
+            .tables
+            .iter()
+            .enumerate()
+            .map(|(index, table)| (table.name.as_str(), index))
+            .collect();
+        let mut reports = self.reports;
+
+        reports.sort_by_key(|report| order.get(report.name.as_str()).copied().unwrap_or(usize::MAX));
+
+        Ok((reports, self.warnings))
+    }
+
+    /// The settings of both sessions: dates in UTC, and on the target, faster writes and the foreign keys unchecked
+    /// when the options say so. A setting the server refuses, such as one that needs a superuser, is skipped.
+    async fn prepare_sessions(&mut self) {
+        let source: &[&str] = match self.source.family() {
+            Family::Mysql => &["set time_zone = '+00:00'"],
+            Family::Postgres => &["set time zone 'UTC'", "set datestyle = 'ISO, YMD'"],
+            Family::Sqlite => &[],
+        };
+        let mut target: Vec<&str> = match self.target.family() {
+            Family::Mysql => vec!["set time_zone = '+00:00'", "set foreign_key_checks = 0"],
+            Family::Postgres => vec!["set time zone 'UTC'", "set synchronous_commit = off"],
+            Family::Sqlite => vec!["pragma synchronous = off", "pragma foreign_keys = off"],
+        };
+
+        if self.request.options.disable_fk_checks && self.target.family() == Family::Postgres {
+            target.push("set session_replication_role = replica");
+        }
+
+        for statement in source {
+            let _ = self.source.execute(statement).await;
+        }
+
+        for statement in target {
+            let _ = self.target.execute(statement).await;
+        }
+    }
+
+    /// Make the tables in the target, or bring those it has closer to the source. Returns the tables whose rows can
+    /// be copied.
+    async fn replicate_schema(
+        &mut self,
+        source_schema: &DatabaseSchema,
+        cloned: &[&TableSchema],
+    ) -> Result<HashSet<String>, CloningError> {
+        let target_schema = DatabaseSchema::read(self.target).await?;
+        let dialects = self.dialects;
+        let same_engine =
+            self.request.source.driver == self.request.target.driver && dialects.source != Family::Postgres;
+        let mut created = HashSet::new();
+        let mut used_index_names: HashSet<String> = target_schema
+            .tables
+            .iter()
+            .flat_map(|table| table.indexes.iter().map(|index| index.name.clone()))
+            .collect();
+
+        if self.request.options.drop_unknown_tables {
+            for table in &target_schema.tables {
+                if source_schema.table(&table.name).is_none() {
+                    self.statement(&dialects.drop_table(&table.name)).await;
+                }
+            }
+        }
+
+        if dialects.source == Family::Postgres && dialects.target == Family::Postgres {
+            for enum_type in &source_schema.enum_types {
+                if !target_schema
+                    .enum_types
+                    .iter()
+                    .any(|existing| existing.name == enum_type.name)
+                {
+                    self.statement(&ddl::create_enum_type(enum_type)).await;
+                }
+            }
+        }
+
+        let cloned_names: HashSet<&str> = cloned.iter().map(|table| table.name.as_str()).collect();
+
+        for table in cloned {
+            self.check_cancelled()?;
+
+            let made = match target_schema.table(&table.name) {
+                Some(existing) => {
+                    self.align_table(table, existing).await;
+                    Ok(())
+                }
+                None if same_engine => self.copy_definition(table).await,
+                None => {
+                    // SQLite takes its foreign keys in the table only: those to the tables of the copy.
+                    let foreign_keys: Vec<_> = match dialects.target {
+                        Family::Sqlite => table
+                            .foreign_keys
+                            .iter()
+                            .filter(|key| {
+                                cloned_names.contains(key.referenced_table.as_str())
+                                    || target_schema.table(&key.referenced_table).is_some()
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+
+                    match self.target.execute(&dialects.create_table(table, &foreign_keys)).await {
+                        Ok(()) => {
+                            for index in dialects.create_indexes(table, &mut used_index_names) {
+                                self.statement(&index).await;
+                            }
+
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+            };
+
+            match made {
+                Ok(()) => {
+                    created.insert(table.name.clone());
+                }
+                Err(error) => {
+                    self.report(&table.name, TableStatus::SkippedBySchemaFailure, Some(message(&error)));
+
+                    if self.request.options.break_on_failure {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(created)
+    }
+
+    /// A table of the same engine is made by its own statements, which keep what the neutral schema doesn't hold:
+    /// generated columns, checks, collations.
+    async fn copy_definition(&mut self, table: &TableSchema) -> Result<(), sqlx::Error> {
+        let statements: Vec<String> = match &mut *self.source {
+            Database::Mysql { connection, .. } => {
+                let sql = sqlx::AssertSqlSafe(format!("show create table {}", quote(Family::Mysql, &table.name)));
+                let row: (String, String) = sqlx::query_as(sql).fetch_one(&mut *connection).await?;
+
+                vec![row.1]
+            }
+            Database::Sqlite(connection) => {
+                sqlx::query_scalar(
+                    "select sql from sqlite_schema where tbl_name = ? and type in ('table', 'index') \
+                     and sql is not null order by type = 'index'",
+                )
+                .bind(&table.name)
+                .fetch_all(&mut *connection)
+                .await?
+            }
+            Database::Postgres(_) => Vec::new(),
+        };
+
+        for statement in statements {
+            self.target.execute(&statement).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Bring a table the target has closer to the source, as the options say: a statement that fails is a warning.
+    async fn align_table(&mut self, table: &TableSchema, existing: &TableSchema) {
+        let dialects = self.dialects;
+
+        if self.request.options.enforce_column_types {
+            for column in table.stored_columns() {
+                if existing.column(&column.name).is_none() {
+                    self.statement(&dialects.add_column(table, column)).await;
+                }
+            }
+        }
+
+        if self.request.options.drop_extra_columns {
+            for column in &existing.columns {
+                if table.column(&column.name).is_none() {
+                    self.statement(&dialects.drop_column(&table.name, &column.name)).await;
+                }
+            }
+        }
+    }
+
+    async fn statement(&mut self, sql: &str) {
+        if let Err(error) = self.target.execute(sql).await {
+            self.warnings.push(format!("{}: {}", message(&error), sql));
+        }
+    }
+
+    async fn transfer(
+        &mut self,
+        table: &TableSchema,
+        target_table: &TableSchema,
+        position: usize,
+        count: usize,
+    ) -> Result<TableReport, CloningError> {
+        let started = Instant::now();
+        let expected_rows = self.source.count(&table.name).await.ok();
+
+        self.progress.table_started(&table.name, position, count, expected_rows);
+
+        let copied = copy::copy_table(self.source, self.target, table, target_table, self.progress).await;
+        let (status, rows, error) = match copied {
+            Ok(rows) => match copy::follow_sequences(self.target, target_table).await {
+                Ok(()) => (TableStatus::Transferred, rows, None),
+                Err(error) => {
+                    self.warnings.push(format!("{}: {}", table.name, message(&error)));
+                    (TableStatus::Transferred, rows, None)
+                }
+            },
+            Err(CopyError::Cancelled) => return Err(CloningError::Cancelled),
+            Err(CopyError::Failed(error)) => (TableStatus::Failed, 0, Some(error)),
+        };
+
+        Ok(TableReport {
+            name: table.name.clone(),
+            status,
+            rows,
+            expected_rows,
+            error,
+            duration_ms: started.elapsed().as_millis(),
+        })
+    }
+
+    /// The foreign keys of the tables made by the cloning, once their rows are in: MySQL and PostgreSQL. SQLite and
+    /// the tables copied by their own statements have them already.
+    async fn add_foreign_keys(&mut self, cloned: &[&TableSchema], created: &HashSet<String>, target: &DatabaseSchema) {
+        let dialects = self.dialects;
+        let same_engine =
+            self.request.source.driver == self.request.target.driver && dialects.source != Family::Postgres;
+
+        if dialects.target == Family::Sqlite || same_engine {
+            return;
+        }
+
+        for table in cloned.iter().filter(|table| created.contains(&table.name)) {
+            let existing = target.table(&table.name);
+
+            for key in &table.foreign_keys {
+                let has_it =
+                    existing.is_some_and(|existing| existing.foreign_keys.iter().any(|other| other.name == key.name));
+
+                if has_it || target.table(&key.referenced_table).is_none() {
+                    continue;
+                }
+
+                self.statement(&dialects.add_foreign_key(&table.name, key)).await;
+            }
+        }
+    }
+}
+
+fn message(error: &sqlx::Error) -> String {
+    match error {
+        sqlx::Error::Database(database) => database.message().to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+/// The tables whose foreign keys need a table left out, and so on: copied, they'd point to nothing.
+fn cascade_exclusions<'a>(schema: &'a DatabaseSchema, excluded: &HashSet<&str>) -> HashSet<&'a str> {
+    let mut left_out: HashSet<&str> = excluded.iter().copied().collect();
+    let mut cascade = HashSet::new();
+    let mut changed = true;
+
+    while changed {
+        changed = false;
+
+        for table in &schema.tables {
+            if left_out.contains(table.name.as_str()) {
+                continue;
+            }
+
+            if table
+                .foreign_keys
+                .iter()
+                .any(|key| key.referenced_table != table.name && left_out.contains(key.referenced_table.as_str()))
+            {
+                left_out.insert(&table.name);
+                cascade.insert(table.name.as_str());
+                changed = true;
+            }
+        }
+    }
+
+    cascade
+}
+
+/// The tables after those their foreign keys point to; those in a cycle come last, in their order.
+fn dependency_order(tables: Vec<&TableSchema>) -> Vec<&TableSchema> {
+    let names: HashSet<&str> = tables.iter().map(|table| table.name.as_str()).collect();
+    let mut sorted: Vec<&TableSchema> = Vec::with_capacity(tables.len());
+    let mut placed: HashSet<&str> = HashSet::new();
+    let mut remaining = tables;
+
+    loop {
+        let (ready, waiting): (Vec<_>, Vec<_>) = remaining.into_iter().partition(|table| {
+            table.foreign_keys.iter().all(|key| {
+                key.referenced_table == table.name
+                    || !names.contains(key.referenced_table.as_str())
+                    || placed.contains(key.referenced_table.as_str())
+            })
+        });
+
+        if ready.is_empty() {
+            sorted.extend(waiting);
+            break;
+        }
+
+        placed.extend(ready.iter().map(|table| table.name.as_str()));
+        sorted.extend(ready);
+        remaining = waiting;
+
+        if remaining.is_empty() {
+            break;
+        }
+    }
+
+    sorted
+}

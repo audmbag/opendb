@@ -22,8 +22,9 @@ impl Ssh {
     }
 
     pub fn trusted_hosts(&self) -> PathBuf {
-        self.trusted_hosts
-            .as_ref()
-            .map_or_else(|| laravel::config().app.storage_path("app/ssh/known_hosts"), PathBuf::from)
+        self.trusted_hosts.as_ref().map_or_else(
+            || laravel::config().app.storage_path("app/ssh/known_hosts"),
+            PathBuf::from,
+        )
     }
 }

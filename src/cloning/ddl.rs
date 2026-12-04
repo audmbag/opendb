@@ -1,0 +1,564 @@
+//! The statements that build the schema of the source in the target: written by sea-query in the target's dialect,
+//! from the neutral schema of the source.
+
+use std::collections::HashSet;
+
+use sea_query::{
+    ColumnDef, ColumnType, Expr, ForeignKey, ForeignKeyAction, Index, MysqlQueryBuilder, PostgresQueryBuilder,
+    SchemaBuilder, SqliteQueryBuilder, Table,
+};
+
+use crate::cloning::schema::{ColumnDefault, ColumnSchema, EnumType, Family, ForeignKeySchema, Kind, TableSchema};
+
+/// How the schema of one engine is written into another.
+#[derive(Clone, Copy, Debug)]
+pub struct Dialects {
+    pub source: Family,
+    pub target: Family,
+}
+
+impl Dialects {
+    fn same_family(self) -> bool {
+        self.source == self.target
+    }
+
+    fn build(self, statement: &impl Buildable) -> String {
+        match self.target {
+            Family::Mysql => statement.build_with(MysqlQueryBuilder),
+            Family::Postgres => statement.build_with(PostgresQueryBuilder),
+            Family::Sqlite => statement.build_with(SqliteQueryBuilder),
+        }
+    }
+
+    /// The type of the column in the target: its own when both engines are of one family, else the closest one.
+    pub fn column_type(self, column: &ColumnSchema, keyed: bool) -> String {
+        if self.same_family() && !column.native.is_empty() {
+            return column.native.clone();
+        }
+
+        let mysql_text = if keyed { "varchar(255)" } else { "longtext" };
+
+        match (self.target, &column.kind) {
+            (Family::Mysql, Kind::Boolean) => "tinyint(1)".into(),
+            (_, Kind::Boolean) => "boolean".into(),
+            (_, Kind::SmallInt) => "smallint".into(),
+            (Family::Mysql, Kind::Integer) => "int".into(),
+            (_, Kind::Integer) => "integer".into(),
+            (_, Kind::BigInt) => "bigint".into(),
+            (Family::Mysql, Kind::UnsignedBigInt) => "bigint unsigned".into(),
+            // Its keys and the foreign keys to them must share one type: a value past 2^63 is rare enough.
+            (_, Kind::UnsignedBigInt) => "bigint".into(),
+            (Family::Mysql, Kind::Decimal(None)) => "decimal(65,30)".into(),
+            (_, Kind::Decimal(None)) => "numeric".into(),
+            (Family::Mysql, Kind::Decimal(Some((precision, scale)))) => format!("decimal({precision},{scale})"),
+            (_, Kind::Decimal(Some((precision, scale)))) => format!("numeric({precision},{scale})"),
+            (Family::Mysql, Kind::Float) => "float".into(),
+            (_, Kind::Float) => "real".into(),
+            (Family::Mysql, Kind::Double) => "double".into(),
+            (Family::Postgres, Kind::Double) => "double precision".into(),
+            (Family::Sqlite, Kind::Double) => "real".into(),
+            (Family::Mysql, Kind::Char(Some(length))) if *length <= 255 => format!("char({length})"),
+            (Family::Postgres, Kind::Char(Some(length))) => format!("character({length})"),
+            (Family::Sqlite, Kind::Char(Some(length))) => format!("char({length})"),
+            (Family::Mysql, Kind::Varchar(Some(length))) => format!("varchar({length})"),
+            (Family::Postgres, Kind::Varchar(Some(length))) => format!("character varying({length})"),
+            (Family::Sqlite, Kind::Varchar(Some(length))) => format!("varchar({length})"),
+            (Family::Postgres, Kind::Varchar(None)) => "character varying".into(),
+            (Family::Mysql, Kind::Char(_) | Kind::Varchar(_) | Kind::Text | Kind::Other) => mysql_text.into(),
+            (_, Kind::Char(_) | Kind::Varchar(_) | Kind::Text | Kind::Other) => "text".into(),
+            (Family::Mysql, Kind::Binary) if keyed => "varbinary(255)".into(),
+            (Family::Mysql, Kind::Binary) => "longblob".into(),
+            (Family::Postgres, Kind::Binary) => "bytea".into(),
+            (Family::Sqlite, Kind::Binary) => "blob".into(),
+            (_, Kind::Date) => "date".into(),
+            (_, Kind::Time) => "time".into(),
+            (Family::Mysql, Kind::DateTime | Kind::TimestampTz) => "datetime(6)".into(),
+            (Family::Postgres, Kind::DateTime) => "timestamp without time zone".into(),
+            (Family::Postgres, Kind::TimestampTz) => "timestamp with time zone".into(),
+            (Family::Sqlite, Kind::DateTime | Kind::TimestampTz) => "datetime".into(),
+            (Family::Mysql, Kind::Json) => "json".into(),
+            (Family::Postgres, Kind::Json) => "jsonb".into(),
+            (Family::Sqlite, Kind::Json) => "text".into(),
+            (Family::Postgres, Kind::Uuid) => "uuid".into(),
+            (_, Kind::Uuid) => "char(36)".into(),
+        }
+    }
+
+    /// The default of the column in the target; `None` when the target can't hold it. sea-query writes an expression
+    /// in parentheses, as MySQL wants it, and a keyword as it is.
+    fn default_expression(self, column: &ColumnSchema, target_type: &str) -> Option<Expr> {
+        let lower_type = target_type.to_lowercase();
+        let mysql_blob =
+            ["text", "blob", "json"].iter().any(|name| lower_type.contains(name)) && !lower_type.starts_with("tinyint");
+
+        let sql = match column.default.as_ref()? {
+            ColumnDefault::Null => return None,
+            ColumnDefault::Bool(value) => match (self.target, value) {
+                (Family::Postgres, true) => "true".into(),
+                (Family::Postgres, false) => "false".into(),
+                (_, true) => "1".into(),
+                (_, false) => "0".into(),
+            },
+            ColumnDefault::Number(number) => number.clone(),
+            ColumnDefault::Text(text) => literal(self.target, text),
+            ColumnDefault::CurrentTimestamp => match self.target {
+                Family::Mysql if !lower_type.starts_with("datetime") && !lower_type.starts_with("timestamp") => {
+                    return None;
+                }
+                Family::Mysql => mysql_now(&lower_type),
+                _ => "CURRENT_TIMESTAMP".into(),
+            },
+            ColumnDefault::Expression(expression) if self.same_family() => {
+                let expression = expression.trim();
+                let inner = match expression.starts_with('(') && expression.ends_with(')') {
+                    true => &expression[1..expression.len() - 1],
+                    false => expression,
+                };
+
+                return Some(Expr::cust(inner.to_owned()));
+            }
+            ColumnDefault::Expression(_) => return None,
+        };
+
+        // MySQL takes a default on text, blob or json only as an expression.
+        Some(match self.target == Family::Mysql && mysql_blob {
+            true => Expr::cust(sql),
+            false => Expr::custom_keyword(sql),
+        })
+    }
+
+    fn column_def(self, column: &ColumnSchema, keyed: bool, rowid: bool, primary: bool) -> ColumnDef {
+        let target_type = match rowid {
+            true => "integer".to_owned(),
+            false => self.column_type(column, keyed),
+        };
+        let mut definition = ColumnDef::new_with_type(column.name.clone(), ColumnType::custom(target_type.clone()));
+
+        // SQLite lets a key hold null, which no other engine does.
+        match column.nullable && !rowid && !primary {
+            true => definition.null(),
+            false => definition.not_null(),
+        };
+
+        if let Some(default) = self
+            .default_expression(column, &target_type)
+            .filter(|_| !column.auto_increment)
+        {
+            definition.default(default);
+        }
+
+        if column.auto_increment {
+            match self.target {
+                Family::Mysql => {
+                    definition.auto_increment();
+                }
+                Family::Postgres if is_integer_type(&target_type) => {
+                    definition.extra("GENERATED BY DEFAULT AS IDENTITY");
+                }
+                _ => {}
+            }
+        }
+
+        if rowid {
+            definition.primary_key();
+        }
+
+        if column.on_update_current_timestamp && self.target == Family::Mysql {
+            definition.extra(format!("ON UPDATE {}", mysql_now(&target_type.to_lowercase())));
+        }
+
+        definition
+    }
+
+    /// The table, its keys and the given foreign keys, which SQLite only accepts in the table itself.
+    pub fn create_table(self, table: &TableSchema, foreign_keys: &[&ForeignKeySchema]) -> String {
+        let keyed = keyed_columns(table);
+        let rowid = self.rowid(table);
+        let mut statement = Table::create();
+
+        statement.table(table.name.clone());
+
+        for column in table.stored_columns() {
+            let is_rowid = rowid.is_some_and(|name| name == column.name);
+
+            statement.col(self.column_def(
+                column,
+                keyed.contains(&column.name),
+                is_rowid,
+                table.primary_key.contains(&column.name),
+            ));
+        }
+
+        if rowid.is_none() && !table.primary_key.is_empty() {
+            let mut primary_key = Index::create();
+
+            for column in &table.primary_key {
+                primary_key.col(column.clone());
+            }
+
+            statement.primary_key(&mut primary_key);
+        }
+
+        for key in foreign_keys {
+            statement.foreign_key(&mut self.foreign_key(&table.name, key));
+        }
+
+        self.build(&statement)
+    }
+
+    /// The auto-increment key of a SQLite table: written `integer primary key`, it numbers the rows.
+    fn rowid(self, table: &TableSchema) -> Option<&str> {
+        let [key] = table.primary_key.as_slice() else {
+            return None;
+        };
+
+        table
+            .column(key)
+            .filter(|column| self.target == Family::Sqlite && column.auto_increment && column.kind.is_integer())
+            .map(|column| column.name.as_str())
+    }
+
+    /// The indexes of the table that the target can make, their names unique in the target where it needs that.
+    pub fn create_indexes(self, table: &TableSchema, used_names: &mut HashSet<String>) -> Vec<String> {
+        table
+            .indexes
+            .iter()
+            .filter_map(|index| {
+                if let Some(definition) = &index.definition {
+                    return self.same_family().then(|| definition.clone());
+                }
+
+                let columns: Vec<_> = index.columns.iter().filter_map(|name| table.column(name)).collect();
+
+                // MySQL can't index a json column, nor a column that doesn't exist in the copy.
+                if columns.len() != index.columns.len()
+                    || (self.target == Family::Mysql && columns.iter().any(|column| column.kind == Kind::Json))
+                {
+                    return None;
+                }
+
+                let mut name = index.name.clone();
+
+                // PostgreSQL and SQLite name indexes once for the whole database, MySQL once per table.
+                if self.target != Family::Mysql && !used_names.insert(name.clone()) {
+                    name = format!("{}_{}", table.name, index.name);
+                    used_names.insert(name.clone());
+                }
+
+                let mut statement = Index::create();
+
+                statement.name(name).table(table.name.clone());
+
+                for column in &index.columns {
+                    statement.col(column.clone());
+                }
+
+                if index.unique {
+                    statement.unique();
+                }
+
+                Some(self.build(&statement))
+            })
+            .collect()
+    }
+
+    fn foreign_key(self, table: &str, key: &ForeignKeySchema) -> sea_query::ForeignKeyCreateStatement {
+        let mut statement = ForeignKey::create();
+
+        statement
+            .name(key.name.clone())
+            .from_tbl(table.to_owned())
+            .to_tbl(key.referenced_table.clone());
+
+        for column in &key.columns {
+            statement.from_col(column.clone());
+        }
+
+        for column in &key.referenced_columns {
+            statement.to_col(column.clone());
+        }
+
+        if let Some(action) = key.on_delete.as_deref().and_then(|rule| self.action(rule)) {
+            statement.on_delete(action);
+        }
+
+        if let Some(action) = key.on_update.as_deref().and_then(|rule| self.action(rule)) {
+            statement.on_update(action);
+        }
+
+        statement
+    }
+
+    /// A foreign key added to a table that exists: MySQL and PostgreSQL only.
+    pub fn add_foreign_key(self, table: &str, key: &ForeignKeySchema) -> String {
+        self.build(&self.foreign_key(table, key))
+    }
+
+    fn action(self, rule: &str) -> Option<ForeignKeyAction> {
+        match rule {
+            "CASCADE" => Some(ForeignKeyAction::Cascade),
+            "SET NULL" => Some(ForeignKeyAction::SetNull),
+            "RESTRICT" => Some(ForeignKeyAction::Restrict),
+            // InnoDB refuses SET DEFAULT.
+            "SET DEFAULT" if self.target != Family::Mysql => Some(ForeignKeyAction::SetDefault),
+            _ => None,
+        }
+    }
+
+    /// A column of the source that a table of the target lacks.
+    pub fn add_column(self, table: &TableSchema, column: &ColumnSchema) -> String {
+        let keyed = keyed_columns(table).contains(&column.name);
+        let mut definition = self.column_def(column, keyed, false, false);
+        let mut statement = Table::alter();
+
+        // A column added to a table with rows takes no auto-increment: it would number them.
+        if column.auto_increment {
+            definition =
+                ColumnDef::new_with_type(column.name.clone(), ColumnType::custom(self.column_type(column, keyed)));
+            definition.null();
+        }
+
+        statement.table(table.name.clone()).add_column(&mut definition);
+
+        self.build(&statement)
+    }
+
+    pub fn drop_column(self, table: &str, column: &str) -> String {
+        let mut statement = Table::alter();
+
+        statement.table(table.to_owned()).drop_column(column.to_owned());
+
+        self.build(&statement)
+    }
+
+    pub fn drop_table(self, table: &str) -> String {
+        let mut statement = Table::drop();
+
+        statement.table(table.to_owned()).if_exists();
+
+        self.build(&statement)
+    }
+}
+
+/// A PostgreSQL enum type, unless the target has one by this name.
+pub fn create_enum_type(enum_type: &EnumType) -> String {
+    let labels: Vec<_> = enum_type
+        .labels
+        .iter()
+        .map(|label| literal(Family::Postgres, label))
+        .collect();
+
+    format!(
+        "create type {} as enum ({})",
+        crate::cloning::connection::quote(Family::Postgres, &enum_type.name),
+        labels.join(", ")
+    )
+}
+
+/// The columns of a key or an index: MySQL can't index a text without a length, so they become varchar.
+fn keyed_columns(table: &TableSchema) -> HashSet<String> {
+    table
+        .primary_key
+        .iter()
+        .chain(table.indexes.iter().flat_map(|index| index.columns.iter()))
+        .chain(table.foreign_keys.iter().flat_map(|key| key.columns.iter()))
+        .cloned()
+        .collect()
+}
+
+fn is_integer_type(target_type: &str) -> bool {
+    let lower = target_type.to_lowercase();
+
+    ["smallint", "integer", "bigint", "int2", "int4", "int8"].contains(&lower.as_str())
+}
+
+/// MySQL wants the precision of the column in its current time: `datetime(6)` takes `CURRENT_TIMESTAMP(6)`.
+fn mysql_now(lower_type: &str) -> String {
+    let precision: String = lower_type
+        .split_once('(')
+        .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
+        .unwrap_or_default();
+
+    match precision.is_empty() || precision == "0" {
+        true => "CURRENT_TIMESTAMP".into(),
+        false => format!("CURRENT_TIMESTAMP({precision})"),
+    }
+}
+
+/// A text as an SQL literal of the engine.
+pub fn literal(family: Family, text: &str) -> String {
+    let escaped = text.replace('\'', "''");
+
+    match family {
+        Family::Mysql => format!("'{}'", escaped.replace('\\', "\\\\")),
+        _ => format!("'{escaped}'"),
+    }
+}
+
+/// The statements of sea-query that are written for one dialect.
+trait Buildable {
+    fn build_with<B: SchemaBuilder>(&self, builder: B) -> String;
+}
+
+impl Buildable for sea_query::TableCreateStatement {
+    fn build_with<B: SchemaBuilder>(&self, builder: B) -> String {
+        self.to_string(builder)
+    }
+}
+
+impl Buildable for sea_query::TableAlterStatement {
+    fn build_with<B: SchemaBuilder>(&self, builder: B) -> String {
+        self.to_string(builder)
+    }
+}
+
+impl Buildable for sea_query::TableDropStatement {
+    fn build_with<B: SchemaBuilder>(&self, builder: B) -> String {
+        self.to_string(builder)
+    }
+}
+
+impl Buildable for sea_query::IndexCreateStatement {
+    fn build_with<B: SchemaBuilder>(&self, builder: B) -> String {
+        self.to_string(builder)
+    }
+}
+
+impl Buildable for sea_query::ForeignKeyCreateStatement {
+    fn build_with<B: SchemaBuilder>(&self, builder: B) -> String {
+        self.to_string(builder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloning::schema::{ForeignKeySchema, IndexSchema};
+
+    fn column(name: &str, kind: Kind, native: &str) -> ColumnSchema {
+        ColumnSchema {
+            name: name.into(),
+            kind,
+            native: native.into(),
+            nullable: false,
+            default: None,
+            auto_increment: false,
+            on_update_current_timestamp: false,
+            generated: false,
+        }
+    }
+
+    fn users() -> TableSchema {
+        TableSchema {
+            name: "users".into(),
+            columns: vec![
+                ColumnSchema {
+                    auto_increment: true,
+                    ..column("id", Kind::BigInt, "bigint")
+                },
+                column("email", Kind::Varchar(None), "character varying"),
+                ColumnSchema {
+                    default: Some(ColumnDefault::Text("it's".into())),
+                    ..column("bio", Kind::Text, "text")
+                },
+                ColumnSchema {
+                    default: Some(ColumnDefault::CurrentTimestamp),
+                    nullable: true,
+                    ..column("created_at", Kind::DateTime, "timestamp without time zone")
+                },
+            ],
+            primary_key: vec!["id".into()],
+            indexes: vec![IndexSchema {
+                name: "users_email_unique".into(),
+                columns: vec!["email".into()],
+                unique: true,
+                definition: None,
+            }],
+            foreign_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_postgres_table_is_written_for_mysql() {
+        let dialects = Dialects {
+            source: Family::Postgres,
+            target: Family::Mysql,
+        };
+
+        assert_eq!(
+            dialects.create_table(&users(), &[]),
+            "CREATE TABLE `users` ( `id` bigint NOT NULL AUTO_INCREMENT, `email` varchar(255) NOT NULL, \
+             `bio` longtext NOT NULL DEFAULT ('it''s'), `created_at` datetime(6) NULL DEFAULT CURRENT_TIMESTAMP(6), \
+             PRIMARY KEY (`id`) )"
+        );
+        assert_eq!(
+            dialects.create_indexes(&users(), &mut HashSet::new()),
+            ["CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`)"]
+        );
+    }
+
+    #[test]
+    fn a_sqlite_key_numbers_its_rows() {
+        let dialects = Dialects {
+            source: Family::Postgres,
+            target: Family::Sqlite,
+        };
+        let key = ForeignKeySchema {
+            name: "posts_user_id_fkey".into(),
+            columns: vec!["user_id".into()],
+            referenced_table: "users".into(),
+            referenced_columns: vec!["id".into()],
+            on_update: None,
+            on_delete: Some("CASCADE".into()),
+        };
+        let posts = TableSchema {
+            name: "posts".into(),
+            columns: vec![
+                ColumnSchema {
+                    auto_increment: true,
+                    ..column("id", Kind::BigInt, "bigint")
+                },
+                column("user_id", Kind::BigInt, "bigint"),
+            ],
+            primary_key: vec!["id".into()],
+            indexes: Vec::new(),
+            foreign_keys: vec![key.clone()],
+        };
+
+        assert_eq!(
+            dialects.create_table(&posts, &[&key]),
+            "CREATE TABLE \"posts\" ( \"id\" integer NOT NULL PRIMARY KEY, \"user_id\" bigint NOT NULL, \
+             FOREIGN KEY (\"user_id\") REFERENCES \"users\" (\"id\") ON DELETE CASCADE )"
+        );
+    }
+
+    #[test]
+    fn a_mysql_key_becomes_an_identity_in_postgres() {
+        let dialects = Dialects {
+            source: Family::Mysql,
+            target: Family::Postgres,
+        };
+        let table = TableSchema {
+            name: "tags".into(),
+            columns: vec![
+                ColumnSchema {
+                    auto_increment: true,
+                    ..column("id", Kind::UnsignedBigInt, "bigint unsigned")
+                },
+                ColumnSchema {
+                    default: Some(ColumnDefault::Bool(true)),
+                    ..column("visible", Kind::Boolean, "tinyint(1)")
+                },
+            ],
+            primary_key: vec!["id".into()],
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+        };
+
+        assert_eq!(
+            dialects.create_table(&table, &[]),
+            "CREATE TABLE \"tags\" ( \"id\" bigint NOT NULL GENERATED BY DEFAULT AS IDENTITY, \
+             \"visible\" boolean NOT NULL DEFAULT true, PRIMARY KEY (\"id\") )"
+        );
+    }
+}

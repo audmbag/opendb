@@ -43,7 +43,7 @@ const AlertDialog = createCallable<AlertDialogProps, boolean>(
 
         return (
             <UiAlertDialog open={!call.ended} onOpenChange={() => call.end(false)} {...props}>
-                <AlertDialogContent size="sm" className="gap-0 overflow-hidden p-0">
+                <AlertDialogContent size="sm" className="gap-0 overflow-hidden p-0 data-[size=sm]:max-w-sm">
                     <AlertDialogHeader className="p-4">
                         <AlertDialogMedia className={cn('size-10', variantClasses)}>
                             {Icon ? <Icon className="size-5" /> : <CircleFadingPlusIcon className="size-5" />}

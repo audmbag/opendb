@@ -1,5 +1,5 @@
 import { useHttp } from '@inertiajs/react';
-import { useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { trans } from '@/lib/i18n';
 import { useDriverStore } from '@/store/driver-store';
@@ -26,6 +26,7 @@ const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { i
             database: driverConfig.database,
             driver_id: driverConfig.driver_id,
             id: driverConfig.id,
+            create_database_if_not_exists: driverConfig.create_database_if_not_exists,
         };
     }
 
@@ -38,6 +39,7 @@ const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { i
         database: driverConfig.database,
         ssh: driverConfig.ssh,
         id: driverConfig.id,
+        create_database_if_not_exists: driverConfig.create_database_if_not_exists,
     };
 };
 
@@ -125,4 +127,34 @@ const useDriverConfigTestConnection = () => {
     };
 };
 
-export { useDriverConfigTestConnection, useDriverConfig };
+/**
+ * Copies the address of the connection, its password masked; `copying` stays true for `duration` milliseconds.
+ */
+const useCopyConfig = (driverConfig: Pick<DriverConfig, 'connection_string'>, duration: number = 1000) => {
+    const [copying, setCopying] = useState(false);
+    const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const handleCopy = useCallback(() => {
+        if (!driverConfig.connection_string) {
+            return;
+        }
+
+        setCopying(true);
+
+        if (timeoutRef.current) {
+            clearTimeout(timeoutRef.current);
+        }
+
+        void navigator.clipboard.writeText(String(driverConfig.connection_string)).then(() => {
+            toast.success(
+                trans('projects.configuration_copied', { configuration: String(driverConfig.connection_string) }),
+            );
+        });
+
+        timeoutRef.current = setTimeout(() => setCopying(false), duration);
+    }, [driverConfig.connection_string, duration]);
+
+    return { copying, handleCopy };
+};
+
+export { useDriverConfigTestConnection, useCopyConfig, useDriverConfig };

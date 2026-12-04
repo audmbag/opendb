@@ -3,6 +3,7 @@ import { ShieldQuestionIcon } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import AlertDialog from '@/components/alert-dialog';
+import type { CloningDriverConfig } from '@/components/cloning/cloning.types';
 import type { TablesSelectorFormRef } from '@/components/project/tables-selector';
 import type { ConnectionTestResult } from '@/hooks/use-driver-config';
 import { useDriverConfigTestConnection } from '@/hooks/use-driver-config';
@@ -109,6 +110,8 @@ export type DriverConfigFormData = {
     database: string;
     sshOpen: boolean;
     ssh: SSHConfigFormData;
+    /** The target of a cloning may be a database to create. */
+    create_database_if_not_exists: boolean;
 };
 
 /**
@@ -131,6 +134,7 @@ export type DriverConfigFormPayload = Pick<DriverConfigFormData, 'driver_id' | '
     Partial<Pick<DriverConfigFormData, 'host' | 'port' | 'username' | 'password'>> & {
         id?: string;
         ssh?: SSHConfiguration;
+        create_database_if_not_exists?: boolean;
     };
 
 const SSH_DEFAULTS: SSHConfigFormData = {
@@ -179,7 +183,26 @@ const trustHostKey = (fingerprint: string) =>
 const withTrustedKey = (payload: DriverConfigFormPayload, trustedKey?: string): DriverConfigFormPayload =>
     trustedKey && payload.ssh ? { ...payload, ssh: { ...payload.ssh, trusted_key: trustedKey } } : payload;
 
-type ProjectDriverConfigProps = Pick<ProjectInfoProps, 'onStart' | 'onFinish'>;
+type ProjectDriverConfigProps = Pick<ProjectInfoProps, 'onStart' | 'onFinish'> & {
+    /** The form of the target of a cloning: no SSH tunnel, and a database that may be created. */
+    cloning?: boolean;
+};
+
+/**
+ * The database proposed to clone `database` into: a « -clone » file next to a SQLite database, a name ending in
+ * « _clone » on a server.
+ */
+const cloneDatabaseName = (database: string, driverId: string): string => {
+    if (database === '') {
+        return '';
+    }
+
+    if (driverId === DefaultDrivers.SQLITE) {
+        return /\.[^./\\]+$/.test(database) ? database.replace(/(\.[^./\\]+)$/, '-clone$1') : `${database}-clone`;
+    }
+
+    return `${database}_clone`;
+};
 
 /**
  * A tunnel as a string, to tell whether the saved one changed: the port may come back as a number.
@@ -200,8 +223,9 @@ const getConnectionDefaults = (
     };
 };
 
-const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps) => {
+const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectDriverConfigProps) => {
     const tempProject = useTempProjectStore((d) => d.tmpProject);
+    const cloningDriverConfig = useTempProjectStore((d) => d.cloningDriverConfig);
 
     const {
         testConnection,
@@ -214,10 +238,26 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
 
     const { post, optimistic, errors } = useHttp<DriverConfigFormPayload | null, { driverConfig: DriverConfig }>(null);
 
-    const defaults = useMemo<Partial<DriverConfig>>(
-        () => ({ ...tempProject?.driver_config }),
-        [tempProject?.driver_config],
-    );
+    // The target of a cloning keeps what the user typed in it; at first, a new database next to the source.
+    const defaults = useMemo<Partial<DriverConfig>>(() => {
+        const source = tempProject?.driver_config;
+
+        if (!cloning) {
+            return { ...source };
+        }
+
+        if (cloningDriverConfig) {
+            return { ...cloningDriverConfig } as Partial<DriverConfig>;
+        }
+
+        return {
+            ...source,
+            id: undefined,
+            ssh: undefined,
+            database: cloneDatabaseName(source?.database ?? '', source?.driver_id ?? ''),
+            create_database_if_not_exists: true,
+        };
+    }, [cloning, cloningDriverConfig, tempProject?.driver_config]);
 
     const [data, setFormData] = useState<DriverConfigFormData>(() => {
         const driverId = defaults.driver_id || DefaultDrivers.MYSQL;
@@ -229,6 +269,7 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
             database: defaults.database || '',
             sshOpen: !!defaults.ssh,
             ssh: defaults.ssh ? toSshFormData(defaults.ssh) : SSH_DEFAULTS,
+            create_database_if_not_exists: !!defaults.create_database_if_not_exists,
         };
     });
 
@@ -246,7 +287,7 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
             database: data.database,
         };
 
-        if (defaults.id) {
+        if (defaults.id && !cloning) {
             payload.id = String(defaults.id);
         }
 
@@ -256,13 +297,23 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
             payload.username = data.username;
             payload.password = data.password;
 
-            if (data.sshOpen) {
+            if (data.sshOpen && !cloning) {
                 payload.ssh = toSshPayload(data.ssh);
             }
         }
 
+        if (cloning && data.create_database_if_not_exists) {
+            payload.create_database_if_not_exists = true;
+        }
+
         return payload;
-    }, [data, defaults.id]);
+    }, [cloning, data, defaults.id]);
+
+    const getCloningData = useCallback((): CloningDriverConfig => {
+        const { id: _id, ssh: _ssh, ...payload } = getData();
+
+        return payload;
+    }, [getData]);
 
     const submit = useCallback(async () => {
         const formData = getData();
@@ -378,6 +429,7 @@ const useProjectDriverConfig = ({ onStart, onFinish }: ProjectDriverConfigProps)
         setData,
         setSshData,
         getData,
+        getCloningData,
         changeDriver,
         setTestConnectionState,
         testConnectionState,

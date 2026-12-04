@@ -5,6 +5,7 @@ import {
     CheckCircle2Icon,
     ChevronLeftIcon,
     ChevronRightIcon,
+    CopyIcon,
     DatabaseIcon,
     FolderIcon,
 } from 'lucide-react';
@@ -29,9 +30,15 @@ import { useTempProjectStore } from '@/store/use-project-store';
 const ProjectForm = () => {
     const { t } = useLaravelReactI18n();
 
-    const { setOpen: setIsProjectModalOpen, step: currentStep, setStep: setCurrentStep } = useProjectModal();
+    const {
+        setOpen: setIsProjectModalOpen,
+        step: currentStep,
+        setStep: setCurrentStep,
+        setCloningOpen,
+    } = useProjectModal();
 
     const [processing, setProcessing] = useState(false);
+    const [triggeredButton, setTriggeredButton] = useState<'next' | 'cloning'>('next');
 
     const projectInfoFormRef = useRef<ProjectInfoFormRef>(null);
     const driverConfigRef = useRef<DriverConfigFormProps>(null);
@@ -39,7 +46,24 @@ const ProjectForm = () => {
     const { saveWithDisabledTables, tablesSelectorRef, processing: processingSave } = useSaveProject();
     const setDriverConfig = useTempProjectStore((d) => d.setDriverConfig);
 
+    /**
+     * The connection is saved as the source of the cloning, then the cloning wizard takes the place of this one.
+     */
+    const startCloning = useCallback(async () => {
+        setTriggeredButton('cloning');
+
+        const response = await driverConfigRef.current?.submit();
+
+        if (response?.driverConfig) {
+            setDriverConfig(response.driverConfig);
+            setIsProjectModalOpen(false, 2);
+            setCloningOpen(true);
+        }
+    }, [setCloningOpen, setDriverConfig, setIsProjectModalOpen]);
+
     const handleNextStep = useCallback(async () => {
+        setTriggeredButton('next');
+
         if (projectInfoFormRef.current && currentStep === 1) {
             const response = await projectInfoFormRef.current.submit();
 
@@ -129,16 +153,30 @@ const ProjectForm = () => {
                     {t('common.previous')}
                 </Button>
                 {currentStep < steps.length ? (
-                    <Button
-                        variant="outline"
-                        onClick={handleNextStep}
-                        processing={processing}
-                        disabled={processing}
-                        icon={ChevronRightIcon}
-                        className={'flex-row-reverse'}
-                    >
-                        {t('common.next')}
-                    </Button>
+                    <div className="flex items-center gap-2">
+                        {currentStep === 2 && (
+                            <Button
+                                variant="outline"
+                                icon={CopyIcon}
+                                processing={processing && triggeredButton === 'cloning'}
+                                disabled={processing}
+                                tooltip={t('projects.form.clone_tooltip')}
+                                onClick={startCloning}
+                            >
+                                {t('projects.form.clone')}
+                            </Button>
+                        )}
+                        <Button
+                            variant="outline"
+                            onClick={handleNextStep}
+                            processing={processing && triggeredButton === 'next'}
+                            disabled={processing}
+                            icon={ChevronRightIcon}
+                            className={'flex-row-reverse'}
+                        >
+                            {t('common.next')}
+                        </Button>
+                    </div>
                 ) : (
                     <Button
                         icon={CheckCircle2Icon}

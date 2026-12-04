@@ -218,38 +218,70 @@ impl ConnectionSettings {
     /// Typed options rather than a URL, so that a password with `@` or `/` needs no escaping. A SQLite file is never
     /// created by a test. Through an SSH tunnel, the database is reached at the tunnel's local port, `forwarded`.
     pub fn connection_config(&self, forwarded: Option<u16>) -> ConnectionConfig {
-        let target = match forwarded {
+        let target = self.through(forwarded);
+        let config = match target.driver {
+            Driver::Sqlite => ConnectionConfig::sqlite(target.sqlite_options()),
+            Driver::Pgsql => ConnectionConfig::postgres(target.postgres_options()),
+            Driver::Mysql => ConnectionConfig::mysql(target.mysql_options()),
+            Driver::Mariadb => ConnectionConfig::mariadb(target.mysql_options()),
+        };
+
+        config.acquire_timeout(CONNECTION_TIMEOUT.seconds())
+    }
+
+    /// The same settings, reaching the database at the local port of its SSH tunnel when it has one.
+    pub fn through(&self, forwarded: Option<u16>) -> Self {
+        match forwarded {
             Some(port) => Self {
                 host: Some("127.0.0.1".to_owned()),
                 port: Some(port.to_string()),
                 ..self.clone()
             },
             None => self.clone(),
+        }
+    }
+
+    /// The local port of the SSH tunnel to the database, once it is open; `None` without a tunnel. A SQLite file is
+    /// always on this machine.
+    pub async fn forward(&self, tunnels: &Tunnels) -> Result<Option<u16>, ConnectionError> {
+        let Some(ssh) = self.ssh.as_ref().filter(|_| self.driver != Driver::Sqlite) else {
+            return Ok(None);
         };
-        let config = match target.driver {
-            Driver::Sqlite => ConnectionConfig::sqlite(
-                SqliteConnectOptions::new()
-                    .filename(&target.database)
-                    .create_if_missing(false),
-            ),
-            Driver::Pgsql => {
-                let mut options = PgConnectOptions::new()
-                    .host(target.host.as_deref().unwrap_or("127.0.0.1"))
-                    .username(target.username.as_deref().unwrap_or_default())
-                    .password(target.password.as_deref().unwrap_or_default())
-                    .database(&target.database);
+        let host = self
+            .host
+            .as_deref()
+            .filter(|host| !host.trim().is_empty())
+            .unwrap_or("127.0.0.1");
+        let port = tunnels
+            .forward(
+                ssh,
+                host,
+                self.port().unwrap_or(self.default_port()),
+                self.trusted_host_key.as_deref(),
+            )
+            .await?;
 
-                if let Some(port) = target.port() {
-                    options = options.port(port);
-                }
+        Ok(Some(port))
+    }
 
-                ConnectionConfig::postgres(options)
-            }
-            Driver::Mysql => ConnectionConfig::mysql(target.mysql_options()),
-            Driver::Mariadb => ConnectionConfig::mariadb(target.mysql_options()),
-        };
+    pub fn sqlite_options(&self) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
+            .filename(&self.database)
+            .create_if_missing(false)
+    }
 
-        config.acquire_timeout(CONNECTION_TIMEOUT.seconds())
+    pub fn postgres_options(&self) -> PgConnectOptions {
+        let mut options = PgConnectOptions::new()
+            .host(self.host.as_deref().unwrap_or("127.0.0.1"))
+            .username(self.username.as_deref().unwrap_or_default())
+            .password(self.password.as_deref().unwrap_or_default())
+            .database(&self.database);
+
+        if let Some(port) = self.port() {
+            options = options.port(port);
+        }
+
+        options
     }
 
     /// Reach the database once, then close the connection. The error is the driver's own message, shown as is.
@@ -259,7 +291,9 @@ impl ConnectionSettings {
 
         connection.close().await;
 
-        answer.map(|_| ()).map_err(|error| ConnectionError::Failed(root_cause(&error)))
+        answer
+            .map(|_| ())
+            .map_err(|error| ConnectionError::Failed(root_cause(&error)))
     }
 
     /// The tables of the database with their number of columns, by name. One query for them all, rather than one per
@@ -300,39 +334,27 @@ impl ConnectionSettings {
         tables.map_err(|error| ConnectionError::Failed(root_cause(&error)))
     }
 
-    /// A connection to the database, through its SSH tunnel when it has one. A SQLite file is always on this machine.
+    /// A connection to the database, through its SSH tunnel when it has one.
     async fn connect(&self, database: &DatabaseManager, tunnels: &Tunnels) -> Result<AnyConnection, ConnectionError> {
-        let forwarded = match &self.ssh {
-            Some(ssh) if self.driver != Driver::Sqlite => Some(
-                tunnels
-                    .forward(
-                        ssh,
-                        self.host.as_deref().filter(|host| !host.trim().is_empty()).unwrap_or("127.0.0.1"),
-                        self.port().unwrap_or(self.default_port()),
-                        self.trusted_host_key.as_deref(),
-                    )
-                    .await?,
-            ),
-            _ => None,
-        };
+        let forwarded = self.forward(tunnels).await?;
 
         database
             .connect(self.connection_config(forwarded))
             .map_err(|error| ConnectionError::Failed(root_cause(&error)))
     }
 
-    fn default_port(&self) -> u16 {
+    pub fn default_port(&self) -> u16 {
         match self.driver {
             Driver::Pgsql => 5432,
             _ => 3306,
         }
     }
 
-    fn port(&self) -> Option<u16> {
+    pub fn port(&self) -> Option<u16> {
         self.port.as_deref().and_then(|port| port.trim().parse().ok())
     }
 
-    fn mysql_options(&self) -> MySqlConnectOptions {
+    pub fn mysql_options(&self) -> MySqlConnectOptions {
         let mut options = MySqlConnectOptions::new()
             .host(self.host.as_deref().unwrap_or("127.0.0.1"))
             .username(self.username.as_deref().unwrap_or_default())
