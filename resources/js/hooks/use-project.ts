@@ -205,6 +205,26 @@ const cloneDatabaseName = (database: string, driverId: string): string => {
 };
 
 /**
+ * The database the form offers for a driver: that of the defaults when both are SQLite or both a server, as a file
+ * and a name don't fit each other. A cloning offers a server the name of the proposed file.
+ */
+const defaultDatabase = (driverId: string, defaults: Partial<DriverConfig>, cloning: boolean): string => {
+    const isSqlite = (id?: string) => id === DefaultDrivers.SQLITE;
+
+    if (isSqlite(driverId) === isSqlite(defaults.driver_id)) {
+        return defaults.database || '';
+    }
+
+    if (!cloning || isSqlite(driverId)) {
+        return '';
+    }
+
+    const file = (defaults.database ?? '').split(/[/\\]/).pop() ?? '';
+
+    return file.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_]+/g, '_');
+};
+
+/**
  * A tunnel as a string, to tell whether the saved one changed: the port may come back as a number.
  */
 const sshKey = (ssh?: SSHConfiguration | null) => (ssh ? JSON.stringify(toSshPayload(toSshFormData(ssh))) : '');
@@ -415,12 +435,12 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
                     ...prev,
                     ...getConnectionDefaults(driverId, defaults),
                     driver_id: driverId,
-                    database: sqliteToggled ? defaults.database || '' : prev.database,
+                    database: sqliteToggled ? defaultDatabase(driverId, defaults, cloning) : prev.database,
                 };
             });
             resetData();
         },
-        [defaults, resetData],
+        [cloning, defaults, resetData],
     );
 
     return {

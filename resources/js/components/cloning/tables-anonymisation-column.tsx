@@ -63,9 +63,9 @@ const TablesAnonymisationColumn = ({ table, column }: ColumnProps) => {
                         </Muted>
                     )}
                     {(followedKey || followsMorph) && transformation.strategy === 'keep' && (
-                        <Muted className="flex min-w-0 items-center gap-1 text-xs">
-                            <KeyRoundIcon className="size-3 shrink-0" />
-                            <span className="truncate">
+                        <Muted className="flex min-w-0 items-start gap-1 text-xs">
+                            <KeyRoundIcon className="mt-0.5 size-3 shrink-0" />
+                            <span className="min-w-0">
                                 {followedKey
                                     ? t('cloning.ui.remapping.follows', { column: followedKey })
                                     : t('cloning.ui.remapping.follows_morph', { column: meta.morphType ?? '' })}

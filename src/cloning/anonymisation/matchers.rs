@@ -82,6 +82,12 @@ mod tests {
             detect("date_of_birth").map(|matcher| matcher.key.as_str()),
             Some("date_of_birth")
         );
+        // A region takes a region, not a town.
+        assert_eq!(
+            detect("region").map(|matcher| matcher.key.as_str()),
+            Some("state_province")
+        );
+        assert!(detect("department").is_none());
         assert!(detect("created_at").is_none());
         assert!(detect("quantity").is_none());
     }

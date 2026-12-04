@@ -381,11 +381,11 @@
         "group": "location",
         "sensitivity": "low",
         "patterns": [
-            "(?i)^(province|bundesland|state[-_]?(name|province)|(billing|shipping|address|home|mailing)[-_]?(state|province|region))$"
+            "(?i)^(province|bundesland|region|departement|county|state[-_]?(name|province)|(billing|shipping|address|home|mailing)[-_]?(state|province|region))$"
         ],
         "transformation": {
             "strategy": "fake",
-            "fakerMethod": "city",
+            "fakerMethod": "state",
             "fakerArguments": []
         }
     },

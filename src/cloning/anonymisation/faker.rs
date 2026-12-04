@@ -253,6 +253,7 @@ pub fn catalog(info: &ColumnInfo) -> Vec<MethodOption> {
                 (UserName, 30),
                 (PhoneNumber, 25),
                 (City, 45),
+                (State, 30),
                 (Country, 55),
                 (StreetAddress, 50),
                 (Postcode, 12),
