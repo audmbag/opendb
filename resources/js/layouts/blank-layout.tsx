@@ -2,6 +2,7 @@ import React from 'react';
 import AlertDialog from '@/components/alert-dialog';
 import AppLogo from '@/components/app-logo';
 import DefaultPasswordNotice from '@/components/default-password-notice';
+import SelectFileModal from '@/components/modals/select-file-modal';
 import SocialButtons from '@/components/social-buttons';
 import Toaster from '@/components/toaster';
 import { ProjectModalProvider } from '@/hooks/use-project-modal';
@@ -23,6 +24,7 @@ export default function BlankLayout({ children }: { children: React.ReactNode })
             <Toaster duration={5000} />
             <DefaultPasswordNotice />
             <AlertDialog />
+            <SelectFileModal />
         </ProjectModalProvider>
     );
 }

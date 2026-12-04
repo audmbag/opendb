@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{agent_tables, driver_config, home, project, session};
+use crate::http::handlers::{agent_tables, driver_config, file_tree, home, project, session};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -18,6 +18,7 @@ pub fn routes(route: &mut Router) {
         route.prefix("/helpers").group(|route| {
             route.get("/database-ms", driver_config::index);
             route.post("/test-connection", driver_config::test_connection);
+            route.get("/file-tree", file_tree::index);
         });
 
         route.prefix("/projects").group(|route| {

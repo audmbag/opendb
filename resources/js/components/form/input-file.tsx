@@ -1,6 +1,8 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
+import { FolderIcon } from 'lucide-react';
 import React, { useCallback, useState } from 'react';
 import Input from '@/components/form/input';
+import SelectFileModal from '@/components/modals/select-file-modal';
 
 type Props = {
     onlyFolders?: boolean;
@@ -10,12 +12,9 @@ type Props = {
     defaultValue?: string;
 } & Omit<React.ComponentPropsWithoutRef<typeof Input>, 'button' | 'label' | 'onChange' | 'value' | 'defaultValue'>;
 
-/**
- * The path of a file or a folder. Its browse button comes back with the file explorer: until then, the path is typed.
- */
 export default function InputFile({
     onlyFolders,
-    targetFileExtensions: _targetFileExtensions,
+    targetFileExtensions,
     value: controlledValue,
     defaultValue,
     onChange,
@@ -39,6 +38,22 @@ export default function InputFile({
         [isControlled, onChange],
     );
 
+    const selectFile = async () => {
+        const file = await SelectFileModal.call({
+            targetFileExtensions,
+            onlyFolders,
+            initialPath: value || undefined,
+        });
+
+        if (file) {
+            updateValue(file.id);
+        }
+    };
+
+    const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        updateValue(e.target.value);
+    };
+
     const selectLabel = onlyFolders ? t('files.select_folder') : t('files.select_file');
 
     return (
@@ -47,7 +62,13 @@ export default function InputFile({
             label={selectLabel}
             placeholder={placeholder || selectLabel}
             value={value}
-            onChange={(e) => updateValue(e.target.value)}
+            onChange={handleChange}
+            button={{
+                variant: 'outline',
+                icon: FolderIcon,
+                tooltip: selectLabel,
+                onClick: selectFile,
+            }}
         />
     );
 }
