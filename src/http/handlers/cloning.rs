@@ -7,7 +7,13 @@ use laravel::routing::Params;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
+use std::collections::HashMap;
+
+use crate::cloning::anonymisation::faker::Locale;
+use crate::cloning::anonymisation::{AnonymisationRequest, propose};
+use crate::cloning::connection::Database;
 use crate::cloning::progress::Clonings;
+use crate::cloning::schema::DatabaseSchema;
 use crate::cloning::{CloningError, CloningOptions, CloningRequest, clone_database};
 use crate::http::handlers::driver_config::ConnectionInput;
 use crate::models::{ConnectionSettings, DriverConfig, Project, ProjectStatus};
@@ -30,6 +36,29 @@ pub struct CloningInput {
     /// The tables left out of the clone.
     #[serde(rename = "cloningDisabled", default)]
     pub cloning_disabled: Vec<String>,
+    pub anonymisation: Option<AnonymisationInput>,
+}
+
+/// The anonymisation chosen in the wizard: without it, or until its automatic proposal is loaded, every value is
+/// kept.
+#[laravel::input]
+pub struct AnonymisationInput {
+    #[serde(default)]
+    pub automatic: bool,
+    /// The language of the page, which the fake names and addresses take.
+    pub locale: Option<String>,
+    /// The transformation of each column of each table, checked against the source once the cloning starts.
+    #[serde(default)]
+    pub tables: HashMap<String, HashMap<String, Value>>,
+}
+
+impl AnonymisationInput {
+    fn request(self) -> Option<AnonymisationRequest> {
+        self.automatic.then(|| AnonymisationRequest {
+            locale: Locale::from_page(self.locale.as_deref()),
+            tables: self.tables,
+        })
+    }
 }
 
 /// The switches of the cloning; a switch left out keeps its default.
@@ -81,6 +110,7 @@ pub async fn store(
         options,
         agent_disabled,
         cloning_disabled,
+        anonymisation,
     } = input.into_inner();
     let request = CloningRequest {
         source,
@@ -90,6 +120,7 @@ pub async fn store(
             .as_ref()
             .map_or_else(CloningOptions::default, OptionsInput::options),
         excluded: cloning_disabled,
+        anonymisation: anonymisation.and_then(AnonymisationInput::request),
     };
     let running = clonings.start(&cloning_id);
 
@@ -98,6 +129,7 @@ pub async fn store(
         Err(CloningError::Cancelled) => {
             return Ok(Json(json!({ "status": "cancelled", "successful": false })));
         }
+        Err(CloningError::Anonymisation(error)) => invalid!(error.field() => error.message()),
         Err(error) => invalid!(cloningFailed => error.to_string()),
     };
 
@@ -128,6 +160,28 @@ pub async fn store(
         "successful": report.successful,
         "report": report,
     })))
+}
+
+/// The automatic anonymisation proposed for the project's database: the personal data recognized by the names of its
+/// columns, and what each column may become. A database that does not answer is an error of the field `connection`.
+pub async fn anonymisation(project: Project, tunnels: Inject<Tunnels>) -> laravel::Result<Json<Value>> {
+    let config = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await?;
+    let schema = async {
+        let mut database = Database::open(&config.settings(), &tunnels, false).await?;
+        let schema = DatabaseSchema::read(&mut database).await;
+
+        database.close().await;
+
+        Ok::<_, CloningError>(schema?)
+    };
+
+    match schema.await {
+        Ok(schema) => Ok(Json(json!({ "data": propose(&schema) }))),
+        Err(error) => invalid!(connection => error.to_string()),
+    }
 }
 
 /// The progress of a cloning, read each second by its page; empty once it is over.

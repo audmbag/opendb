@@ -1,0 +1,988 @@
+[
+    {
+        "key": "national_id",
+        "group": "government_ids",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(ssn|social[-_]?security([-_]?(number|no|num))?|national[-_]?id([-_]?(number|no|num))?|personal[-_]?id([-_]?(number|no|num))?|nir|numero[-_]?secu)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["###-##-####"]
+        }
+    },
+    {
+        "key": "passport_number",
+        "group": "government_ids",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(passport([-_]?(number|no|num))?)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[A-Z][0-9]{8}"]
+        }
+    },
+    {
+        "key": "drivers_license",
+        "group": "government_ids",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^((drivers?|driving)[-_]?licen[sc]e([-_]?(number|no|num))?|dl[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "bothify",
+            "fakerArguments": ["DL-#########"]
+        }
+    },
+    {
+        "key": "tax_id",
+        "group": "government_ids",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(tax[-_]?id([-_]?(number|no|num))?|tax[-_]?number|tin|vat[-_]?number|vat[-_]?id|fiscal[-_]?id)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["##-#######"]
+        }
+    },
+    {
+        "key": "voter_id",
+        "group": "government_ids",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(voter[-_]?id|voter[-_]?number|electoral[-_]?id|electoral[-_]?roll[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "bothify",
+            "fakerArguments": ["VOT-#######"]
+        }
+    },
+    {
+        "key": "immigration_document",
+        "group": "government_ids",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(visa[-_]?number|immigration[-_]?number|residence[-_]?permit|green[-_]?card[-_]?number|work[-_]?permit[-_]?number)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "bothify",
+            "fakerArguments": ["IMM-########"]
+        }
+    },
+    {
+        "key": "first_name",
+        "group": "personal_identity",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(first[-_]?name|f[-_]?name|forename|given[-_]?names?|vorname|prenom)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "firstName",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "last_name",
+        "group": "personal_identity",
+        "sensitivity": "high",
+        "patterns": [
+            "(?i)^(last[-_]?name|l[-_]?name|sur[-_]?name|family[-_]?name|nachname|nom|nom[-_]?(de[-_]?)?famille)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "lastName",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "full_name",
+        "group": "personal_identity",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(full[-_]?name|display[-_]?name|name|nick[-_]?name)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "name",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "date_of_birth",
+        "group": "personal_identity",
+        "sensitivity": "high",
+        "patterns": [
+            "(?i)^(birth[-_]?(date|day)|date[-_]?of[-_]?birth|dob|geburtsdatum|date[-_]?(de[-_]?)?naissance)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "date",
+            "fakerArguments": ["Y-m-d", "-18 years"]
+        }
+    },
+    {
+        "key": "gender",
+        "group": "personal_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(gender|sex|sexe|geschlecht|civilite)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "place_of_birth",
+        "group": "personal_identity",
+        "sensitivity": "medium",
+        "patterns": [
+            "(?i)^(birth[-_]?place|place[-_]?of[-_]?birth|birth[-_]?city|hometown|lieu[-_]?(de[-_]?)?naissance)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "city",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "nationality",
+        "group": "personal_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(nationality|nationalite|citizenship|national[-_]?origin|staatsangehoerigkeit)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "countryCode",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "race_ethnicity",
+        "group": "personal_identity",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(race|ethnicity|ethnic[-_]?group|ethnic[-_]?origin)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "religion",
+        "group": "personal_identity",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(religion|faith|religious[-_]?affiliation|creed)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "middle_name",
+        "group": "personal_identity",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(middle[-_]?name|second[-_]?name)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "firstName",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "maiden_name",
+        "group": "personal_identity",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(maiden[-_]?name|birth[-_]?name|mothers?[-_]?maiden[-_]?name)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "lastName",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "marital_status",
+        "group": "personal_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(marital[-_]?status|civil[-_]?status|relationship[-_]?status)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "age",
+        "group": "personal_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^age$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numberBetween",
+            "fakerArguments": [18, 90]
+        }
+    },
+    {
+        "key": "sexual_orientation",
+        "group": "personal_identity",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(sexual[-_]?orientation|sexuality)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "political_opinion",
+        "group": "personal_identity",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(political[-_]?(opinion|affiliation|party|views?))$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "union_membership",
+        "group": "personal_identity",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^((trade[-_]?)?union[-_]?(membership|member|name)|trade[-_]?union)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "profile_photo",
+        "group": "personal_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(avatar([-_]?(url|path))?|profile[-_]?(photo|picture|image|pic)([-_]?(url|path))?)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "email_address",
+        "group": "contact",
+        "sensitivity": "high",
+        "patterns": [
+            "(?i)^(e[-_]?mail[-_]?\\d?|mail|courriel|email[-_]?addr(ess)?|user[-_]?email|contact[-_]?email)$",
+            "(?i)^reply_to$",
+            "(?i)^.*_email$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[a-z]{12}@example\\.org"]
+        }
+    },
+    {
+        "key": "phone_number",
+        "group": "contact",
+        "sensitivity": "high",
+        "patterns": [
+            "(?i)^(phone|tel(ephone)?|mobile|cell|fax|portable|msisdn)([-_]?(number|no|num))?$",
+            "(?i)^(home|work|office|mobile|cell|business|primary|secondary|contact|customer|user)[-_]?(phone|tel(ephone)?)([-_]?(number|no|num))?$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "e164PhoneNumber",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "username",
+        "group": "contact",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(username|user[-_]?name|login|benutzername|handle)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[a-z]{8}[0-9]{4}"]
+        }
+    },
+    {
+        "key": "whatsapp_number",
+        "group": "contact",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(whatsapp|whatsapp[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "e164PhoneNumber",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "street_address",
+        "group": "location",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(address|adresse|street|rue|street[-_]?(address|name)|addr(ess)?[-_]?(line[-_]?)?\\d?)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "streetAddress",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "city",
+        "group": "location",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(city|town|ort|stadt|ville|commune|locality)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "city",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "postal_code",
+        "group": "location",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(zip|zip[-_]?code|postal[-_]?code|post[-_]?code|code[-_]?postal|plz)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "postcode",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "country",
+        "group": "location",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(country|land|country[-_]?code|pays)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "countryCode",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "latitude",
+        "group": "location",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(lat|latitude|geo[-_]?lat)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "latitude",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "longitude",
+        "group": "location",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(lon|lng|longitude|geo[-_]?lon|geo[-_]?lng)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "longitude",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "building_number",
+        "group": "location",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(building[-_]?number|house[-_]?number|flat|apartment[-_]?number|unit[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "buildingNumber",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "state_province",
+        "group": "location",
+        "sensitivity": "low",
+        "patterns": [
+            "(?i)^(province|bundesland|state[-_]?(name|province)|(billing|shipping|address|home|mailing)[-_]?(state|province|region))$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "city",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "state_abbreviation",
+        "group": "location",
+        "sensitivity": "low",
+        "patterns": ["(?i)^((state|province)[-_]?(abbr(eviation)?|code))$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[A-Z]{2}"]
+        }
+    },
+    {
+        "key": "shipping_billing_address",
+        "group": "location",
+        "sensitivity": "high",
+        "patterns": ["(?i)^((billing|shipping|delivery|mailing|invoice|home|postal|residential)[-_]?address)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "address",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "credit_card",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(credit[-_]?card([-_]?(number|no|num))?|card[-_]?(number|no|num)|cc[-_]?(number|no|num)|payment[-_]?card|pan)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "creditCardNumber",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "card_holder_name",
+        "group": "financial",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(card[-_]?holder([-_]?name)?|name[-_]?on[-_]?card)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "name",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "iban",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(iban|bank[-_]?account|kontonummer)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "iban",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "bank_routing_number",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(routing[-_]?number|aba[-_]?number|bank[-_]?code)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["#########"]
+        }
+    },
+    {
+        "key": "sort_code",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(sort[-_]?code)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["######"]
+        }
+    },
+    {
+        "key": "swift_bic",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(bic|bic[-_]?code|swift|swift[-_]?(code|bic))$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "swiftBicNumber",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "crypto_wallet",
+        "group": "financial",
+        "sensitivity": "high",
+        "patterns": [
+            "(?i)^(wallet[-_]?address|crypto[-_]?wallet|bitcoin[-_]?address|eth[-_]?address|blockchain[-_]?address)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["0x[a-f0-9]{40}"]
+        }
+    },
+    {
+        "key": "salary",
+        "group": "financial",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(salary|salaire|wage|income|compensation|annual[-_]?pay)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numberBetween",
+            "fakerArguments": [20000, 150000]
+        }
+    },
+    {
+        "key": "cvv_security_code",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(cvv|cvc|cvv2|card[-_]?(cvv|cvc)|card[-_]?security[-_]?code|security[-_]?code)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["###"]
+        }
+    },
+    {
+        "key": "card_expiry",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^((card|cc)[-_]?exp(ir(y|ation))?([-_]?date)?)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "date",
+            "fakerArguments": ["Y-m-d", "+5 years"]
+        }
+    },
+    {
+        "key": "card_expiry_month",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(((card|cc)[-_]?)?exp(ir(y|ation))?[-_]?month)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numberBetween",
+            "fakerArguments": [1, 12]
+        }
+    },
+    {
+        "key": "card_expiry_year",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(((card|cc)[-_]?)?exp(ir(y|ation))?[-_]?year)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numberBetween",
+            "fakerArguments": [2027, 2032]
+        }
+    },
+    {
+        "key": "bank_account_number",
+        "group": "financial",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(account[-_]?number|bank[-_]?account[-_]?number|acct[-_]?no)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["##########"]
+        }
+    },
+    {
+        "key": "credit_score",
+        "group": "financial",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(credit[-_]?score|fico[-_]?score|credit[-_]?rating)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numberBetween",
+            "fakerArguments": [300, 850]
+        }
+    },
+    {
+        "key": "payment_provider_id",
+        "group": "financial",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^((stripe|paypal|braintree|paddle)[-_]?(id|customer[-_]?id|payer[-_]?id))$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "medical_record_id",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(medical[-_]?record|mrn|medical[-_]?record[-_]?number|chart[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "bothify",
+            "fakerArguments": ["MRN-######"]
+        }
+    },
+    {
+        "key": "health_insurance_id",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(insurance[-_]?id|insurance[-_]?number|policy[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "bothify",
+            "fakerArguments": ["INS-#########"]
+        }
+    },
+    {
+        "key": "patient_id",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(patient[-_]?id|patient[-_]?number|patient[-_]?reference)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["######"]
+        }
+    },
+    {
+        "key": "diagnosis",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(diagnosis|diagnose|icd[-_]?code|medical[-_]?condition|symptom)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "blood_type",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(blood[-_]?type|blood[-_]?group|blutgruppe)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "allergies",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(allergy|allergies|allergic[-_]?reactions?)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "medication",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(medication|prescription|current[-_]?medication|drug[-_]?name)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "disability_status",
+        "group": "medical",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(disability|disability[-_]?status|handicap)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "biometric_data",
+        "group": "biometric",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(fingerprint|face[-_]?(id|encoding|hash|vector)|voice[-_]?print|biometric|retina[-_]?scan)$"
+        ],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "dna_profile",
+        "group": "biometric",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(dna|dna[-_]?profile|genetic[-_]?data|genome)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "company_name",
+        "group": "professional",
+        "sensitivity": "low",
+        "patterns": [
+            "(?i)^(company|company[-_]?name|employer|organization|organisation|org[-_]?name|firma|societe|entreprise)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "company",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "job_title",
+        "group": "professional",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(job[-_]?(title|position)|occupation|profession|poste|beruf|fonction)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "jobTitle",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "manager_name",
+        "group": "professional",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(manager[-_]?name|supervisor[-_]?name|reports?[-_]?to[-_]?name)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "name",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "siren_number",
+        "group": "professional",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(siren|numero[-_]?siren|siren[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["#########"]
+        }
+    },
+    {
+        "key": "siret_number",
+        "group": "professional",
+        "sensitivity": "low",
+        "patterns": ["(?i)^(siret|numero[-_]?siret|siret[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["##############"]
+        }
+    },
+    {
+        "key": "ip_address",
+        "group": "digital_identity",
+        "sensitivity": "medium",
+        "patterns": [
+            "(?i)^(ip|ip[-_]?addr(ess)?|client[-_]?ip|remote[-_]?ip|user[-_]?ip)$",
+            "(?i)^.*_ip$",
+            "(?i)^.*_ip_address$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "ipv4",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "device_id",
+        "group": "digital_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(device[-_]?id|device[-_]?identifier|udid|device[-_]?token)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "uuid",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "imei",
+        "group": "digital_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(imei([-_]?(number|no))?)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["###############"]
+        }
+    },
+    {
+        "key": "session_id",
+        "group": "digital_identity",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(session[-_]?id|session[-_]?token|session[-_]?key)$"],
+        "transformation": {
+            "strategy": "null"
+        }
+    },
+    {
+        "key": "mac_address",
+        "group": "digital_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(mac[-_]?address|mac[-_]?addr|hardware[-_]?address)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "macAddress",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "user_agent",
+        "group": "digital_identity",
+        "sensitivity": "low",
+        "patterns": ["(?i)^((http[-_]?)?user[-_]?agent)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "userAgent",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "advertising_id",
+        "group": "digital_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(advertising[-_]?id|idfa|gaid)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "uuid",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "cookie_id",
+        "group": "digital_identity",
+        "sensitivity": "medium",
+        "patterns": ["(?i)^(cookie[-_]?id)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "uuid",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "password",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(password|passwd|pwd|passwort|mot[-_]?de[-_]?passe|mdp|(hashed|encrypted)[-_]?password|password[-_]?(hash|digest))$"
+        ],
+        "transformation": {
+            "strategy": "static",
+            "value": "$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi"
+        }
+    },
+    {
+        "key": "oauth_token",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(oauth[-_]?token|access[-_]?token|refresh[-_]?token|bearer[-_]?token|auth[-_]?token)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[a-f0-9]{32}"]
+        }
+    },
+    {
+        "key": "api_token",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^(api[-_]?(key|token|secret)|client[-_]?secret|remember[-_]?token|personal[-_]?access[-_]?token)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[a-f0-9]{32}"]
+        }
+    },
+    {
+        "key": "private_key",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(private[-_]?key|secret[-_]?key|signing[-_]?key|encryption[-_]?key|secret)$"],
+        "transformation": {
+            "strategy": "static",
+            "value": "REDACTED"
+        }
+    },
+    {
+        "key": "pin_code",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(pin|pin[-_]?code|pin[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "numerify",
+            "fakerArguments": ["####"]
+        }
+    },
+    {
+        "key": "two_factor_secret",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": [
+            "(?i)^((totp|otp|two[-_]?factor|2fa|mfa)[-_]?secret|(two[-_]?factor[-_]?)?recovery[-_]?codes|backup[-_]?codes)$"
+        ],
+        "transformation": {
+            "strategy": "static",
+            "value": "REDACTED"
+        }
+    },
+    {
+        "key": "security_answer",
+        "group": "authentication",
+        "sensitivity": "critical",
+        "patterns": ["(?i)^(security[-_]?answer|secret[-_]?answer|security[-_]?question[-_]?answer)$"],
+        "transformation": {
+            "strategy": "static",
+            "value": "REDACTED"
+        }
+    },
+    {
+        "key": "emergency_contact_name",
+        "group": "relationships",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(emergency[-_]?contact[-_]?name|emergency[-_]?contact)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "name",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "emergency_contact_phone",
+        "group": "relationships",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(emergency[-_]?contact[-_]?phone|emergency[-_]?phone)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "e164PhoneNumber",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "next_of_kin",
+        "group": "relationships",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(next[-_]?of[-_]?kin|spouse[-_]?name|spouse[-_]?full[-_]?name)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "name",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "social_handle",
+        "group": "social_media",
+        "sensitivity": "medium",
+        "patterns": [
+            "(?i)^((twitter|instagram|telegram|tiktok|github|linkedin|facebook|snapchat|mastodon)([-_]?(handle|username))?|skype([-_]?id)?|discord([-_]?(tag|handle|username))?|social[-_]?handle)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "userName",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "social_profile_url",
+        "group": "social_media",
+        "sensitivity": "medium",
+        "patterns": [
+            "(?i)^((linkedin|facebook|twitter|github|instagram|social[-_]?profile|profile)[-_]?url|website|web[-_]?site|homepage)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "url",
+            "fakerArguments": []
+        }
+    },
+    {
+        "key": "license_plate",
+        "group": "vehicle",
+        "sensitivity": "high",
+        "patterns": [
+            "(?i)^(license[-_]?plate|plate[-_]?number|registration[-_]?plate|vehicle[-_]?plate|immatriculation|plaque[-_]?immatriculation)$"
+        ],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[A-Z]{3}-[0-9]{4}"]
+        }
+    },
+    {
+        "key": "vin_number",
+        "group": "vehicle",
+        "sensitivity": "high",
+        "patterns": ["(?i)^(vin|vin[-_]?number|vehicle[-_]?identification[-_]?number)$"],
+        "transformation": {
+            "strategy": "fake",
+            "fakerMethod": "regexify",
+            "fakerArguments": ["[A-HJ-NPR-Z0-9]{17}"]
+        }
+    }
+]

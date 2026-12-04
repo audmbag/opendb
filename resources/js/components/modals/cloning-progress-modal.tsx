@@ -15,7 +15,7 @@ import CloningReportModal from '@/components/modals/cloning-report-modal';
 import Modal from '@/components/modals/modal';
 import { Muted, Small } from '@/components/typograpfy/typography';
 import { useProjectModal } from '@/hooks/use-project-modal';
-import { trans } from '@/lib/i18n';
+import { trans, translateMessage } from '@/lib/i18n';
 import { useTempProjectStore } from '@/store/use-project-store';
 import type { DriverConfig } from '@/types/databases';
 
@@ -92,9 +92,11 @@ export default function CloningProgressModal({ source, payload, onCancel }: Prop
             },
             onError: (errors) => {
                 const error = Object.values(errors).map(String)[0];
+                // A refused anonymisation names its column: a key of lang/ with its parameters.
+                const reason = error?.startsWith('{') ? translateMessage(trans, error) : error && trans(error);
 
                 setFailure(
-                    error ? trans('cloning.errors.failed', { error: trans(error) }) : trans('common.unexpected_error'),
+                    reason ? trans('cloning.errors.failed', { error: reason }) : trans('common.unexpected_error'),
                 );
                 setStatus('error');
             },

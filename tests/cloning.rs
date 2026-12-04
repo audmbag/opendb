@@ -327,6 +327,7 @@ async fn clone_and_check(source: Driver, target: Driver) -> laravel::Result<()> 
         create_database: true,
         options: CloningOptions::default(),
         excluded: Vec::new(),
+        anonymisation: None,
     };
 
     let report = clone_database(&request, &tunnels, &CloningProgress::detached()).await;
@@ -463,6 +464,7 @@ async fn the_options_decide_what_happens_to_the_target_and_to_the_tables_left_ou
             ..CloningOptions::default()
         },
         excluded: vec!["tags".to_owned()],
+        anonymisation: None,
     };
 
     let report = clone_database(&request, &tunnels, &CloningProgress::detached())
@@ -509,6 +511,7 @@ async fn a_cancelled_cloning_stops_before_its_next_table(_app: Application) -> l
         create_database: true,
         options: CloningOptions::default(),
         excluded: Vec::new(),
+        anonymisation: None,
     };
     let progress = CloningProgress::detached();
 

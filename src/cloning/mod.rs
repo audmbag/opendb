@@ -1,5 +1,7 @@
-//! The cloning of a database into another, of the same engine or not: its schema, its rows, then its foreign keys.
+//! The cloning of a database into another, of the same engine or not: its schema, its rows, anonymised as the user
+//! chose, then its foreign keys.
 
+pub mod anonymisation;
 pub mod connection;
 pub mod copy;
 pub mod ddl;
@@ -12,6 +14,7 @@ use std::time::Instant;
 use laravel::db::sqlx;
 use serde::{Deserialize, Serialize};
 
+use crate::cloning::anonymisation::{AnonymisationError, AnonymisationRequest, Anonymiser};
 use crate::cloning::connection::{Database, quote};
 use crate::cloning::copy::CopyError;
 use crate::cloning::ddl::Dialects;
@@ -63,6 +66,8 @@ pub struct CloningRequest {
     pub options: CloningOptions,
     /// The tables the user left out.
     pub excluded: Vec<String>,
+    /// The transformation of the columns; none keeps every value.
+    pub anonymisation: Option<AnonymisationRequest>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +76,9 @@ pub enum CloningError {
     Cancelled,
     #[error("{0}")]
     Connection(#[from] ConnectionError),
+    /// A transformation the source's column doesn't take: the cloning didn't start.
+    #[error("{}", .0.message())]
+    Anonymisation(AnonymisationError),
     #[error("{0}")]
     Database(String),
 }
@@ -141,13 +149,41 @@ pub async fn clone_database(
 
     progress.phase_started(Phase::Preparing);
 
-    if request.create_database {
-        connection::create_database(&request.target, tunnels).await?;
-    }
-
     let mut source = Database::open(&request.source, tunnels, false).await?;
-    let mut target = Database::open(&request.target, tunnels, request.create_database).await?;
-    let result = Cloning::new(request, &mut source, &mut target, progress).run().await;
+    // The anonymisation is checked against the source before the target is touched.
+    let prepared = match DatabaseSchema::read(&mut source).await {
+        Ok(schema) => match &request.anonymisation {
+            Some(anonymisation) => Anonymiser::new(anonymisation, &schema)
+                .map(|anonymiser| (schema, Some(anonymiser)))
+                .map_err(CloningError::Anonymisation),
+            None => Ok((schema, None)),
+        },
+        Err(error) => Err(CloningError::from(error)),
+    };
+    let (source_schema, anonymiser) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            source.close().await;
+            return Err(error);
+        }
+    };
+    let opened = async {
+        if request.create_database {
+            connection::create_database(&request.target, tunnels).await?;
+        }
+
+        Database::open(&request.target, tunnels, request.create_database).await
+    };
+    let mut target = match opened.await {
+        Ok(target) => target,
+        Err(error) => {
+            source.close().await;
+            return Err(error.into());
+        }
+    };
+    let result = Cloning::new(request, &mut source, &mut target, anonymiser, progress)
+        .run(source_schema)
+        .await;
 
     source.close().await;
     target.close().await;
@@ -181,6 +217,7 @@ struct Cloning<'a> {
     target: &'a mut Database,
     progress: &'a CloningProgress,
     dialects: Dialects,
+    anonymiser: Option<Anonymiser>,
     reports: Vec<TableReport>,
     warnings: Vec<String>,
 }
@@ -190,6 +227,7 @@ impl<'a> Cloning<'a> {
         request: &'a CloningRequest,
         source: &'a mut Database,
         target: &'a mut Database,
+        anonymiser: Option<Anonymiser>,
         progress: &'a CloningProgress,
     ) -> Self {
         let dialects = Dialects {
@@ -203,6 +241,7 @@ impl<'a> Cloning<'a> {
             target,
             progress,
             dialects,
+            anonymiser,
             reports: Vec::new(),
             warnings: Vec::new(),
         }
@@ -226,9 +265,7 @@ impl<'a> Cloning<'a> {
         });
     }
 
-    async fn run(mut self) -> Result<(Vec<TableReport>, Vec<String>), CloningError> {
-        let source_schema = DatabaseSchema::read(self.source).await?;
-
+    async fn run(mut self, source_schema: DatabaseSchema) -> Result<(Vec<TableReport>, Vec<String>), CloningError> {
         self.prepare_sessions().await;
         self.check_cancelled()?;
 
@@ -488,7 +525,15 @@ impl<'a> Cloning<'a> {
 
         self.progress.table_started(&table.name, position, count, expected_rows);
 
-        let copied = copy::copy_table(self.source, self.target, table, target_table, self.progress).await;
+        let columns: Vec<&str> = copy::shared_columns(table, target_table)
+            .iter()
+            .map(|(column, _)| column.name.as_str())
+            .collect();
+        let anonymiser = self
+            .anonymiser
+            .as_mut()
+            .and_then(|anonymiser| anonymiser.rows(&table.name, &columns));
+        let copied = copy::copy_table(self.source, self.target, table, target_table, anonymiser, self.progress).await;
         let (status, rows, error) = match copied {
             Ok(rows) => match copy::follow_sequences(self.target, target_table).await {
                 Ok(()) => (TableStatus::Transferred, rows, None),

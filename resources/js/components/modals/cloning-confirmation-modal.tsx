@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import CardFrame from '@/components/card-frame';
 import { CLONING_SWITCH_OPTIONS } from '@/components/cloning/cloning-configuration';
 import type { CloningPayload } from '@/components/cloning/cloning.types';
+import { useCloningLabels } from '@/components/cloning/use-cloning-labels';
 import { DatabaseStatusBar } from '@/components/database-status-bar';
 import Button from '@/components/form/button';
 import Modal from '@/components/modals/modal';
@@ -33,22 +34,36 @@ const BooleanBadge = ({ value }: { value: boolean }) => {
 };
 
 /**
- * What the cloning will do, from the source to the target: the tables cloned, those the agent may read, and the
- * switches chosen.
+ * What the cloning will do, from the source to the target: the tables cloned, those the agent may read, the columns
+ * anonymised, and the switches chosen.
  */
 export default function CloningConfirmationModal({ open, onOpenChange, source, payload, onConfirm }: Props) {
     const { t } = useLaravelReactI18n();
+    const labels = useCloningLabels();
     const destination = payload.cloningDriverConfig as DriverConfig;
 
     const summary = useMemo(() => {
         const tables = source.tables_info ?? [];
         const cloned = tables.filter((table) => !payload.cloningDisabled.includes(table.name));
+        const strategies: Record<string, number> = {};
+        let anonymisedColumns = 0;
+
+        for (const table of cloned) {
+            for (const { strategy } of Object.values(payload.anonymisation.tables[table.name] ?? {})) {
+                if (strategy !== 'keep') {
+                    anonymisedColumns++;
+                    strategies[strategy] = (strategies[strategy] ?? 0) + 1;
+                }
+            }
+        }
 
         return {
             total: tables.length,
             cloned: cloned.length,
             ignored: tables.length - cloned.length,
             agentAccessible: cloned.filter((table) => !payload.agentDisabled.includes(table.name)).length,
+            anonymisedColumns,
+            strategies: Object.entries(strategies),
         };
     }, [payload, source.tables_info]);
 
@@ -71,7 +86,7 @@ export default function CloningConfirmationModal({ open, onOpenChange, source, p
                         <DatabaseStatusBar driver_config={destination} showLabels={false} buttons={[]} />
                     </div>
 
-                    <CardFrame title={t('projects.steps.tables')} innerPadding={false}>
+                    <CardFrame title={t('cloning.ui.tables_and_anonymisation')} innerPadding={false}>
                         <SummaryRow label={t('cloning.ui.tables_to_clone')}>
                             <Badge variant="primary-light">
                                 {t('cloning.ui.count_of', { count: summary.cloned, total: summary.total })}
@@ -84,6 +99,14 @@ export default function CloningConfirmationModal({ open, onOpenChange, source, p
                             <Badge variant="secondary">
                                 {t('cloning.ui.count_of', { count: summary.agentAccessible, total: summary.cloned })}
                             </Badge>
+                        </SummaryRow>
+                        <SummaryRow label={t('cloning.ui.anonymised_columns')}>
+                            {summary.strategies.map(([strategy, count]) => (
+                                <Badge key={strategy} variant="outline">
+                                    {t('cloning.ui.strategy_count', { strategy: labels.strategy(strategy), count })}
+                                </Badge>
+                            ))}
+                            <Badge variant="secondary">{summary.anonymisedColumns}</Badge>
                         </SummaryRow>
                     </CardFrame>
 

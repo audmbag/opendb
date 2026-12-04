@@ -5,12 +5,15 @@ import {
     ChevronRightIcon,
     CopyIcon,
     DatabaseIcon,
+    HatGlassesIcon,
     SettingsIcon,
 } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import CloningConfiguration from '@/components/cloning/cloning-configuration';
 import type { CloningConfigurationFormRef } from '@/components/cloning/cloning-configuration';
 import type { CloningPayload } from '@/components/cloning/cloning.types';
+import { useCloningStore } from '@/components/cloning/cloning-store';
+import TablesAnonymisation from '@/components/cloning/tables-anonymisation';
 import { DatabaseStatusBar } from '@/components/database-status-bar';
 import Button from '@/components/form/button';
 import type { WizardStep } from '@/components/form/wizard';
@@ -25,8 +28,8 @@ import { useProjectModal } from '@/hooks/use-project-modal';
 import { useTempProjectStore } from '@/store/use-project-store';
 
 /**
- * The steps of a cloning: the target database, once it answers; the tables of the clone and those its agent may read;
- * the switches of the cloning. A confirmation comes before the cloning starts.
+ * The steps of a cloning: the target database, once it answers; the anonymisation of its columns; the tables of the
+ * clone and those its agent may read; the switches of the cloning. A confirmation comes before the cloning starts.
  */
 const CloningConnectionForm = () => {
     const { t } = useLaravelReactI18n();
@@ -82,6 +85,8 @@ const CloningConnectionForm = () => {
         setCloningPayload({
             cloningId: crypto.randomUUID(),
             cloningDriverConfig,
+            // The anonymisation step is gone by now: its choices are kept in the store.
+            anonymisation: useCloningStore.getState().buildDraft(),
             options: configurationRef.current.submit(),
             agentDisabled: tables.filter((table) => !table.agentAccessEnabled).map((table) => table.name),
             cloningDisabled: tables.filter((table) => !table.cloningIncludingEnabled).map((table) => table.name),
@@ -111,6 +116,15 @@ const CloningConnectionForm = () => {
                         onFinish={() => setProcessing(false)}
                     />
                 ),
+            },
+            {
+                id: 'anonymisation',
+                header: {
+                    title: t('cloning.ui.steps.anonymisation'),
+                    description: t('cloning.ui.steps.anonymisation_description'),
+                    icon: HatGlassesIcon,
+                },
+                content: <TablesAnonymisation />,
             },
             {
                 id: 'tables',

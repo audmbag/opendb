@@ -30,6 +30,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/{project}/save-with-cloning", cloning::store)
                 .middleware(Timeout::none());
+            route.get("/{project}/cloning/anonymisation", cloning::anonymisation);
             route.get("/{project}/cloning/{cloning}/progress", cloning::progress);
             route.post("/{project}/cloning/{cloning}/cancel", cloning::cancel);
         });

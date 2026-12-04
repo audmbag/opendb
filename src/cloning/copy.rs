@@ -4,6 +4,7 @@
 use laravel::db::sqlx::{self, Row, TypeInfo, ValueRef};
 use laravel::stream::TryStreamExt;
 
+use crate::cloning::anonymisation::RowAnonymiser;
 use crate::cloning::connection::{Database, quote};
 use crate::cloning::progress::CloningProgress;
 use crate::cloning::schema::{ColumnSchema, Family, Kind, TableSchema};
@@ -31,7 +32,7 @@ impl From<sqlx::Error> for CopyError {
 
 /// A value on its way from one engine to another.
 #[derive(Clone, Debug, PartialEq)]
-enum Value {
+pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
@@ -78,15 +79,12 @@ fn select_expression(family: Family, column: &ColumnSchema) -> String {
     }
 }
 
-/// Copy the rows of the table. The rows the target had are deleted first, in the same transaction.
-pub async fn copy_table(
-    source: &mut Database,
-    target: &mut Database,
-    source_table: &TableSchema,
-    target_table: &TableSchema,
-    progress: &CloningProgress,
-) -> Result<u64, CopyError> {
-    let columns: Vec<(&ColumnSchema, &ColumnSchema)> = source_table
+/// The columns of the source the target has too, in the order of the source, with the target's own.
+pub fn shared_columns<'a>(
+    source_table: &'a TableSchema,
+    target_table: &'a TableSchema,
+) -> Vec<(&'a ColumnSchema, &'a ColumnSchema)> {
+    source_table
         .stored_columns()
         .filter_map(|column| {
             target_table
@@ -94,11 +92,33 @@ pub async fn copy_table(
                 .find(|target| target.name == column.name)
                 .map(|target| (column, target))
         })
-        .collect();
+        .collect()
+}
+
+/// Copy the rows of the table, transformed by the anonymisation if it changes some of its columns. The rows the
+/// target had are deleted first, in the same transaction.
+pub async fn copy_table(
+    source: &mut Database,
+    target: &mut Database,
+    source_table: &TableSchema,
+    target_table: &TableSchema,
+    anonymiser: Option<RowAnonymiser<'_>>,
+    progress: &CloningProgress,
+) -> Result<u64, CopyError> {
+    let columns = shared_columns(source_table, target_table);
 
     target.execute("begin").await?;
 
-    let copied = copy_rows(source, target, source_table, target_table, &columns, progress).await;
+    let copied = copy_rows(
+        source,
+        target,
+        source_table,
+        target_table,
+        &columns,
+        anonymiser,
+        progress,
+    )
+    .await;
 
     match copied {
         Ok(rows) => {
@@ -120,6 +140,7 @@ async fn copy_rows(
     source_table: &TableSchema,
     target_table: &TableSchema,
     columns: &[(&ColumnSchema, &ColumnSchema)],
+    mut anonymiser: Option<RowAnonymiser<'_>>,
     progress: &CloningProgress,
 ) -> Result<u64, CopyError> {
     let target_family = target.family();
@@ -156,11 +177,15 @@ async fn copy_rows(
             let mut rows = sqlx::query(select).fetch($connection);
 
             while let Some(row) = rows.try_next().await? {
-                let values = reads
+                let mut values = reads
                     .iter()
                     .enumerate()
                     .map(|(index, read)| decode(&row, index, *read))
                     .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+                if let Some(anonymiser) = anonymiser.as_mut() {
+                    anonymiser.apply(&mut values);
+                }
 
                 batch.push(writer.convert(values, source_family));
 
