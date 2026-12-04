@@ -353,6 +353,7 @@
     "cloning.faker.methods.uuid": "UUID",
     "cloning.faker.methods.words": "Words",
     "cloning.faker.methods.year": "Year",
+    "cloning.faker.options.any": "Any",
     "cloning.faker.options.female": "Female",
     "cloning.faker.options.male": "Male",
     "cloning.faker.parameters.asText": "As text",

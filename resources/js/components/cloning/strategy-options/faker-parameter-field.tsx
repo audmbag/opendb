@@ -7,6 +7,9 @@ import Input from '@/components/form/input';
 import Select from '@/components/form/select';
 import Switch from '@/components/form/switch';
 
+/** The option of an enum parameter left out: the select refuses an empty value. */
+const ANY_OPTION = 'any';
+
 const FakerParameterField = ({
     table,
     column,
@@ -34,12 +37,15 @@ const FakerParameterField = ({
     }
 
     if (parameter.type === 'enum') {
+        // A parameter that may be left out offers to take no option back, under a value of its own.
+        const options = [...(parameter.nullable ? [ANY_OPTION] : []), ...(parameter.options ?? [])];
+
         return (
             <Select
                 label={label}
-                value={current === null ? '' : String(current)}
-                onValueChange={(v) => setFakerArgument(table, column, index, v)}
-                items={(parameter.options ?? []).map((option) => ({
+                value={current === null ? (parameter.nullable ? ANY_OPTION : '') : String(current)}
+                onValueChange={(v) => setFakerArgument(table, column, index, v === ANY_OPTION ? null : v)}
+                items={options.map((option) => ({
                     value: option,
                     label: labels.fakerParameterOption(option),
                 }))}

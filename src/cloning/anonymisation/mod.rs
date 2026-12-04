@@ -2,6 +2,7 @@
 //! personal data it recognizes, the user changes them, then each row is transformed on its way to the target.
 
 pub mod column;
+mod data;
 pub mod faker;
 pub mod matchers;
 mod proposal;

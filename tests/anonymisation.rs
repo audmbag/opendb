@@ -262,6 +262,11 @@ async fn a_transformation_its_column_refuses_stops_the_cloning_before_it_starts(
             json!({ "customers": { "phone": { "strategy": "fake", "fakerMethod": "regexify", "fakerArguments": ["[a-"] } } }),
             "anonymisation.tables.customers.phone",
         ),
+        // A first name is of either gender, or of one of them.
+        (
+            json!({ "customers": { "name": { "strategy": "fake", "fakerMethod": "firstName", "fakerArguments": ["other"] } } }),
+            "anonymisation.tables.customers.name",
+        ),
         (
             json!({ "customers": { "missing": { "strategy": "null" } } }),
             "anonymisation.tables.customers.missing",

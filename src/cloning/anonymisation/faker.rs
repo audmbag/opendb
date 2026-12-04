@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::cloning::anonymisation::column::{Category, ColumnInfo};
+use crate::cloning::anonymisation::data;
 use crate::cloning::copy::Value;
 
 /// The language of the fake names, addresses and phone numbers.
@@ -28,6 +29,13 @@ impl Locale {
             _ => Self::En,
         }
     }
+}
+
+/// The gender of a first name, when the column asks for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gender {
+    Male,
+    Female,
 }
 
 /// The methods of Faker that opendb offers, by their name in Faker.
@@ -187,6 +195,15 @@ impl Parameter {
 
     fn date(name: &'static str, default: &str) -> Self {
         Self::new(name, "date-expression", json!(default))
+    }
+
+    /// One of `options`, or none.
+    fn choice(name: &'static str, options: &[&'static str]) -> Self {
+        Self {
+            nullable: true,
+            options: Some(options.to_vec()),
+            ..Self::new(name, "enum", Json::Null)
+        }
     }
 }
 
@@ -390,7 +407,8 @@ pub fn definition(method: FakerMethod, info: Option<&ColumnInfo>) -> MethodOptio
                 Parameter::float("max", 180.0, Some(-180.0), Some(180.0)),
             ],
         ),
-        Name | FirstName | LastName => MethodOption::new(method, "person", Vec::new()),
+        Name | FirstName => MethodOption::new(method, "person", vec![Parameter::choice("gender", &["male", "female"])]),
+        LastName => MethodOption::new(method, "person", Vec::new()),
         SafeEmail | UserName | PhoneNumber | E164PhoneNumber => MethodOption::new(method, "contact", Vec::new()),
         City | Country | CountryCode | StreetAddress | Address | Postcode | BuildingNumber | State | Timezone => {
             MethodOption::new(method, "address", Vec::new())
@@ -432,6 +450,7 @@ enum Arguments {
     Chance(f64),
     Moment { format: String, max: Timestamp },
     Year(i16),
+    Gender(Option<Gender>),
 }
 
 /// The argument at `index`: the one sent, or the parameter's default when it is missing or null.
@@ -538,6 +557,12 @@ impl Fake {
 
                 Arguments::Regex(Box::new(regex))
             }
+            Name | FirstName => Arguments::Gender(match string(arguments, 0, "gender", "")? {
+                "" => None,
+                "male" => Some(Gender::Male),
+                "female" => Some(Gender::Female),
+                _ => return Err(refused("gender")),
+            }),
             Bothify => Arguments::Pattern(string(arguments, 0, "pattern", "??-####")?.to_owned()),
             Numerify => Arguments::Pattern(string(arguments, 0, "pattern", "###-####")?.to_owned()),
             NumberBetween => {
@@ -656,8 +681,16 @@ impl Fake {
                 Value::Text(sentences.join(" "))
             }
             (Text, Arguments::MaxChars(chars)) => Value::Text(text(rng, *chars)),
-            (Name, _) => localized!(fake::faker::name::raw::Name),
-            (FirstName, _) => localized!(fake::faker::name::raw::FirstName),
+            (Name, Arguments::Gender(gender)) => {
+                let first = first_name(rng, locale, *gender);
+                let last: String = match locale {
+                    Locale::Fr => fake::faker::name::raw::LastName(FR_FR).fake_with_rng(rng),
+                    Locale::En => fake::faker::name::raw::LastName(EN).fake_with_rng(rng),
+                };
+
+                Value::Text(format!("{first} {last}"))
+            }
+            (FirstName, Arguments::Gender(gender)) => Value::Text(first_name(rng, locale, *gender)),
             (LastName, _) => localized!(fake::faker::name::raw::LastName),
             (SafeEmail, _) => localized!(fake::faker::internet::raw::SafeEmail),
             (UserName, _) => localized!(fake::faker::internet::raw::Username),
@@ -666,6 +699,7 @@ impl Fake {
                 Locale::Fr => format!("+33{}{}", rng.random_range(1..=9), digits(rng, 8)),
                 Locale::En => format!("+1{}{}", rng.random_range(201..=989), digits(rng, 7)),
             }),
+            (City, _) if locale == Locale::Fr => Value::Text(pick(rng, data::FRENCH_TOWNS).0.to_owned()),
             (City, _) => localized!(fake::faker::address::raw::CityName),
             (Country, _) => localized!(fake::faker::address::raw::CountryName),
             (CountryCode, _) => localized!(fake::faker::address::raw::CountryCode),
@@ -673,10 +707,11 @@ impl Fake {
             (Address, _) => {
                 let street = street_address(rng, locale);
                 let (postcode, city): (String, String) = match locale {
-                    Locale::Fr => (
-                        fake::faker::address::raw::PostCode(FR_FR).fake_with_rng(rng),
-                        fake::faker::address::raw::CityName(FR_FR).fake_with_rng(rng),
-                    ),
+                    Locale::Fr => {
+                        let (city, postcode, _) = pick(rng, data::FRENCH_TOWNS);
+
+                        (postcode.to_owned(), city.to_owned())
+                    }
                     Locale::En => (
                         fake::faker::address::raw::PostCode(EN).fake_with_rng(rng),
                         fake::faker::address::raw::CityName(EN).fake_with_rng(rng),
@@ -685,11 +720,19 @@ impl Fake {
 
                 Value::Text(format!("{street}, {postcode} {city}"))
             }
+            (Postcode, _) if locale == Locale::Fr => Value::Text(pick(rng, data::FRENCH_TOWNS).1.to_owned()),
             (Postcode, _) => localized!(fake::faker::address::raw::PostCode),
             (BuildingNumber, _) => localized!(fake::faker::address::raw::BuildingNumber),
+            (State, _) if locale == Locale::Fr => Value::Text(pick(rng, data::FRENCH_REGIONS).to_owned()),
             (State, _) => localized!(fake::faker::address::raw::StateName),
             (Timezone, _) => localized!(fake::faker::address::raw::TimeZone),
+            (Company, _) if locale == Locale::Fr => {
+                let name: String = fake::faker::name::raw::LastName(FR_FR).fake_with_rng(rng);
+
+                Value::Text(format!("{name} {}", pick(rng, data::FRENCH_COMPANY_FORMS)))
+            }
             (Company, _) => localized!(fake::faker::company::raw::CompanyName),
+            (JobTitle, _) if locale == Locale::Fr => Value::Text(pick(rng, data::FRENCH_JOBS).to_owned()),
             (JobTitle, _) => localized!(fake::faker::job::raw::Title),
             (Url, _) => {
                 let domain: String = fake::faker::lorem::en::Word().fake_with_rng(rng);
@@ -862,11 +905,34 @@ fn replace_placeholders(rng: &mut StdRng, pattern: &str, letters: bool) -> Strin
         .collect()
 }
 
+/// One of `values`.
+fn pick<T: Copy>(rng: &mut StdRng, values: &[T]) -> T {
+    values[rng.random_range(0..values.len())]
+}
+
+/// A first name of the gender, or of either.
+fn first_name(rng: &mut StdRng, locale: Locale, gender: Option<Gender>) -> String {
+    let names = match (locale, gender) {
+        (Locale::Fr, Some(Gender::Male)) => data::FRENCH_MALE_FIRST_NAMES,
+        (Locale::Fr, Some(Gender::Female)) => data::FRENCH_FEMALE_FIRST_NAMES,
+        (Locale::En, Some(Gender::Male)) => data::ENGLISH_MALE_FIRST_NAMES,
+        (Locale::En, Some(Gender::Female)) => data::ENGLISH_FEMALE_FIRST_NAMES,
+        (Locale::Fr, None) => return fake::faker::name::raw::FirstName(FR_FR).fake_with_rng(rng),
+        (Locale::En, None) => return fake::faker::name::raw::FirstName(EN).fake_with_rng(rng),
+    };
+
+    pick(rng, names).to_owned()
+}
+
 fn street_address(rng: &mut StdRng, locale: Locale) -> String {
     let (number, street): (String, String) = match locale {
         Locale::Fr => (
-            fake::faker::address::raw::BuildingNumber(FR_FR).fake_with_rng(rng),
-            fake::faker::address::raw::StreetName(FR_FR).fake_with_rng(rng),
+            rng.random_range(1..=180).to_string(),
+            format!(
+                "{} {}",
+                pick(rng, data::FRENCH_STREET_TYPES),
+                pick(rng, data::FRENCH_STREET_NAMES)
+            ),
         ),
         Locale::En => (
             fake::faker::address::raw::BuildingNumber(EN).fake_with_rng(rng),
@@ -1007,6 +1073,72 @@ mod tests {
         );
         assert!(moment("+5 years", now).unwrap() > now);
         assert!(moment("someday", now).is_none());
+    }
+
+    fn values(method: FakerMethod, arguments: Arguments, locale: Locale) -> Vec<String> {
+        let fake = Fake { method, arguments };
+        let mut generator = Generator::new(locale);
+
+        (0..200)
+            .map(|_| match fake.generate(&mut generator) {
+                Value::Text(text) => text,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn french_places_and_jobs_are_french() {
+        let towns: Vec<&str> = data::FRENCH_TOWNS.iter().map(|(city, ..)| *city).collect();
+
+        assert!(
+            values(FakerMethod::City, Arguments::None, Locale::Fr)
+                .iter()
+                .all(|city| towns.contains(&city.as_str()))
+        );
+        assert!(
+            values(FakerMethod::State, Arguments::None, Locale::Fr)
+                .iter()
+                .all(|region| data::FRENCH_REGIONS.contains(&region.as_str()))
+        );
+        assert!(
+            values(FakerMethod::JobTitle, Arguments::None, Locale::Fr)
+                .iter()
+                .all(|job| data::FRENCH_JOBS.contains(&job.as_str()))
+        );
+
+        // The postcode of an address is that of its town.
+        for address in values(FakerMethod::Address, Arguments::None, Locale::Fr) {
+            let (_, place) = address.rsplit_once(", ").unwrap();
+            let (postcode, city) = place.split_once(' ').unwrap();
+
+            assert!(
+                data::FRENCH_TOWNS
+                    .iter()
+                    .any(|town| town.0 == city && town.1 == postcode),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_name_has_the_gender_asked() {
+        let female = values(
+            FakerMethod::FirstName,
+            Arguments::Gender(Some(Gender::Female)),
+            Locale::Fr,
+        );
+        let male = values(FakerMethod::Name, Arguments::Gender(Some(Gender::Male)), Locale::En);
+
+        assert!(
+            female
+                .iter()
+                .all(|name| data::FRENCH_FEMALE_FIRST_NAMES.contains(&name.as_str()))
+        );
+        assert!(male.iter().all(|name| {
+            name.split_once(' ')
+                .is_some_and(|(first, _)| data::ENGLISH_MALE_FIRST_NAMES.contains(&first))
+        }));
     }
 
     #[test]
