@@ -26,6 +26,7 @@ pub fn routes(route: &mut Router) {
             route.post("/{project}/store-driver-config", project::store_driver_config);
             route.post("/{project}/save-table-infos", project::save_table_infos);
             route.get("/{project}/settings/agent-tables", agent_tables::index);
+            route.delete("/{project}", project::destroy);
             route.post("/{project}/test-connection", driver_config::test_saved);
             route.post("/{project}/open-folder", project::open_folder);
             // A cloning lasts as long as its database: it stops itself once the page stops polling its progress.

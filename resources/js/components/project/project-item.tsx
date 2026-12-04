@@ -1,13 +1,17 @@
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { PlugIcon } from 'lucide-react';
-import React, { memo } from 'react';
+import { PlugIcon, TrashIcon } from 'lucide-react';
+import React, { memo, useCallback, useState } from 'react';
+import { toast } from 'sonner';
 import DatabaseIconHelper from '@/components/database-icon-helper';
+import Button from '@/components/form/button';
+import DeleteProjectDialog from '@/components/project/delete-project-dialog';
 import { FramePanel } from '@/components/reui/frame';
 import Tooltip from '@/components/tooltip';
 import { H6, Muted } from '@/components/typograpfy/typography';
 import { buttonVariants } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { translateError } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/intl';
 import { projectEntryUrl } from '@/lib/last-project-page';
 import { cn } from '@/lib/utils';
@@ -42,6 +46,26 @@ export const ProjectItemSkeleton = memo(({ count = 3 }: { count?: number }) => (
 
 const ProjectItem = ({ project, className, ...props }: Props) => {
     const { t } = useLaravelReactI18n();
+    const [confirming, setConfirming] = useState(false);
+    const [processing, setProcessing] = useState(false);
+    const [error, setError] = useState<string | undefined>(undefined);
+
+    const deleteProject = useCallback(
+        (name: string) => {
+            router.delete(`/projects/${project.id}`, {
+                data: { name },
+                preserveScroll: true,
+                onStart: () => setProcessing(true),
+                onFinish: () => setProcessing(false),
+                onError: (errors) => setError(translateError(t, 'name', errors.name)),
+                onSuccess: () => {
+                    setConfirming(false);
+                    toast.success(t('projects.deleted', { project: project.name }), { duration: 5000 });
+                },
+            });
+        },
+        [project.id, project.name, t],
+    );
 
     return (
         <FramePanel className={cn('flex flex-col justify-between gap-4 bg-card sm:flex-row', className)} {...props}>
@@ -68,7 +92,28 @@ const ProjectItem = ({ project, className, ...props }: Props) => {
                     <PlugIcon />
                     {t('projects.connect')}
                 </Link>
+                {project.can_manage && (
+                    <Button
+                        variant="destructive"
+                        size="icon"
+                        icon={TrashIcon}
+                        tooltip={t('projects.delete.title')}
+                        processing={processing}
+                        onClick={() => setConfirming(true)}
+                    />
+                )}
             </div>
+            <DeleteProjectDialog
+                projectName={project.name}
+                open={confirming}
+                onOpenChange={(open) => {
+                    setConfirming(open);
+                    setError(undefined);
+                }}
+                onConfirm={deleteProject}
+                processing={processing}
+                error={error}
+            />
         </FramePanel>
     );
 };

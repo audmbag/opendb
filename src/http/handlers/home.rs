@@ -57,7 +57,7 @@ struct RecentProject {
     created_at: Timestamp,
     updated_at: Timestamp,
     driver_config: Option<ConnectionSummary>,
-    /// Deleting a project comes with its own step: until then, no one may.
+    /// Whether the user may delete the project: every user, until the privileges arrive.
     can_manage: bool,
 }
 
@@ -92,7 +92,7 @@ impl From<Project> for RecentProject {
             created_at: project.created_at,
             updated_at: project.updated_at,
             driver_config,
-            can_manage: false,
+            can_manage: true,
         }
     }
 }

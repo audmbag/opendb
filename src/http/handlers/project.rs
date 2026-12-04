@@ -36,6 +36,14 @@ pub struct TableInfos {
     pub agent_disabled: Vec<String>,
 }
 
+/// The name of the project, typed again to confirm its deletion.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ProjectDeletion {
+    #[validate(required.message("requests.project_deletion.required"))]
+    pub name: String,
+}
+
 /// Save the first step as a draft, or change the draft the user came back to.
 pub async fn store_infos(user: Authenticated<User>, input: Valid<ProjectInfo>) -> laravel::Result<Json<Project>> {
     let draft = match input.id.as_deref().filter(|id| !id.is_empty()) {
@@ -184,6 +192,18 @@ pub async fn save_table_infos(mut project: Project, input: Valid<TableInfos>) ->
 }
 
 /// The folder of a project must exist, and the application must be able to write in it.
+/// Delete the project and its connection, once its name is typed again: its folder stays on the disk. Every user may,
+/// until the privileges arrive.
+pub async fn destroy(project: Project, input: Valid<ProjectDeletion>) -> laravel::Result<Redirect> {
+    if input.name != project.name {
+        invalid!(name => "requests.project_deletion.in");
+    }
+
+    project.delete().await?;
+
+    Ok(Redirect::back())
+}
+
 /// Open the folder of the project in the file explorer of the system, on the machine opendb runs on.
 pub async fn open_folder(project: Project) -> laravel::Result<NoContent> {
     let failed = |key: &str, error: Option<String>| {
