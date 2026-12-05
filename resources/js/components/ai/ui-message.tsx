@@ -2,6 +2,7 @@ import type { ChatStatus, DataUIPart, FileUIPart, TextUIPart, UIMessage as AiUIM
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CheckIcon, CircleStopIcon, CopyIcon, RefreshCcwIcon } from 'lucide-react';
 import { memo, useCallback, useState } from 'react';
+import ArtifactPreviewButton from '@/components/ai/artifact-preview-button';
 import AttachmentItem from '@/components/ai/attachment-item';
 import { markdownTableComponents } from '@/components/ai/markdown-table';
 import { Attachments } from '@/components/ai-elements/attachments';
@@ -15,6 +16,7 @@ import {
 import { useSyntaxTheme } from '@/hooks/use-syntax-theme';
 import { uppercaseSqlBlocks } from '@/lib/sql';
 import { cn } from '@/lib/utils';
+import type { CustomOutputToolUIPart } from '@/types/agent';
 
 type Props = {
     message: AiUIMessage;
@@ -43,6 +45,10 @@ type Props = {
      * The text the copy action copies, the whole answer when it is written in several parts.
      */
     copyText?: string;
+    /**
+     * The artifacts of the answer, shown below its last text.
+     */
+    artifactables?: CustomOutputToolUIPart[];
 };
 
 const CopyAction = memo(({ content }: { content: string }) => {
@@ -71,8 +77,8 @@ const CopyAction = memo(({ content }: { content: string }) => {
 });
 
 /**
- * A text of a message, after the files joined to it, with the actions on it once written. The artifacts of the tools
- * come with the tools of the agent.
+ * A text of a message, after the files joined to it, with the artifacts of the answer and the actions on it once
+ * written.
  */
 const UIMessage = ({
     message,
@@ -86,6 +92,7 @@ const UIMessage = ({
     onRetry,
     hasActions = true,
     copyText,
+    artifactables,
 }: Props) => {
     const { t } = useLaravelReactI18n();
     const { definition: syntaxTheme } = useSyntaxTheme();
@@ -117,6 +124,10 @@ const UIMessage = ({
                     {uppercaseSqlBlocks(part.text)}
                 </MessageResponse>
             </MessageContent>
+
+            {artifactables && artifactables.length > 0 && (
+                <ArtifactPreviewButton artifactables={artifactables} isMessageSaved={!isLast || status === 'ready'} />
+            )}
 
             {hasActions && (!isLast || status === 'ready') && (
                 <MessageActions className={cn({ 'justify-end': message.role === 'user' })}>

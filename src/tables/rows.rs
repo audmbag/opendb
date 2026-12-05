@@ -112,8 +112,14 @@ pub async fn count(browser: &mut Browser, table: &str, view: &TableView) -> Resu
     })
 }
 
-/// The row whose columns hold the values of the key, usually those of its primary key.
-pub async fn record(browser: &mut Browser, table: &str, key: &JsonRow) -> Result<InspectedRecord, TableError> {
+/// The row whose columns hold the values of the key, usually those of its primary key. The relations with a hidden
+/// table are left out, as the agent may not follow them.
+pub async fn record(
+    browser: &mut Browser,
+    table: &str,
+    key: &JsonRow,
+    hidden_tables: &[String],
+) -> Result<InspectedRecord, TableError> {
     let table = browser.table(table)?.clone();
     let family = browser.database.family();
 
@@ -142,6 +148,7 @@ pub async fn record(browser: &mut Browser, table: &str, key: &JsonRow) -> Result
     let outgoing = table
         .foreign_keys
         .iter()
+        .filter(|foreign_key| !hidden_tables.contains(&foreign_key.referenced_table))
         .filter_map(|foreign_key| {
             Some(Outgoing {
                 columns: foreign_key.columns.clone(),
@@ -153,13 +160,18 @@ pub async fn record(browser: &mut Browser, table: &str, key: &JsonRow) -> Result
 
     let mut incoming = Vec::new();
 
-    let references = browser.schema.tables.iter().flat_map(|other| {
-        other
-            .foreign_keys
-            .iter()
-            .filter(|foreign_key| foreign_key.referenced_table == table.name)
-            .map(move |foreign_key| (other, foreign_key))
-    });
+    let references = browser
+        .schema
+        .tables
+        .iter()
+        .filter(|other| !hidden_tables.contains(&other.name))
+        .flat_map(|other| {
+            other
+                .foreign_keys
+                .iter()
+                .filter(|foreign_key| foreign_key.referenced_table == table.name)
+                .map(move |foreign_key| (other, foreign_key))
+        });
 
     for (other, foreign_key, key) in references
         .filter_map(|(other, foreign_key)| {

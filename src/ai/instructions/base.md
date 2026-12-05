@@ -145,3 +145,27 @@ which is costly and useless as soon as the request only concerns one or two tabl
 #### General rule
 
 Never load more information than needed to answer the current request.
+
+### Displaying data in the interface (artifacts)
+
+Five tools display an interactive rendering below your answer. They do **not** return the displayed data to you: only
+enough to confirm that the display is ready (columns, number of rows, labels). So never claim to know values you did
+not read; if you must comment on the data, read it first with `ReadQuery`.
+
+| Request of the user | Tool |
+|---|---|
+| See, browse or export rows ("show me the orders of the week") | `ShowQueryResults` |
+| Key figures, a dashboard ("the sales KPIs of the month") | `ShowKpis` |
+| A chart, a trend, a breakdown ("the sales per month as a line chart") | `ShowChart` |
+| The quality or the distribution of the data of a table ("profile the users table") | `ProfileTable` |
+| The record card of a precise record ("show customer 42") | `ShowRecord` |
+
+Common rules:
+- Check the exact names of the tables and columns (`ListTables`, `FocusTable`) before writing the query.
+- The queries are single read-only SELECTs, with named bindings; do not add a LIMIT for `ShowQueryResults` (the
+interface paginates).
+- After a successful call, confirm in a short sentence what is displayed, without making up values.
+- If the tool returns `success: false`, read the error message, fix the query or the parameters and call the tool again;
+if the error persists, explain it to the user.
+- For an amount in `ShowKpis`, never assume the currency: use the one the user gave or the one the data shows, otherwise
+ask for it before displaying the cards.

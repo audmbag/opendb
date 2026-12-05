@@ -64,7 +64,8 @@ impl UiStream {
         }
 
         self.close();
-        self.parts.push(MessagePart::Tool(ToolPart::new(tool_name, tool_call_id)));
+        self.parts
+            .push(MessagePart::Tool(ToolPart::new(tool_name, tool_call_id)));
         self.send(json!({ "type": "tool-input-start", "toolCallId": tool_call_id, "toolName": tool_name }));
     }
 

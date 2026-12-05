@@ -106,7 +106,7 @@ async fn selected_provider(provider: &str, model: &str) -> laravel::Result<Provi
 }
 
 /// A conversation of the user: nobody else reads it, whoever reaches its project.
-fn owned(conversation: Conversation, user: &User) -> laravel::Result<Conversation> {
+pub(crate) fn owned(conversation: Conversation, user: &User) -> laravel::Result<Conversation> {
     if conversation.belongs_to(user) && !conversation.is_archived {
         Ok(conversation)
     } else {

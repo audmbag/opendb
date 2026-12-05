@@ -3,8 +3,8 @@ use laravel::http::middleware::{LimitBody, PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, cloning, conversations, driver_config, file_tree, home, project, project_files, project_home,
-    project_settings, providers, session, settings, tables,
+    agent_tables, artifacts, cloning, conversations, driver_config, file_tree, home, project, project_files,
+    project_home, project_settings, providers, session, settings, tables,
 };
 
 pub fn routes(route: &mut Router) {
@@ -70,6 +70,13 @@ pub fn routes(route: &mut Router) {
                 .middleware(Timeout::none())
                 .middleware(LimitBody::megabytes(48));
             route.post("/cancel", conversations::cancel);
+            route.prefix("/tool-calls/{tool_call}/artifact").group(|route| {
+                route.get("/results", artifacts::results);
+                route.get("/kpis", artifacts::kpis);
+                route.get("/chart", artifacts::chart);
+                route.get("/profile", artifacts::profile);
+                route.get("/record", artifacts::record);
+            });
         });
 
         route.prefix("/{project}").group(|route| {

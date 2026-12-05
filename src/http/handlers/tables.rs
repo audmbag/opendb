@@ -157,7 +157,7 @@ pub async fn record(
     let key: JsonRow = serde_json::from_str(&record.key).unwrap_or_default();
 
     browse(project, &tunnels, &schemas, async |browser| {
-        rows::record(browser, &name.table, &key).await
+        rows::record(browser, &name.table, &key, &[]).await
     })
     .await
 }

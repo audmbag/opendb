@@ -152,8 +152,7 @@ fn response(script: &Script, body: &Value) -> String {
             json!({ "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": name, "arguments": "" } }] }),
             json!({ "tool_calls": [{ "index": 0, "function": { "arguments": arguments } }] }),
         ] {
-            let chunk =
-                json!({ "id": "answer", "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": delta }] });
+            let chunk = json!({ "id": "answer", "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": delta }] });
             events.push_str(&format!("data: {chunk}\n\n"));
         }
 

@@ -70,7 +70,10 @@ impl Turn {
         stream.start();
 
         let outcome = loop {
-            let content = match self.step(&client, &request, &options, &running, &mut stream, &mut usage).await {
+            let content = match self
+                .step(&client, &request, &options, &running, &mut stream, &mut usage)
+                .await
+            {
                 StepOutcome::CalledTools(content) => content,
                 StepOutcome::Answered => break Outcome::Completed,
                 StepOutcome::Cancelled => break Outcome::Cancelled,

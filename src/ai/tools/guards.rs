@@ -94,13 +94,28 @@ pub fn assert_read_only(sql: &str) -> Result<(), String> {
     assert_single_safe_statement(sql)
 }
 
+/// Refuse anything but a single SELECT, or WITH … SELECT: the query of an artifact is wrapped to be counted, sorted and
+/// paginated, which only a SELECT allows.
+pub fn assert_select(sql: &str) -> Result<(), String> {
+    let normalized = sql.trim().to_uppercase();
+
+    if !normalized.starts_with("SELECT") && !normalized.starts_with("WITH") {
+        return Err(message("database.guards.select_only", &[]));
+    }
+
+    assert_single_safe_statement(sql)
+}
+
 fn assert_single_safe_statement(sql: &str) -> Result<(), String> {
     let found: Vec<String> = FORBIDDEN_KEYWORD
         .find_iter(sql)
         .map(|keyword| keyword.as_str().to_uppercase())
         .collect();
 
-    if let Some(keyword) = FORBIDDEN_KEYWORDS.iter().find(|keyword| found.iter().any(|found| found == *keyword)) {
+    if let Some(keyword) = FORBIDDEN_KEYWORDS
+        .iter()
+        .find(|keyword| found.iter().any(|found| found == *keyword))
+    {
         return Err(message("database.guards.keyword", &[("keyword", keyword)]));
     }
 
@@ -215,7 +230,10 @@ mod tests {
             assert_read_only("delete from users")
                 .is_err_and(|error| error.contains("only SELECT, WITH, EXPLAIN, SHOW and DESCRIBE"))
         );
-        assert!(assert_read_only("WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d").is_err_and(|error| error.contains("DELETE")));
+        assert!(
+            assert_read_only("WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d")
+                .is_err_and(|error| error.contains("DELETE"))
+        );
         assert!(assert_read_only("SELECT 1; SELECT 2").is_err_and(|error| error.contains("stacked")));
         assert!(assert_read_only("PRAGMA journal_mode = WAL").is_err());
         assert!(assert_read_only("PRAGMA writable_schema").is_err_and(|error| error.contains("'writable_schema'")));
@@ -232,7 +250,10 @@ mod tests {
 
         assert!(assert_query_allowed("select * from SECRETS", &hidden).is_err_and(|error| error.contains("[secrets]")));
         assert!(assert_query_allowed("SELECT * FROM \"secrets\"", &hidden).is_err());
-        assert!(assert_query_allowed("SELECT * FROM information_schema.columns", &hidden).is_err_and(|error| error.contains("system catalogs")));
+        assert!(
+            assert_query_allowed("SELECT * FROM information_schema.columns", &hidden)
+                .is_err_and(|error| error.contains("system catalogs"))
+        );
         assert!(assert_query_allowed("SELECT * FROM mysql . user", &hidden).is_err());
         assert!(assert_query_allowed("EXECUTE stmt", &hidden).is_err_and(|error| error.contains("dynamic SQL")));
         assert!(assert_query_allowed("SELECT query_to_xml('select 1', true, true, '')", &hidden).is_err());

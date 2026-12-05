@@ -8,7 +8,7 @@ const INVALID_BINDINGS: &str = "`bindings` must be a JSON object holding the par
 or an empty object {} when the query has no parameter. Call the tool again with a valid object.";
 
 /// A placeholder of the query: where it stands in the text, and the name it gives its value.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Placeholder {
     start: usize,
     end: usize,
@@ -16,7 +16,7 @@ struct Placeholder {
 }
 
 /// A query with its values in the order of its placeholders, which each engine writes its own way.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BoundQuery {
     sql: String,
     placeholders: Vec<Placeholder>,
@@ -51,6 +51,24 @@ impl BoundQuery {
         sql.push_str(&self.sql[copied..]);
 
         sql
+    }
+
+    /// The query written between two texts, such as a subquery, with the same values: its placeholders move along, and
+    /// nothing of the texts is ever read as one.
+    pub fn within(&self, before: &str, after: &str) -> Self {
+        Self {
+            sql: format!("{before}{}{after}", self.sql),
+            placeholders: self
+                .placeholders
+                .iter()
+                .map(|placeholder| Placeholder {
+                    start: placeholder.start + before.len(),
+                    end: placeholder.end + before.len(),
+                    name: placeholder.name.clone(),
+                })
+                .collect(),
+            values: self.values.clone(),
+        }
     }
 
     /// The query as the agent wrote it, without its final semicolon.
@@ -109,7 +127,9 @@ fn placeholders(sql: &str) -> Vec<Placeholder> {
                 index = sql[index..].find('\n').map_or(bytes.len(), |end| index + end);
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = sql[index + 2..].find("*/").map_or(bytes.len(), |end| index + 2 + end + 2);
+                index = sql[index + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |end| index + 2 + end + 2);
             }
             b'$' => {
                 let tag_length = sql[index + 1..]
@@ -136,7 +156,10 @@ fn placeholders(sql: &str) -> Vec<Placeholder> {
                 index += 1;
             }
             b':' => {
-                let after_word = index > 0 && (bytes[index - 1] == b':' || bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+                let after_word = index > 0
+                    && (bytes[index - 1] == b':'
+                        || bytes[index - 1].is_ascii_alphanumeric()
+                        || bytes[index - 1] == b'_');
                 let name_length = sql[index + 1..]
                     .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
                     .unwrap_or(bytes.len() - index - 1);
@@ -210,7 +233,10 @@ mod tests {
         let query = BoundQuery::new("SELECT * FROM users WHERE id = ? OR id = ?", Some(&json!([1, 2]))).unwrap();
 
         assert_eq!(query.values, [json!(1), json!(2)]);
-        assert_eq!(query.sql_with(|_| "?".to_owned()), "SELECT * FROM users WHERE id = ? OR id = ?");
+        assert_eq!(
+            query.sql_with(|_| "?".to_owned()),
+            "SELECT * FROM users WHERE id = ? OR id = ?"
+        );
     }
 
     #[test]
@@ -227,7 +253,9 @@ mod tests {
     #[test]
     fn bindings_the_model_cannot_send_are_explained() {
         assert!(BoundQuery::new("SELECT :id", Some(&json!(42))).is_err_and(|error| error.contains("JSON object")));
-        assert!(BoundQuery::new("SELECT :id", Some(&json!("{\"id\": 4}"))).is_ok_and(|query| query.values == [json!(4)]));
+        assert!(
+            BoundQuery::new("SELECT :id", Some(&json!("{\"id\": 4}"))).is_ok_and(|query| query.values == [json!(4)])
+        );
         assert!(BoundQuery::new("SELECT :id", None).is_err_and(|error| error.contains("`:id`")));
         assert!(BoundQuery::new("SELECT ?", Some(&json!({}))).is_err_and(|error| error.contains("more `?`")));
     }

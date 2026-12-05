@@ -1,6 +1,7 @@
 //! What opendb asks the models of the AI providers.
 
 pub mod answers;
+pub mod artifacts;
 pub mod catalog;
 pub mod failure;
 pub mod instructions;

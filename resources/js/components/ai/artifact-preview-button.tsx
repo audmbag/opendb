@@ -1,0 +1,63 @@
+import ChartPreview from '@/components/ai/artifacts/chart-preview';
+import KpisPreview from '@/components/ai/artifacts/kpis-preview';
+import QueryResultsPreview from '@/components/ai/artifacts/query-results-preview';
+import RecordPreview from '@/components/ai/artifacts/record-preview';
+import TableProfilePreview from '@/components/ai/artifacts/table-profile-preview';
+import { AgentTools } from '@/types/agent';
+import type {
+    ChartToolUIPart,
+    CustomOutputToolUIPart,
+    KpisToolUIPart,
+    ProfileTableToolUIPart,
+    QueryResultsToolUIPart,
+    RecordToolUIPart,
+} from '@/types/agent';
+
+type Props = {
+    artifactables: CustomOutputToolUIPart[];
+    /**
+     * Whether the message is saved, so the artifacts can load their data from the tool calls it holds.
+     */
+    isMessageSaved: boolean;
+};
+
+export function ArtifactPreview({
+    artifactable,
+    isMessageSaved,
+}: {
+    artifactable: CustomOutputToolUIPart;
+    isMessageSaved: boolean;
+}) {
+    switch (artifactable.type) {
+        case AgentTools.ShowQueryResults:
+            return <QueryResultsPreview part={artifactable as QueryResultsToolUIPart} enabled={isMessageSaved} />;
+        case AgentTools.ShowKpis:
+            return <KpisPreview part={artifactable as KpisToolUIPart} enabled={isMessageSaved} />;
+        case AgentTools.ShowChart:
+            return <ChartPreview part={artifactable as ChartToolUIPart} enabled={isMessageSaved} />;
+        case AgentTools.ProfileTable:
+            return <TableProfilePreview part={artifactable as ProfileTableToolUIPart} enabled={isMessageSaved} />;
+        case AgentTools.ShowRecord:
+            return <RecordPreview part={artifactable as RecordToolUIPart} enabled={isMessageSaved} />;
+        default:
+            return null;
+    }
+}
+
+/**
+ * The artifacts of a message, below its text. The diagram of the schema, the plan of a query and the exports come with
+ * the next steps.
+ */
+export default function ArtifactPreviewButton({ artifactables, isMessageSaved }: Props) {
+    return (
+        <div className="flex flex-col gap-2">
+            {artifactables.map((artifactable) => (
+                <ArtifactPreview
+                    key={artifactable.toolCallId}
+                    artifactable={artifactable}
+                    isMessageSaved={isMessageSaved}
+                />
+            ))}
+        </div>
+    );
+}

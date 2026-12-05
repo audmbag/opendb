@@ -1,4 +1,5 @@
 pub mod agent_tables;
+pub mod artifacts;
 pub mod cloning;
 pub mod conversations;
 pub mod driver_config;

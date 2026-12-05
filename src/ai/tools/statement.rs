@@ -49,6 +49,33 @@ pub async fn read_only(database: &mut Database, query: &BoundQuery, limit: usize
     Ok(rows)
 }
 
+/// The names of the columns the query gives, read from the statement the database prepares without running it: a
+/// query that gives no row still names its columns.
+pub async fn columns(database: &mut Database, query: &BoundQuery) -> Result<Vec<String>, String> {
+    macro_rules! prepared_columns {
+        ($connection:expr, $sql:expr) => {{
+            let statement = (&mut *$connection)
+                .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe($sql)))
+                .await
+                .map_err(|error| error_message(&error))?;
+
+            statement
+                .columns()
+                .iter()
+                .map(|column| column.name().to_owned())
+                .collect()
+        }};
+    }
+
+    Ok(match database {
+        Database::Mysql { connection, .. } => prepared_columns!(connection, query.sql_with(|_| "?".to_owned())),
+        Database::Postgres(connection) => {
+            prepared_columns!(connection, query.sql_with(|position| format!("${position}")))
+        }
+        Database::Sqlite(connection) => prepared_columns!(connection, query.sql_with(|_| "?".to_owned())),
+    })
+}
+
 /// What the database says of a query it refused, or of a connection it lost.
 pub fn error_message(error: &sqlx::Error) -> String {
     match error {
@@ -139,7 +166,9 @@ async fn postgres_rows(
     let types: Vec<Option<String>> = if query.values.is_empty() {
         Vec::new()
     } else {
-        let prepared = (&mut *connection).prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(numbered))).await?;
+        let prepared = (&mut *connection)
+            .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(numbered)))
+            .await?;
 
         match prepared.parameters() {
             Some(Either::Left(types)) => types.iter().map(|info| castable(info.name())).collect(),
@@ -150,11 +179,20 @@ async fn postgres_rows(
         Some(Some(name)) => format!("cast(${position} as {name})"),
         _ => format!("${position}"),
     });
-    let reads_rows = query.text().get(..6).is_some_and(|start| start.eq_ignore_ascii_case("select"))
-        || query.text().get(..4).is_some_and(|start| start.eq_ignore_ascii_case("with"));
+    let reads_rows = query
+        .text()
+        .get(..6)
+        .is_some_and(|start| start.eq_ignore_ascii_case("select"))
+        || query
+            .text()
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("with"));
 
     let sql = if reads_rows {
-        format!("select row_to_json(opendb_row)::text from (\n{sql}\n) as opendb_row limit {}", limit + 1)
+        format!(
+            "select row_to_json(opendb_row)::text from (\n{sql}\n) as opendb_row limit {}",
+            limit + 1
+        )
     } else {
         sql
     };
@@ -220,7 +258,10 @@ fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
         unsigned if unsigned.ends_with("UNSIGNED") => {
             let value = row.try_get_unchecked::<u64, _>(index)?;
 
-            i64::try_from(value).map_or_else(|_| Json::String(value.to_string()), |value| json_value(Value::Int(value)))
+            i64::try_from(value).map_or_else(
+                |_| Json::String(value.to_string()),
+                |value| json_value(Value::Int(value)),
+            )
         }
         "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
             json_value(Value::Int(row.try_get_unchecked::<i64, _>(index)?))
@@ -238,7 +279,11 @@ fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
 /// Bytes as text when they are readable, in hexadecimal otherwise.
 fn readable(bytes: Vec<u8>) -> Json {
     match String::from_utf8(bytes) {
-        Ok(text) if !text.chars().any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r')) => {
+        Ok(text)
+            if !text
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r')) =>
+        {
             Json::String(text)
         }
         Ok(text) => json_value(Value::Bytes(text.into_bytes())),
@@ -273,7 +318,10 @@ fn postgres_value(row: &PgRow, index: usize) -> Result<Json, sqlx::Error> {
         "TIMESTAMPTZ" => {
             let moment = row.try_get::<OffsetDateTime, _>(index)?;
 
-            Json::String(format!("{}+00", date_time_text(PrimitiveDateTime::new(moment.date(), moment.time()))))
+            Json::String(format!(
+                "{}+00",
+                date_time_text(PrimitiveDateTime::new(moment.date(), moment.time()))
+            ))
         }
         "BYTEA" => json_value(Value::Bytes(row.try_get(index)?)),
         "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" | "CHAR" | "UNKNOWN" => Json::String(row.try_get(index)?),

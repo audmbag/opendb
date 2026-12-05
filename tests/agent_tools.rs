@@ -87,7 +87,10 @@ async fn the_schema_tools_describe_only_the_tables_the_agent_may_see(_app: Appli
 
     let focused: Value = serde_json::from_str(
         &tools
-            .call("FocusTable", &json!({ "tableName": "orders", "withRelatedTables": true }))
+            .call(
+                "FocusTable",
+                &json!({ "tableName": "orders", "withRelatedTables": true }),
+            )
             .await,
     )?;
     assert_eq!(focused.as_array().map(Vec::len), Some(1));
@@ -122,7 +125,10 @@ async fn focusing_a_table_loads_the_tables_related_to_it_in_both_directions(_app
 
     let focused: Value = serde_json::from_str(
         &tools
-            .call("FocusTable", &json!({ "tableName": "customers", "withRelatedTables": true }))
+            .call(
+                "FocusTable",
+                &json!({ "tableName": "customers", "withRelatedTables": true }),
+            )
             .await,
     )?;
     let names: Vec<&str> = focused
@@ -158,7 +164,10 @@ async fn a_read_query_gives_its_rows_and_refuses_what_could_write(_app: Applicat
 
     assert_eq!(
         tools
-            .call("ReadQuery", &json!({ "query": "SELECT id FROM orders WHERE id = ?", "bindings": "[42]" }))
+            .call(
+                "ReadQuery",
+                &json!({ "query": "SELECT id FROM orders WHERE id = ?", "bindings": "[42]" })
+            )
             .await,
         "[]"
     );
@@ -183,13 +192,19 @@ async fn a_read_query_gives_its_rows_and_refuses_what_could_write(_app: Applicat
     );
     assert!(
         tools
-            .call("ReadQuery", &json!({ "query": "SELECT * FROM orders JOIN customers ON customers.id = customer_id", "bindings": {} }))
+            .call(
+                "ReadQuery",
+                &json!({ "query": "SELECT * FROM orders JOIN customers ON customers.id = customer_id", "bindings": {} })
+            )
             .await
             .contains("[customers] table, disabled for the agent")
     );
     assert!(
         tools
-            .call("ReadQuery", &json!({ "query": "SELECT nope FROM orders", "bindings": {} }))
+            .call(
+                "ReadQuery",
+                &json!({ "query": "SELECT nope FROM orders", "bindings": {} })
+            )
             .await
             .contains("no such column: nope")
     );
@@ -197,7 +212,10 @@ async fn a_read_query_gives_its_rows_and_refuses_what_could_write(_app: Applicat
     // A refused query leaves the connection reading only, the next one runs.
     assert_eq!(
         tools
-            .call("ReadQuery", &json!({ "query": "SELECT count(*) AS orders FROM orders", "bindings": {} }))
+            .call(
+                "ReadQuery",
+                &json!({ "query": "SELECT count(*) AS orders FROM orders", "bindings": {} })
+            )
             .await,
         r#"[{"orders":3}]"#
     );
@@ -360,7 +378,8 @@ async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> lara
                 }),
             )
             .await;
-        let rows: Value = serde_json::from_str(&answer).map_err(|_| laravel::Error::msg(format!("{driver:?}: {answer}")))?;
+        let rows: Value =
+            serde_json::from_str(&answer).map_err(|_| laravel::Error::msg(format!("{driver:?}: {answer}")))?;
         let row = &rows[0];
 
         assert_eq!(rows.as_array().map(Vec::len), Some(1), "{driver:?}: {answer}");
@@ -382,12 +401,18 @@ async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> lara
                 assert_eq!(row["added_at"], "2026-02-03 10:20:30", "{driver:?}");
                 assert_eq!(row["big"], "18446744073709551615", "{driver:?}");
                 assert_eq!(row["active"], 1, "{driver:?}");
-                assert!(row["data"].as_str().is_some_and(|data| data.contains("\"a\"")), "{driver:?}: {answer}");
+                assert!(
+                    row["data"].as_str().is_some_and(|data| data.contains("\"a\"")),
+                    "{driver:?}: {answer}"
+                );
             }
         }
 
         let plan = tools
-            .call("ReadQuery", &json!({ "query": "EXPLAIN SELECT * FROM items", "bindings": {} }))
+            .call(
+                "ReadQuery",
+                &json!({ "query": "EXPLAIN SELECT * FROM items", "bindings": {} }),
+            )
             .await;
         assert!(plan.starts_with("[{"), "{driver:?}: {plan}");
 

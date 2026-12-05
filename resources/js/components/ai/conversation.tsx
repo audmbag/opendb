@@ -1,7 +1,10 @@
-import type { DataUIPart, FileUIPart, ToolUIPart } from 'ai';
+import type { DataUIPart, FileUIPart, ToolUIPart, UIMessage as AiUIMessage } from 'ai';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CircleStopIcon, RefreshCcwIcon } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import ArtifactPreviewButton from '@/components/ai/artifact-preview-button';
+import ArtifactPanel from '@/components/ai/artifacts/artifact-panel';
 import ProcessingIndicator from '@/components/ai/processing-indicator';
 import PromptInput from '@/components/ai/prompt-input';
 import Tool from '@/components/ai/tool';
@@ -12,11 +15,36 @@ import {
     ConversationScrollButton,
 } from '@/components/ai-elements/conversation';
 import Alert from '@/components/alert';
+import { useChatLayout } from '@/hooks/use-chat-layout';
 import { useConversation, useConversationMessage } from '@/hooks/use-conversation';
+import type { CustomOutputToolUIPart } from '@/types/agent';
+import { ArtifactableTools } from '@/types/agent';
 
 /**
- * The messages of the conversation and the prompt answering them. The tools of the agent, their artifacts and their
- * approvals come with the next steps.
+ * The artifacts of a message whose call succeeded, with the output of their tool call decoded.
+ */
+const messageArtifactables = (message: AiUIMessage): CustomOutputToolUIPart[] =>
+    message.parts.flatMap((part) => {
+        const toolPart = part as ToolUIPart;
+
+        if (!(ArtifactableTools as string[]).includes(toolPart.type) || toolPart.state !== 'output-available') {
+            return [];
+        }
+
+        let output: { success?: boolean } = {};
+
+        try {
+            output = JSON.parse(toolPart.output as string);
+        } catch {
+            /* empty */
+        }
+
+        return output.success ? [{ ...toolPart, output } as CustomOutputToolUIPart] : [];
+    });
+
+/**
+ * The messages of the conversation and the prompt answering them, and the artifacts of the agent in the data preview.
+ * The approvals come with the next steps.
  */
 const Conversation = () => {
     const { t } = useLaravelReactI18n();
@@ -36,7 +64,19 @@ const Conversation = () => {
         cancelledMessageIds,
     } = useConversationMessage(conversation, initialMessages);
 
+    const { dataPreviewElement } = useChatLayout();
+
     const lastUserMessageIndex = messages.findLastIndex((message) => message.role === 'user');
+
+    const conversationArtifacts = useMemo(
+        () =>
+            messages.flatMap((message, messageIndex) => {
+                const isMessageSaved = messageIndex !== messages.length - 1 || status === 'ready';
+
+                return messageArtifactables(message).map((part) => ({ part, isMessageSaved }));
+            }),
+        [messages, status],
+    );
 
     /**
      * The message typed on the home page is sent once the page is mounted for good: an effect cleaned up before, as
@@ -77,6 +117,8 @@ const Conversation = () => {
                             status === 'ready' &&
                             (messageIndex === lastUserMessageIndex || (isLast && message.role === 'assistant'));
                         const attachments = message.parts.filter((part) => part.type === 'file') as FileUIPart[];
+                        const artifactables = messageArtifactables(message);
+                        const isMessageSaved = !isLast || status === 'ready';
                         const fromModel = message.parts.filter(
                             (part) => part.type === 'data-provider' || part.type === 'data-model',
                         ) as DataUIPart<{ [key: string]: string }>[];
@@ -102,6 +144,7 @@ const Conversation = () => {
                                     status={status}
                                     isLast={isLast}
                                     fromModel={fromModel}
+                                    artifactables={isLastText ? artifactables : undefined}
                                     hasActions={isLastText}
                                     copyText={answerText}
                                     isCancelled={isLastText && isCancelled}
@@ -109,6 +152,17 @@ const Conversation = () => {
                                 />
                             );
                         });
+
+                        // An answer that wrote no text still shows its artifacts.
+                        if (lastTextPartIndex === -1 && artifactables.length > 0) {
+                            parts.push(
+                                <ArtifactPreviewButton
+                                    key={`${message.id}-artifacts`}
+                                    artifactables={artifactables}
+                                    isMessageSaved={isMessageSaved}
+                                />,
+                            );
+                        }
 
                         // An answer stopped before writing any text still says so, and can be asked again.
                         if (message.role === 'assistant' && isCancelled && lastTextPartIndex === -1) {
@@ -157,6 +211,9 @@ const Conversation = () => {
                     variant="secondary"
                 />
             </div>
+
+            {dataPreviewElement &&
+                createPortal(<ArtifactPanel artifacts={conversationArtifacts} />, dataPreviewElement)}
         </>
     );
 };
