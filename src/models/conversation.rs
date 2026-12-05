@@ -1,0 +1,104 @@
+use laravel::db::Json;
+use laravel::model::model;
+use laravel::prelude::*;
+use laravel::str::{Ulid, Uuid};
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::models::User;
+
+/// A conversation of a user with the agent of a project. Nobody else reads it, whoever reaches the project.
+#[model]
+pub struct Conversation {
+    pub id: Uuid,
+    pub user_id: u64,
+    pub project_id: Ulid,
+    /// None while the model writes it, just after the conversation starts.
+    pub title: Option<String>,
+    #[default]
+    pub is_archived: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Conversation {
+    pub fn belongs_to(&self, user: &User) -> bool {
+        self.user_id == user.id
+    }
+
+    /// The messages in the order they were written.
+    pub async fn messages(&self) -> laravel::Result<Vec<ConversationMessage>> {
+        ConversationMessage::query()
+            .filter(ConversationMessage::conversation_id.eq(self.id))
+            .order_by(ConversationMessage::id)
+            .get()
+            .await
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// How an answer of the agent ended. An answer the provider failed to finish is not kept: the user asks it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    #[default]
+    Completed,
+    /// The user stopped the answer: it keeps what was written until then.
+    Cancelled,
+}
+
+/// A part of a message, saved as the chat of the page reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum MessagePart {
+    Text {
+        text: String,
+    },
+    /// What the model thought before answering, when its provider tells it.
+    Reasoning {
+        text: String,
+    },
+}
+
+/// The tokens an answer cost, when the provider tells them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input_tokens: Option<i32>,
+    pub output_tokens: Option<i32>,
+}
+
+#[model]
+pub struct ConversationMessage {
+    pub id: u64,
+    pub conversation_id: Uuid,
+    pub role: Role,
+    pub parts: Json<Vec<MessagePart>>,
+    #[default]
+    pub status: MessageStatus,
+    /// The provider and the model that wrote an answer of the agent.
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub usage: Option<Json<TokenUsage>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl ConversationMessage {
+    /// The text of the message, its parts written one after the other.
+    pub fn text(&self) -> String {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                MessagePart::Text { text } => Some(text.as_str()),
+                MessagePart::Reasoning { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}

@@ -8,6 +8,7 @@ import { getLocale, initializeLocale } from '@/hooks/use-locale';
 import { initializeSyntaxTheme } from '@/hooks/use-syntax-theme';
 import AppLayout from '@/layouts/app';
 import BlankLayout from '@/layouts/blank-layout';
+import ChatLayout from '@/layouts/chat-layout';
 import { TranslatorBridge } from '@/lib/i18n';
 
 /**
@@ -22,6 +23,11 @@ void createInertiaApp({
     layout: (name) => {
         if (['home'].includes(name)) {
             return BlankLayout;
+        }
+
+        // The chat keeps its list of the conversations from one conversation to the other.
+        if (name.startsWith('projects/conversation/')) {
+            return [AppLayout, ChatLayout];
         }
 
         if (name.startsWith('projects/')) {

@@ -1,12 +1,15 @@
 //! The page of a project, and leaving it.
 
+use laravel::auth::Authenticated;
+use laravel::container::Inject;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::str::Ulid;
 use serde::Serialize;
 
+use crate::ai::answers::Answers;
 use crate::http::handlers::home::{self, ConnectionSummary};
-use crate::models::{DriverConfig, Project, ProjectStatus};
+use crate::models::{DriverConfig, Project, ProjectStatus, User};
 use crate::ssh::SshAuth;
 
 /// A project as its pages show it: its connection without its password nor the secrets of its SSH tunnel.
@@ -99,8 +102,14 @@ pub async fn project_page(project: Project) -> laravel::Result<(ProjectPage, Opt
     ))
 }
 
-/// Leave the project for the list of the projects. Nothing runs on the server for a project yet: the SSH tunnels close
-/// by themselves once no connection uses them.
-pub async fn disconnect(_project: Project) -> Redirect {
+/// Leave the project for the list of the projects, stopping the answers of the agent the user was waiting for. The SSH
+/// tunnels close by themselves once no connection uses them.
+pub async fn disconnect(
+    project: Project,
+    Authenticated(user): Authenticated<User>,
+    answers: Inject<Answers>,
+) -> Redirect {
+    answers.cancel_in_project(project.id, user.id);
+
     redirect!(home::show)
 }

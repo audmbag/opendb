@@ -142,3 +142,13 @@ export function uppercaseSqlKeywords(sql: string): string {
 
     return result;
 }
+
+/**
+ * The Markdown of an answer with the keywords of its SQL blocks in capitals, including a block still being streamed.
+ */
+export function uppercaseSqlBlocks(markdown: string): string {
+    return markdown.replace(
+        /(```sql[^\n]*\n)([\s\S]*?)(```|$)/gi,
+        (_, opening: string, code: string, closing: string) => `${opening}${uppercaseSqlKeywords(code)}${closing}`,
+    );
+}

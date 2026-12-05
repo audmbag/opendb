@@ -70,7 +70,12 @@ async fn a_refused_key_is_an_error_of_its_field(app: Application) -> laravel::Re
         .assert_unprocessable()
         .assert_invalid(&["api_key"]);
 
-    assert!(!Provider::query().find_or_fail("openai".to_string()).await?.is_connected());
+    assert!(
+        !Provider::query()
+            .find_or_fail("openai".to_string())
+            .await?
+            .is_connected()
+    );
 
     Ok(())
 }
@@ -80,7 +85,10 @@ async fn open_router_checks_the_key_its_public_list_would_accept(app: Applicatio
     let user = User::factory().create().await?;
     let _http = client::fake()
         .with("openrouter.ai/api/v1/key", client::response().status(401))
-        .with("openrouter.ai/api/v1/models", json!({ "data": [{ "id": "openrouter/auto" }] }));
+        .with(
+            "openrouter.ai/api/v1/models",
+            json!({ "data": [{ "id": "openrouter/auto" }] }),
+        );
 
     app.patch("/providers/openrouter")
         .acting_as(&user)
@@ -100,7 +108,11 @@ async fn a_model_is_offered_in_the_chat_and_stays_so_once_reconnected(app: Appli
         json!({ "models": [{ "name": "qwen3:8b", "model": "qwen3:8b" }, { "name": "llama4", "model": "llama4" }] }),
     );
 
-    app.patch("/providers/ollama").acting_as(&user).json(json!({})).await.assert_ok();
+    app.patch("/providers/ollama")
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_ok();
 
     app.post("/providers/toggle-model/ollama?modelId=qwen3%3A8b")
         .acting_as(&user)
@@ -108,11 +120,19 @@ async fn a_model_is_offered_in_the_chat_and_stays_so_once_reconnected(app: Appli
         .assert_ok()
         .assert_json_path("status", true);
 
-    app.patch("/providers/ollama").acting_as(&user).json(json!({})).await.assert_ok();
+    app.patch("/providers/ollama")
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_ok();
 
     let provider = Provider::query().find_or_fail("ollama".to_string()).await?;
-    let active: Vec<&str> =
-        provider.listed_models().iter().filter(|model| model.active).map(|model| model.id.as_str()).collect();
+    let active: Vec<&str> = provider
+        .listed_models()
+        .iter()
+        .filter(|model| model.active)
+        .map(|model| model.id.as_str())
+        .collect();
 
     assert_eq!(active, ["qwen3:8b"]);
     assert_eq!(provider.secret_key(), "");

@@ -3,8 +3,8 @@ use laravel::http::middleware::{PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, cloning, driver_config, file_tree, home, project, project_home, project_settings, providers, session,
-    settings, tables,
+    agent_tables, cloning, conversations, driver_config, file_tree, home, project, project_home, project_settings,
+    providers, session, settings, tables,
 };
 
 pub fn routes(route: &mut Router) {
@@ -61,8 +61,18 @@ pub fn routes(route: &mut Router) {
             route.post("/{project}/cloning/{cloning}/cancel", cloning::cancel);
         });
 
+        route.prefix("/conversations/{conversation}").group(|route| {
+            route.get("/", conversations::show);
+            // An answer lasts as long as the model writes: it goes on once the page stops reading it.
+            route.post("/chat", conversations::chat).middleware(Timeout::none());
+            route.post("/cancel", conversations::cancel);
+        });
+
         route.prefix("/{project}").group(|route| {
             route.get("/", project_home::show);
+            route.get("/conversations", conversations::index);
+            route.post("/conversations", conversations::store);
+            route.get("/chat/{conversation}", conversations::page);
             route.post("/disconnect", project_home::disconnect);
             route.get("/tables/{table?}", tables::index);
             route.get("/tables/{table}/rows", tables::rows);

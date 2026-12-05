@@ -1,0 +1,303 @@
+mod support;
+
+use app::models::{
+    AiModel, Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, Role, User,
+};
+use laravel::db::Json;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use serde_json::Value;
+
+use support::fake_model::{FakeModel, MODEL, Script};
+
+/// A project with its connection, and a conversation of the user there.
+async fn conversation_of(user: &User) -> laravel::Result<(Project, Conversation)> {
+    let config = DriverConfig::factory().create().await?;
+    let project = Project::find_or_fail(config.project_id).await?;
+    let conversation = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+        title: Some("Ventes".to_string()),
+    })
+    .await?;
+
+    Ok((project, conversation))
+}
+
+fn user_message(text: &str) -> Value {
+    json!({ "id": "page-message", "role": "user", "parts": [{ "type": "text", "text": text }] })
+}
+
+async fn say(conversation: &Conversation, role: Role, text: &str) -> laravel::Result<ConversationMessage> {
+    create!(ConversationMessage {
+        conversation_id: conversation.id,
+        role,
+        parts: Json(vec![MessagePart::Text { text: text.to_string() }]),
+        provider: (role == Role::Assistant).then(|| "fake".to_string()),
+        model: (role == Role::Assistant).then(|| MODEL.to_string()),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_conversation_starts_at_once_and_the_model_writes_its_title(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        title: "**« Ventes du mois »**.",
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let config = DriverConfig::factory().create().await?;
+
+    let response = app
+        .post(format!("/{}/conversations", config.project_id))
+        .acting_as(&user)
+        .json(json!({ "message": "Quelles sont les ventes du mois ?", "provider": "fake", "model": MODEL }))
+        .await;
+    response.assert_ok().assert_json_path("conversation.title", Value::Null);
+
+    let id: String = serde_json::from_str::<Value>(&response.text())?["conversation"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let mut title = None;
+    for _ in 0..100 {
+        title = Conversation::query()
+            .get()
+            .await?
+            .into_iter()
+            .find(|conversation| conversation.id.to_string() == id)
+            .and_then(|conversation| conversation.title);
+
+        if title.is_some() {
+            break;
+        }
+
+        laravel::task::sleep(20.milliseconds()).await;
+    }
+
+    assert_eq!(title.as_deref(), Some("Ventes du mois"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_model_turned_off_since_is_refused(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script::default()).await;
+    let mut provider = fake.provider().await?;
+    let user = User::factory().create().await?;
+    let config = DriverConfig::factory().create().await?;
+
+    let models: Vec<AiModel> = provider
+        .listed_models()
+        .iter()
+        .cloned()
+        .map(|model| AiModel { active: false, ..model })
+        .collect();
+    update!(provider {
+        models: Some(Json(models))
+    })
+    .await?;
+
+    app.post(format!("/{}/conversations", config.project_id))
+        .acting_as(&user)
+        .json(json!({ "message": "Bonjour", "provider": "fake", "model": MODEL }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["model"]);
+
+    assert_eq!(Conversation::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_answer_is_streamed_to_the_page_then_saved(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        reasoning: vec!["Je cherche."],
+        text: vec!["Bonjour", " !"],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({
+            "messages": [user_message("Salut")],
+            "trigger": "submit-message",
+            "provider": "fake",
+            "model": MODEL,
+            "locale": "fr",
+        }))
+        .await
+        .assert_ok()
+        .assert_header_contains("content-type", "text/event-stream")
+        .assert_header("x-vercel-ai-ui-message-stream", "v1")
+        .assert_see_in_order(&[
+            r#""type":"start""#,
+            r#""delta":"Je cherche.""#,
+            r#""delta":"Bonjour""#,
+            r#""delta":" !""#,
+            r#""data":"fake""#,
+            r#""type":"finish""#,
+            "data: [DONE]",
+        ]);
+
+    let messages = conversation.messages().await?;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].text(), "Salut");
+    assert_eq!(
+        messages[1].parts.0,
+        [
+            MessagePart::Reasoning {
+                text: "Je cherche.".to_string()
+            },
+            MessagePart::Text {
+                text: "Bonjour !".to_string()
+            },
+        ]
+    );
+    assert_eq!(messages[1].status, MessageStatus::Completed);
+    assert_eq!(messages[1].model.as_deref(), Some(MODEL));
+    assert_eq!(
+        messages[1].usage.as_ref().and_then(|usage| usage.output_tokens),
+        Some(3)
+    );
+
+    let sent = &fake.streamed_requests()[0]["messages"];
+    assert!(
+        sent[0]["content"]
+            .as_str()
+            .is_some_and(|system| system.contains("Always answer the user in French"))
+    );
+    assert_eq!(sent[1], json!({ "role": "user", "content": "Salut" }));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_answer_asked_again_replaces_the_previous_one(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        text: vec!["Nouvelle réponse"],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+    say(&conversation, Role::User, "Combien de clients ?").await?;
+    say(&conversation, Role::Assistant, "Ancienne réponse").await?;
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({
+            "messages": [user_message("Combien de clients ?")],
+            "trigger": "regenerate-message",
+            "provider": "fake",
+            "model": MODEL,
+        }))
+        .await
+        .assert_ok();
+
+    let texts: Vec<String> = conversation
+        .messages()
+        .await?
+        .iter()
+        .map(ConversationMessage::text)
+        .collect();
+    assert_eq!(texts, ["Combien de clients ?", "Nouvelle réponse"]);
+
+    let sent = &fake.streamed_requests()[0]["messages"];
+    assert_eq!(sent.as_array().map(Vec::len), Some(2));
+    assert_eq!(sent[1]["content"], "Combien de clients ?");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failure_of_the_provider_is_explained_and_its_answer_not_saved(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        failure: Some((429, r#"{"error":{"message":"Too many requests"}}"#)),
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({ "messages": [user_message("Salut")], "provider": "fake", "model": MODEL }))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[
+            r#""type":"data-stream-error""#,
+            "chat.stream_errors.rate_limited",
+            r#""type":"error""#,
+        ]);
+
+    let messages = conversation.messages().await?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, Role::User);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_shows_the_messages_with_the_model_that_wrote_them(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (project, conversation) = conversation_of(&user).await?;
+    say(&conversation, Role::User, "Salut").await?;
+    let mut answer = say(&conversation, Role::Assistant, "Bonj").await?;
+    update!(answer {
+        status: MessageStatus::Cancelled
+    })
+    .await?;
+
+    app.get(format!("/{}/chat/{}", project.id, conversation.id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("projects/conversation/conversation")
+        .equals("conversation.title", "Ventes")
+        .has_count("initialMessages", 2)
+        .equals("initialMessages.0.role", "user")
+        .equals("initialMessages.1.parts.0.text", "Bonj")
+        .equals("initialMessages.1.parts.1.type", "data-provider")
+        .equals("initialMessages.1.parts.2.data", MODEL)
+        .equals("initialMessages.1.parts.3.type", "data-cancelled");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nobody_else_reads_a_conversation(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let (project, conversation) = conversation_of(&owner).await?;
+
+    app.get(format!("/{}/chat/{}", project.id, conversation.id))
+        .acting_as(&other)
+        .await
+        .assert_not_found();
+    app.get(format!("/conversations/{}", conversation.id))
+        .acting_as(&other)
+        .await
+        .assert_not_found();
+    app.post(format!("/conversations/{}/cancel", conversation.id))
+        .acting_as(&other)
+        .await
+        .assert_not_found();
+    app.get(format!("/{}/conversations", project.id))
+        .acting_as(&other)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+
+    Ok(())
+}

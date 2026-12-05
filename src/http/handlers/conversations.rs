@@ -1,0 +1,313 @@
+//! The conversations of the user with the agent of a project: starting one, reading it, and the answers of the agent,
+//! streamed to the chat of the page.
+
+use laravel::auth::Authenticated;
+use laravel::container::Inject;
+use laravel::db::Json as JsonColumn;
+use laravel::http::{Json, NoContent, Streamed};
+use laravel::inertia::{self, Page, props};
+use laravel::model::create;
+use laravel::prelude::*;
+use laravel::task;
+use laravel::validation::invalid;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+use tokio::sync::mpsc;
+
+use crate::ai::answers::Answers;
+use crate::ai::target::Effort;
+use crate::ai::turn::Turn;
+use crate::ai::ui_stream::UiStream;
+use crate::ai::{instructions, title};
+use crate::http::handlers::project_home::project_page;
+use crate::models::{
+    Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, ProjectStatus, Provider,
+    Role, User,
+};
+
+/// The conversations of the user in the project, the last started first.
+pub async fn index(project: Project, Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Value>> {
+    let conversations = Conversation::query()
+        .filter(Conversation::user_id.eq(user.id))
+        .filter(Conversation::project_id.eq(project.id))
+        .filter(Conversation::is_archived.eq(false))
+        .latest(Conversation::created_at)
+        .get()
+        .await?;
+
+    Ok(Json(json!({ "data": conversations })))
+}
+
+/// The model the user chose: the application has no default one, so every request running a model names it.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StartInput {
+    #[validate(required.message("validation.required"))]
+    pub message: String,
+    #[validate(required.message("validation.required"))]
+    pub provider: String,
+    #[validate(required.message("validation.required"))]
+    pub model: String,
+}
+
+/// Start a conversation without a title: the model writes it in the background, so the conversation opens at once.
+pub async fn store(
+    project: Project,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<StartInput>,
+) -> laravel::Result<Json<Value>> {
+    let provider = selected_provider(&input.provider, &input.model).await?;
+
+    if project.status == ProjectStatus::Draft {
+        return Err(laravel::abort(404));
+    }
+
+    let conversation = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+    })
+    .await?;
+
+    task::background(title::generate(
+        conversation.clone(),
+        input.message,
+        provider,
+        input.model,
+    ))?;
+
+    Ok(Json(json!({ "conversation": conversation })))
+}
+
+/// The provider holding the model, which must still be offered in the chat: a model the user has since turned off,
+/// or a provider disconnected, is refused.
+async fn selected_provider(provider: &str, model: &str) -> laravel::Result<Provider> {
+    let provider = Provider::find(provider.to_string())
+        .await?
+        .filter(Provider::is_connected);
+
+    match provider {
+        Some(provider)
+            if provider
+                .listed_models()
+                .iter()
+                .any(|known| known.id == model && known.active) =>
+        {
+            Ok(provider)
+        }
+        Some(_) => invalid!(model => "validation.exists"),
+        None => invalid!(provider => "validation.exists"),
+    }
+}
+
+/// A conversation of the user: nobody else reads it, whoever reaches its project.
+fn owned(conversation: Conversation, user: &User) -> laravel::Result<Conversation> {
+    if conversation.belongs_to(user) && !conversation.is_archived {
+        Ok(conversation)
+    } else {
+        Err(laravel::abort(404))
+    }
+}
+
+/// The page of a conversation, with its messages as the chat reads them.
+pub async fn page(
+    project: Project,
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Page> {
+    let conversation = owned(conversation, &user)?;
+
+    if conversation.project_id != project.id {
+        return Err(laravel::abort(404));
+    }
+
+    let (project, _) = project_page(project).await?;
+    let messages: Vec<Value> = conversation.messages().await?.iter().map(ui_message).collect();
+
+    Ok(inertia::render(
+        "projects/conversation/conversation",
+        props! {
+            "project" => project,
+            "conversation" => conversation,
+            "initialMessages" => messages,
+        },
+    ))
+}
+
+/// A message as the chat of the page reads it, an answer followed by the provider and the model that wrote it, and by
+/// whether the user stopped it.
+fn ui_message(message: &ConversationMessage) -> Value {
+    let mut parts: Vec<Value> = message.parts.iter().map(|part| json!(part)).collect();
+
+    if message.role == Role::Assistant
+        && let (Some(provider), Some(model)) = (&message.provider, &message.model)
+    {
+        parts.push(json!({ "type": "data-provider", "id": format!("provider-{}", message.id), "data": provider }));
+        parts.push(json!({ "type": "data-model", "id": format!("model-{}", message.id), "data": model }));
+
+        if message.status == MessageStatus::Cancelled {
+            parts.push(json!({ "type": "data-cancelled", "id": format!("cancelled-{}", message.id), "data": true }));
+        }
+    }
+
+    json!({
+        "id": message.id.to_string(),
+        "role": message.role,
+        "parts": parts,
+    })
+}
+
+/// The conversation, read again by the page while its title is being written.
+pub async fn show(
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Json<Value>> {
+    let conversation = owned(conversation, &user)?;
+
+    Ok(Json(json!({ "conversation": conversation })))
+}
+
+/// A message of the chat of the page: only its role and its text are read.
+#[laravel::input]
+pub struct UiMessageInput {
+    #[validate(required, one_of("system", "user", "assistant"))]
+    pub role: String,
+    #[serde(default)]
+    pub parts: Vec<Value>,
+}
+
+/// The body the chat of the AI SDK sends, with the model the user chose and the language of their interface.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ChatInput {
+    #[validate(required)]
+    pub messages: Vec<UiMessageInput>,
+    pub trigger: Option<Trigger>,
+    #[validate(required.message("validation.required"))]
+    pub provider: String,
+    #[validate(required.message("validation.required"))]
+    pub model: String,
+    #[serde(default)]
+    pub effort: Effort,
+    pub locale: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Trigger {
+    SubmitMessage,
+    /// The user asks the agent to answer their last message again.
+    RegenerateMessage,
+}
+
+/// Stream the answer of the agent. An answer asked again replaces the previous one. The answer goes on once the page
+/// has stopped reading it, and is saved at its end.
+pub async fn chat(
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+    answers: Inject<Answers>,
+    Valid(input): Valid<ChatInput>,
+) -> laravel::Result<Streamed> {
+    let conversation = owned(conversation, &user)?;
+    let provider = selected_provider(&input.provider, &input.model).await?;
+    let project = Project::find_or_fail(conversation.project_id).await?;
+    let connection = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first()
+        .await?;
+
+    let user_messages: Vec<String> = input
+        .messages
+        .iter()
+        .filter(|message| message.role == "user")
+        .map(|message| text_of(&message.parts))
+        .collect();
+    let Some(text) = user_messages.last().filter(|text| !text.trim().is_empty()).cloned() else {
+        invalid!(messages => "validation.required");
+    };
+
+    let answers: Arc<Answers> = answers.into();
+    let running = answers.start(conversation.id, project.id, user.id).await;
+
+    let regenerated = input.trigger == Some(Trigger::RegenerateMessage)
+        && forget_turns_after(&conversation, user_messages.len()).await?;
+
+    if !regenerated {
+        create!(ConversationMessage {
+            conversation_id: conversation.id,
+            role: Role::User,
+            parts: JsonColumn(vec![MessagePart::Text { text }]),
+        })
+        .await?;
+    }
+
+    let turn = Turn {
+        instructions: instructions::for_project(&project, connection.as_ref(), &user, input.locale.as_deref()),
+        conversation,
+        provider,
+        model: input.model,
+        effort: input.effort,
+    };
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+
+    task::background(turn.answer(running, UiStream::new(sender)))?;
+
+    Ok(Streamed::channel(async move |page| {
+        while let Some(chunk) = receiver.recv().await {
+            page.send(chunk).await?;
+        }
+
+        Ok(())
+    })
+    .content_type("text/event-stream")
+    .with_header("x-vercel-ai-ui-message-stream", "v1")
+    .with_header("cache-control", "no-cache"))
+}
+
+/// The text of a message of the page, its text parts one after the other.
+fn text_of(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Forget everything answered after the given message of the user, so the agent answers it again. False when the
+/// message is not saved, like one whose answer failed before the server kept it.
+///
+/// `user_message_number` is the position of the message among those of the user, from 1.
+async fn forget_turns_after(conversation: &Conversation, user_message_number: usize) -> laravel::Result<bool> {
+    let messages = conversation.messages().await?;
+    let user_message = messages
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .nth(user_message_number.saturating_sub(1));
+
+    let Some(user_message) = user_message else {
+        return Ok(false);
+    };
+
+    ConversationMessage::query()
+        .filter(ConversationMessage::conversation_id.eq(conversation.id))
+        .filter(ConversationMessage::id.gt(user_message.id))
+        .delete()
+        .await?;
+
+    Ok(true)
+}
+
+/// Stop the answer being written in the conversation: it keeps what was written until then.
+pub async fn cancel(
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+    answers: Inject<Answers>,
+) -> laravel::Result<NoContent> {
+    let conversation = owned(conversation, &user)?;
+
+    answers.cancel(conversation.id);
+
+    Ok(NoContent)
+}

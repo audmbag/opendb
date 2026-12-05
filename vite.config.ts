@@ -16,6 +16,8 @@ export default defineConfig({
             'resources/js/components/ai-elements/**',
             // A helper of the diceui registry, kept as it comes.
             'resources/js/components/visually-hidden-input.tsx',
+            // The helpers of the dot matrix animations of the registry, kept as they come.
+            'resources/js/lib/dotmatrix-*',
         ],
         options: { denyWarnings: true, typeAware: true, typeCheck: true },
     },
@@ -30,6 +32,8 @@ export default defineConfig({
             'resources/js/components/ui/**',
             'resources/js/components/reui/**',
             'resources/js/components/ai-elements/**',
+            'resources/js/lib/dotmatrix-*',
+            'resources/js/components/dotmatrix-loader.css',
         ],
     },
     plugins: lazyPlugins(() => [
