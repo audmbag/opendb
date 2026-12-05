@@ -173,23 +173,7 @@ async fn postgres_rows(
     query: &BoundQuery,
     limit: usize,
 ) -> Result<ReadRows, sqlx::Error> {
-    let numbered = query.sql_with(|position| format!("${position}"));
-    let types: Vec<Option<String>> = if query.values.is_empty() {
-        Vec::new()
-    } else {
-        let prepared = (&mut *connection)
-            .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(numbered)))
-            .await?;
-
-        match prepared.parameters() {
-            Some(Either::Left(types)) => types.iter().map(|info| castable(info.name())).collect(),
-            _ => Vec::new(),
-        }
-    };
-    let sql = query.sql_with(|position| match types.get(position - 1) {
-        Some(Some(name)) => format!("cast(${position} as {name})"),
-        _ => format!("${position}"),
-    });
+    let sql = postgres_sql(connection, query).await?;
     let reads_rows = query
         .text()
         .get(..6)
@@ -237,6 +221,95 @@ async fn postgres_rows(
     }
 
     limited_rows!(statement.fetch(connection), limit, postgres_value)
+}
+
+/// The query with each value cast to the type the server infers for its place, so that a value sent as text compares
+/// to a number.
+async fn postgres_sql(connection: &mut sqlx::PgConnection, query: &BoundQuery) -> Result<String, sqlx::Error> {
+    let numbered = query.sql_with(|position| format!("${position}"));
+    let types: Vec<Option<String>> = if query.values.is_empty() {
+        Vec::new()
+    } else {
+        let prepared = (&mut *connection)
+            .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(numbered)))
+            .await?;
+
+        match prepared.parameters() {
+            Some(Either::Left(types)) => types.iter().map(|info| castable(info.name())).collect(),
+            _ => Vec::new(),
+        }
+    };
+
+    Ok(query.sql_with(|position| match types.get(position - 1) {
+        Some(Some(name)) => format!("cast(${position} as {name})"),
+        _ => format!("${position}"),
+    }))
+}
+
+/// Run a query that changes the database, committed at once, and give the number of rows it changed. A query without
+/// values runs as text: MySQL prepares neither a procedure nor a trigger.
+pub async fn write(database: &mut Database, query: &BoundQuery) -> Result<u64, sqlx::Error> {
+    if query.values.is_empty() {
+        let sql = sqlx::AssertSqlSafe(query.text().to_owned());
+
+        return Ok(match database {
+            Database::Mysql { connection, .. } => sqlx::raw_sql(sql).execute(connection).await?.rows_affected(),
+            Database::Postgres(connection) => sqlx::raw_sql(sql).execute(connection).await?.rows_affected(),
+            Database::Sqlite(connection) => sqlx::raw_sql(sql).execute(connection).await?.rows_affected(),
+        });
+    }
+
+    Ok(match database {
+        Database::Mysql { connection, .. } => {
+            let sql = sqlx::AssertSqlSafe(query.sql_with(|_| "?".to_owned()));
+
+            bind_as_given!(sqlx::query(sql), &query.values)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        }
+        Database::Sqlite(connection) => {
+            let sql = sqlx::AssertSqlSafe(query.sql_with(|_| "?".to_owned()));
+
+            bind_as_given!(sqlx::query(sql), &query.values)
+                .execute(connection)
+                .await?
+                .rows_affected()
+        }
+        Database::Postgres(connection) => {
+            let sql = postgres_sql(connection, query).await?;
+            let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
+
+            for value in &query.values {
+                statement = statement.bind(match value {
+                    Json::Null => None,
+                    Json::String(text) => Some(text.clone()),
+                    other => Some(other.to_string()),
+                });
+            }
+
+            statement.execute(connection).await?.rows_affected()
+        }
+    })
+}
+
+/// The number of rows the query would change, run in a transaction always rolled back. The caller makes sure that
+/// everything the query changes can be rolled back.
+pub async fn rows_changed_without_writing(database: &mut Database, query: &BoundQuery) -> Result<u64, sqlx::Error> {
+    database
+        .execute(match database {
+            Database::Mysql { .. } => "START TRANSACTION",
+            Database::Postgres(_) | Database::Sqlite(_) => "BEGIN",
+        })
+        .await?;
+
+    let changed = write(database, query).await;
+    let rolled_back = database.execute("ROLLBACK").await;
+
+    let changed = changed?;
+    rolled_back?;
+
+    Ok(changed)
 }
 
 /// The type a value is cast to, as PostgreSQL names it: none for one it could not infer, or whose name could not be

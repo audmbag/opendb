@@ -4,6 +4,7 @@
 
 pub mod profile;
 pub mod select;
+pub mod write_impact;
 
 use serde::Serialize;
 use serde_json::{Value as Json, json};

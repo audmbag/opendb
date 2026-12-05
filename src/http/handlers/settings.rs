@@ -8,6 +8,9 @@ use laravel::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::ai::instructions::AccessMode;
+use crate::ai::settings::AgentSettings;
+use crate::ai::target::Effort;
 use crate::models::User;
 
 /// The name the user signs in with and, when it changes, their password confirmed by the current one. The messages with
@@ -32,6 +35,49 @@ pub struct Account {
         confirmed.message("validation.confirmed"),
     )]
     pub password: Option<Password>,
+}
+
+/// How the agent behaves by default for the user. The limits are those of [`crate::ai::settings::STEPS`] and
+/// [`crate::ai::settings::ROWS`].
+#[laravel::input]
+#[validate(authenticated)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInput {
+    #[validate(required.message("validation.required"))]
+    pub access_mode: AccessMode,
+    #[validate(required.message("validation.required"))]
+    pub effort: Effort,
+    #[validate(
+        required.message("validation.required"),
+        between(3.0, 50.0).message(r#"{"key":"validation.between.numeric","params":{"min":3,"max":50}}"#),
+    )]
+    pub max_steps: usize,
+    #[validate(
+        required.message("validation.required"),
+        between(10.0, 1000.0).message(r#"{"key":"validation.between.numeric","params":{"min":10,"max":1000}}"#),
+    )]
+    pub max_rows: usize,
+}
+
+/// Save how the agent behaves by default, the other settings of the user kept as they are.
+pub async fn update_agent(
+    Authenticated(mut user): Authenticated<User>,
+    Valid(input): Valid<AgentInput>,
+) -> laravel::Result<Json<Value>> {
+    let agent = AgentSettings {
+        access_mode: input.access_mode,
+        effort: input.effort,
+        max_steps: input.max_steps,
+        max_rows: input.max_rows,
+    };
+    let settings = agent.saved_in(user.settings.as_ref());
+
+    update!(user {
+        settings: Some(settings)
+    })
+    .await?;
+
+    Ok(Json(json!({ "message": "settings.messages.agent_saved" })))
 }
 
 /// What the user may need to know about the running application, such as where it keeps its data.

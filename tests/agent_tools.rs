@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use app::ai::instructions::AccessMode;
 use app::ai::tools::Toolbox;
 use app::cloning::connection::Database;
-use app::models::{ConnectionSettings, Conversation, Driver, DriverConfig, MessagePart, Project, ToolState, User};
+use app::models::{
+    ConnectionSettings, Conversation, Driver, DriverConfig, MessagePart, MessageStatus, Project, ToolState, User,
+};
 use app::ssh::Tunnels;
 use app::tables::Schemas;
 use laravel::model::create;
@@ -431,6 +433,324 @@ async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> lara
         server.execute(&format!("drop database {quoted}")).await?;
         server.close().await;
     }
+
+    Ok(())
+}
+
+/// The number of orders left in the shop of the project.
+async fn orders_left(config: &DriverConfig) -> laravel::Result<i64> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let mut shop = Database::open(&config.settings(), &tunnels, false).await?;
+    let count = shop.count("orders").await?;
+
+    shop.close().await;
+
+    Ok(count)
+}
+
+/// A conversation of a new user on a shop, with the fake model calling WriteQuery to delete the order 3, then writing
+/// its final text.
+async fn deleting_conversation(
+    script_text: &'static str,
+) -> laravel::Result<(FakeModel, User, DriverConfig, Conversation)> {
+    let fake = FakeModel::start(Script {
+        tool_call: Some((
+            "WriteQuery",
+            r#"{"query":"DELETE FROM orders WHERE id = :id","bindings":{"id":3}}"#,
+        )),
+        text: vec![script_text],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let config = shop_config(false).await?;
+    let conversation = create!(Conversation {
+        user_id: user.id,
+        project_id: config.project_id,
+        title: Some("Commandes".to_string()),
+    })
+    .await?;
+
+    Ok((fake, user, config, conversation))
+}
+
+fn read_write_chat(messages: Value) -> Value {
+    json!({
+        "messages": messages,
+        "trigger": "submit-message",
+        "provider": "fake",
+        "model": MODEL,
+        "access_mode": "read-write",
+    })
+}
+
+fn user_asks(text: &str) -> Value {
+    json!({ "id": "page-message", "role": "user", "parts": [{ "type": "text", "text": text }] })
+}
+
+/// The answer of the agent sent back by the page, with what the user decided for the call.
+fn decided(approved: bool) -> Value {
+    json!({
+        "id": "page-answer",
+        "role": "assistant",
+        "parts": [{
+            "type": "tool-WriteQuery",
+            "toolCallId": "call_1",
+            "state": "approval-responded",
+            "input": { "query": "DELETE FROM orders", "bindings": {} },
+            "approval": { "id": "call_1", "approved": approved },
+        }],
+    })
+}
+
+#[laravel::test]
+async fn a_deletion_waits_for_the_user_then_runs_once_approved(app: Application) -> laravel::Result<()> {
+    let (fake, user, config, conversation) = deleting_conversation("La commande 3 est supprimée.").await?;
+    let chat_url = format!("/conversations/{}/chat", conversation.id);
+
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([user_asks("Supprime la commande 3")])))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[
+            r#""type":"tool-input-available""#,
+            r#""type":"tool-approval-request""#,
+            r#"ai.approvals.write_query.delete"#,
+            r#""type":"finish""#,
+        ])
+        .assert_dont_see(r#""type":"tool-output-available""#);
+
+    assert_eq!(orders_left(&config).await?, 3);
+
+    let messages = conversation.messages().await?;
+    let paused = &messages[1];
+    let MessagePart::Tool(call) = &paused.parts[0] else {
+        panic!("the answer holds the call: {:?}", paused.parts);
+    };
+    assert_eq!(paused.status, MessageStatus::Paused);
+    assert_eq!(call.state, ToolState::ApprovalRequested);
+    assert!(paused.replay.is_some());
+
+    // The page counts the rows the deletion would remove, without removing them.
+    app.get(format!(
+        "/conversations/{}/tool-calls/call_1/artifact/write-preview",
+        conversation.id
+    ))
+    .acting_as(&user)
+    .await
+    .assert_ok()
+    .assert_json_path("data.affectedRows", 1);
+    assert_eq!(orders_left(&config).await?, 3);
+
+    // The query the page sends back is ignored: the server runs the call it kept.
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([
+            user_asks("Supprime la commande 3"),
+            decided(true)
+        ])))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[
+            r#""type":"tool-output-available""#,
+            "1 row(s) affected",
+            r#""delta":"La commande 3 est supprimée.""#,
+            r#""type":"finish""#,
+        ]);
+
+    assert_eq!(orders_left(&config).await?, 2);
+
+    let messages = conversation.messages().await?;
+    assert_eq!(messages.len(), 2, "the answer goes on in the same message");
+    assert_eq!(messages[1].status, MessageStatus::Completed);
+    assert!(messages[1].replay.is_none());
+    assert_eq!(messages[1].text(), "La commande 3 est supprimée.");
+
+    let sent = &fake.streamed_requests()[1]["messages"];
+    assert_eq!(sent[2]["tool_calls"][0]["function"]["name"], "WriteQuery");
+    assert_eq!(sent[3]["role"], "tool");
+    assert!(
+        sent[3]["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("1 row(s) affected"))
+    );
+
+    // The same decisions sent again find no answer waiting: the deletion never runs twice.
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([
+            user_asks("Supprime la commande 3"),
+            decided(true)
+        ])))
+        .await
+        .assert_status(409);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rejected_call_does_not_run_and_the_agent_is_told_why(app: Application) -> laravel::Result<()> {
+    let (fake, user, config, conversation) = deleting_conversation("Je n'ai rien supprimé.").await?;
+    let chat_url = format!("/conversations/{}/chat", conversation.id);
+
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([user_asks("Supprime la commande 3")])))
+        .await
+        .assert_ok();
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([
+            user_asks("Supprime la commande 3"),
+            decided(false)
+        ])))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[r#""type":"tool-output-denied""#, r#""delta":"Je n'ai rien supprimé.""#]);
+
+    assert_eq!(orders_left(&config).await?, 3);
+
+    let messages = conversation.messages().await?;
+    let MessagePart::Tool(call) = &messages[1].parts[0] else {
+        panic!("the answer holds the call: {:?}", messages[1].parts);
+    };
+    assert_eq!(call.state, ToolState::OutputDenied);
+
+    let sent = &fake.streamed_requests()[1]["messages"];
+    assert!(
+        sent[3]["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("The user rejected this tool call"))
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_agent_writes_only_in_the_read_write_mode(_app: Application) -> laravel::Result<()> {
+    let config = shop_config(false).await?;
+    let mut reading = toolbox(config.clone()).await?;
+
+    assert!(
+        reading
+            .call("WriteQuery", &json!({ "query": "DELETE FROM orders", "bindings": {} }))
+            .await
+            .contains("There is no `WriteQuery` tool")
+    );
+    reading.close().await;
+
+    let mut writing = Toolbox::new(
+        AccessMode::ReadWrite,
+        Some(config.clone()),
+        laravel::resolve::<Tunnels>().await?.into(),
+        laravel::resolve::<Schemas>().await?.into(),
+    );
+    let insert = json!({
+        "query": "INSERT INTO orders (customer_id, total) VALUES (:customer, :total)",
+        "bindings": { "customer": 2, "total": 12.5 },
+    });
+
+    assert_eq!(writing.approval("WriteQuery", &insert), None);
+    assert_eq!(
+        writing.call("WriteQuery", &insert).await,
+        "Query run successfully: 1 row(s) affected."
+    );
+    assert!(
+        writing
+            .approval("WriteQuery", &json!({ "query": "DELETE FROM orders", "bindings": {} }))
+            .is_some()
+    );
+
+    // A table made in the answer is seen by the next calls of the same answer.
+    assert_eq!(
+        writing.call("ListTables", &json!({})).await.matches("columns").count(),
+        2
+    );
+    assert_eq!(
+        writing
+            .call(
+                "WriteQuery",
+                &json!({ "query": "CREATE TABLE tags (id integer primary key)", "bindings": {} })
+            )
+            .await,
+        "Query run successfully."
+    );
+    assert!(
+        writing
+            .call("FocusTable", &json!({ "tableName": "tags" }))
+            .await
+            .contains(r#""name":"tags""#)
+    );
+    assert!(
+        writing
+            .call("WriteQuery", &json!({ "query": "BEGIN", "bindings": {} }))
+            .await
+            .contains("transactions")
+    );
+    writing.close().await;
+
+    assert_eq!(orders_left(&config).await?, 4);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_rows_a_write_would_change_are_counted_only_when_they_can_be_rolled_back(
+    _app: Application,
+) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let schemas = laravel::resolve::<Schemas>().await?;
+    let name = format!("opendb_impact_{}", laravel::str::ulid().to_string().to_lowercase());
+    let settings = server(Driver::Mysql, &name);
+
+    app::cloning::connection::create_database(&settings, &tunnels).await?;
+
+    let mut database = Database::open(&settings, &tunnels, false).await?;
+    for statement in [
+        "create table kept (id int primary key) engine = InnoDB",
+        "create table plain (id int primary key) engine = MyISAM",
+        "create table watched (id int primary key) engine = InnoDB",
+        "create table log (id int) engine = MyISAM",
+        "create trigger watched_deleted after delete on watched for each row insert into log values (old.id)",
+        "insert into kept values (1), (2), (3)",
+        "insert into plain values (1), (2)",
+        "insert into watched values (1)",
+    ] {
+        database.execute(statement).await?;
+    }
+
+    let config = create!(DriverConfig::factory() {
+        driver_id: Driver::Mysql,
+        host: settings.host.clone(),
+        port: settings.port.clone(),
+        username: settings.username.clone(),
+        password: settings.password.clone(),
+        database: name.clone(),
+    })
+    .await?;
+    let mut browser = app::tables::Browser::open(&config, &tunnels, &schemas, true).await?;
+    let mut affected = async |sql: &str| {
+        app::ai::artifacts::write_impact::affected_rows(&mut browser, &json!({ "query": sql, "bindings": {} }), &[])
+            .await
+            .map_err(|error| laravel::Error::msg(error.english()))
+    };
+
+    assert_eq!(affected("DELETE FROM kept WHERE id > 1").await?, Some(2));
+    assert_eq!(affected("UPDATE kept SET id = id + 10").await?, Some(3));
+    assert_eq!(affected("DELETE FROM plain").await?, None);
+    assert_eq!(affected("DELETE FROM watched").await?, None);
+    assert_eq!(affected("INSERT INTO kept VALUES (9)").await?, None);
+
+    browser.close().await;
+
+    assert_eq!(database.count("kept").await?, 3);
+    assert_eq!(database.count("plain").await?, 2);
+    assert_eq!(database.count("log").await?, 0);
+
+    database.execute(&format!("drop database {name}")).await?;
+    database.close().await;
 
     Ok(())
 }

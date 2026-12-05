@@ -6,7 +6,7 @@ mod query_plan;
 mod user;
 
 pub use conversation::{
-    Conversation, ConversationMessage, MessagePart, MessageStatus, Role, TokenUsage, ToolPart, ToolState,
+    Approval, Conversation, ConversationMessage, MessagePart, MessageStatus, Role, TokenUsage, ToolPart, ToolState,
 };
 pub use driver_config::{
     ConnectionError, ConnectionLocation, ConnectionSettings, Driver, DriverConfig, DriverConfigFactory, TableColumns,

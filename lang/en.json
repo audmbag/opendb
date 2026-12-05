@@ -921,6 +921,8 @@
     "database.guards.read_only_locking": "Query rejected: a query locking rows (FOR UPDATE, FOR SHARE) is not allowed in this read-only tool.",
     "database.guards.unreadable": "Query rejected: it cannot be read as :engine SQL (:error). Write a single statement in the syntax of :engine.",
     "database.guards.writing_function": "Query rejected: the :function function changes the database, the server or the session, it is not allowed in this read-only tool.",
+    "database.guards.transaction": "Query rejected: each query is committed on its own, transactions (BEGIN, COMMIT, ROLLBACK, SAVEPOINT, SET TRANSACTION) are not allowed.",
+    "database.guards.write_statement": "Query rejected: the :keyword statement is not allowed for the agent.",
     "database.hidden.ask_user": "Explain it to the user and, if their request needs it, suggest making the table accessible in the project settings (\"Tables\" section, AI agent access). Do not try to get around this restriction.",
     "database.hidden.cited": "Query rejected: it cites the [:table] table, disabled for the agent in the project settings. A column name, an alias or a value identical to the table name is enough to reject the query.",
     "database.hidden.dynamic_sql": "Query rejected: dynamic SQL (PREPARE, EXECUTE, functions running a query passed as text…) is forbidden while some tables are disabled for the agent, because it would reach them without naming them. Write the query directly.",

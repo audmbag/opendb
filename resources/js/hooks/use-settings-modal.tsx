@@ -1,5 +1,5 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { BrainIcon, InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
+import { BotIcon, BrainIcon, InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -8,14 +8,15 @@ import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components
 const GeneralSettings = lazy(() => import('../components/settings/general-settings'));
 const ShortcutsSettings = lazy(() => import('../components/settings/shortcuts-settings'));
 const AccountSettings = lazy(() => import('../components/settings/account-settings'));
+const AgentSettings = lazy(() => import('../components/settings/agent-settings'));
 const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
 const AboutSettings = lazy(() => import('../components/settings/about-settings'));
 
 const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
- * The sections of the settings, their name and group being keys of lang/{locale}.json. The settings of the agent, of
- * the exports, of MCP, of the mail, the usage, the users and the roles come with their features.
+ * The sections of the settings, their name and group being keys of lang/{locale}.json. The settings of the exports, of
+ * MCP, of the mail, the usage, the users and the roles come with their features.
  */
 const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
     {
@@ -37,6 +38,13 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         name: 'settings.nav.account',
         icon: UserIcon,
         component: lazyPage(<AccountSettings />),
+        group: 'settings.nav.groups.user',
+    },
+    {
+        value: 'agent',
+        name: 'settings.nav.agent',
+        icon: BotIcon,
+        component: lazyPage(<AgentSettings />),
         group: 'settings.nav.groups.user',
     },
     {

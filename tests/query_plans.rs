@@ -302,6 +302,7 @@ async fn the_page_reads_the_plan_stored_by_a_call_of_the_conversation(app: Appli
             input: json!({ "query": "SELECT * FROM orders WHERE note = :note", "bindings": { "note": "gift" } }),
             output: Some(output),
             error_text: None,
+            approval: None,
         })]),
     })
     .await?;

@@ -1,19 +1,21 @@
 //! A turn of a conversation: the agent answers the last message of the user, with the whole conversation as its
 //! history, calling its tools as long as it needs them. The history is read from the database, never from the page.
 
+use std::collections::HashMap;
+
 use genai::Client;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ContentPart, MessageContent, StreamEnd, ToolCall,
+    ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, MessageContent, StreamEnd, ToolCall,
     ToolResponse,
 };
 use laravel::db::Json;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::stream::StreamExt;
 
 use crate::ai::answers::Running;
 use crate::ai::failure;
 use crate::ai::target::Effort;
-use crate::ai::tools::{MAX_STEPS, Toolbox};
+use crate::ai::tools::Toolbox;
 use crate::ai::ui_stream::UiStream;
 use crate::models::{
     Conversation, ConversationMessage, MessagePart, MessageStatus, Provider, Role, TokenUsage, ToolPart, ToolState,
@@ -26,12 +28,28 @@ pub struct Turn {
     pub effort: Effort,
     pub instructions: String,
     pub toolbox: Toolbox,
+    /// The calls to the model the answer may take, as the user chose in their settings.
+    pub max_steps: usize,
+}
+
+/// Where the answer starts from.
+pub enum Start {
+    /// The agent answers the last message of the user.
+    New,
+    /// The answer that paused for the approval of some of its calls goes on, with what the user decided for each of
+    /// them, by id.
+    Resume {
+        paused: Box<ConversationMessage>,
+        decisions: HashMap<String, bool>,
+    },
 }
 
 /// How the answer ended.
 enum Outcome {
     Completed,
     Cancelled,
+    /// Some calls wait for the user to approve them.
+    Paused,
     Failed(genai::Error),
 }
 
@@ -47,14 +65,34 @@ enum StepOutcome {
 /// The answer of a tool call the user stopped.
 const STOPPED_CALL: &str = "The user stopped the answer before this tool answered.";
 
+/// The answer of a tool call the user rejected. The model reads why the call did not run, and tells the user so,
+/// rather than ending its answer without a word.
+pub const REJECTED_CALL: &str = "The user rejected this tool call, so it did not run and nothing was changed. Do not \
+try to reach the same result another way: tell the user the action was not done, and ask how they want to go on.";
+
+/// The answer of a call still waiting for an approval when the user wrote again instead of deciding.
+const UNANSWERED_CALL: &str = "The user did not answer the approval request of this tool call, so it did not run and \
+nothing was changed.";
+
 impl Turn {
     /// Stream the answer of the agent, the model being called again with the answers of the tools it called, until it
-    /// writes its final text or takes all its steps. An answer the user stops keeps what was written until then, and is
-    /// saved as cancelled; an answer the page stops reading goes on until its end. An answer the provider fails to
-    /// finish is not saved: the user asks it again.
-    pub async fn answer(mut self, running: Running, mut stream: UiStream) -> laravel::Result<()> {
-        let messages = self.conversation.messages().await?;
-        let mut request = ChatRequest::from_messages(history(&messages))
+    /// writes its final text, takes all its steps, or calls a tool the user must approve first: the answer then pauses,
+    /// and goes on once the user decides. An answer the user stops keeps what was written until then, and is saved as
+    /// cancelled; an answer the page stops reading goes on until its end. An answer the provider fails to finish is not
+    /// saved, the user asking it again, unless a tool already ran: what it changed stays known.
+    pub async fn answer(mut self, running: Running, mut stream: UiStream, start: Start) -> laravel::Result<()> {
+        let (paused, decisions) = match start {
+            Start::New => (None, HashMap::new()),
+            Start::Resume { paused, decisions } => (Some(*paused), decisions),
+        };
+        let earlier: Vec<ConversationMessage> = self
+            .conversation
+            .messages()
+            .await?
+            .into_iter()
+            .filter(|message| paused.as_ref().is_none_or(|paused| paused.id != message.id))
+            .collect();
+        let mut request = ChatRequest::from_messages(history(&earlier))
             .with_system(&self.instructions)
             .with_tools(self.toolbox.definitions());
         let options = self
@@ -65,11 +103,49 @@ impl Turn {
             .with_capture_reasoning_content(true);
         let client = Client::new()?;
         let mut usage = TokenUsage::default();
-        let mut step = 1;
+        let mut replay: Vec<ChatMessage> = Vec::new();
+        let mut steps = 0;
 
         stream.start();
 
+        if let Some(paused) = &paused {
+            replay = self.paused_replay(paused);
+            steps = replay
+                .iter()
+                .filter(|message| message.role == ChatRole::Assistant)
+                .count();
+            usage = paused.usage.as_ref().map(|usage| usage.0.clone()).unwrap_or_default();
+
+            for message in &replay {
+                request = request.append_message(message.clone());
+            }
+
+            stream.continue_from(paused.parts.0.clone());
+
+            for response in self.run_decided(&paused.parts, &decisions, &running, &mut stream).await {
+                let response = ChatMessage::from(response);
+
+                request = request.append_message(response.clone());
+                replay.push(response);
+            }
+        }
+
         let outcome = loop {
+            if running.answer.is_cancelled() {
+                break Outcome::Cancelled;
+            }
+
+            if steps == self.max_steps {
+                break Outcome::Completed;
+            }
+
+            if steps > 0 {
+                stream.finish_step();
+                stream.start_step();
+            }
+
+            steps += 1;
+
             let content = match self
                 .step(&client, &request, &options, &running, &mut stream, &mut usage)
                 .await
@@ -80,18 +156,28 @@ impl Turn {
                 StepOutcome::Failed(error) => break Outcome::Failed(error),
             };
             let calls: Vec<ToolCall> = content.tool_calls().into_iter().cloned().collect();
+            let message = ChatMessage::assistant(content);
 
-            request = request.append_message(ChatMessage::assistant(content));
+            request = request.append_message(message.clone());
+            replay.push(message);
 
             for call in &calls {
                 stream.tool_input_available(&call.call_id, &call.fn_name, &call.fn_arguments);
             }
 
+            let mut waiting = Vec::new();
+
             for (index, call) in calls.iter().enumerate() {
+                if let Some(reason) = self.toolbox.approval(&call.fn_name, &call.fn_arguments) {
+                    waiting.push((call, reason));
+
+                    continue;
+                }
+
                 let output = tokio::select! {
                     output = self.toolbox.call(&call.fn_name, &call.fn_arguments) => output,
                     () = running.answer.cancelled() => {
-                        for stopped in &calls[index..] {
+                        for stopped in calls[index..].iter().chain(waiting.iter().map(|(call, _)| *call)) {
                             stream.tool_error(&stopped.call_id, STOPPED_CALL);
                         }
 
@@ -100,20 +186,24 @@ impl Turn {
                 };
 
                 stream.tool_output(&call.call_id, &output);
-                request = request.append_message(ToolResponse::new(&call.call_id, output));
+
+                let response = ChatMessage::from(ToolResponse::new(&call.call_id, output));
+
+                request = request.append_message(response.clone());
+                replay.push(response);
             }
 
             if running.answer.is_cancelled() {
                 break Outcome::Cancelled;
             }
 
-            if step == MAX_STEPS {
-                break Outcome::Completed;
-            }
+            if !waiting.is_empty() {
+                for (call, reason) in waiting {
+                    stream.tool_approval_request(&call.call_id, &reason);
+                }
 
-            step += 1;
-            stream.finish_step();
-            stream.start_step();
+                break Outcome::Paused;
+            }
         };
 
         self.toolbox.close().await;
@@ -123,29 +213,138 @@ impl Turn {
                 stream.finish(&self.provider.id, &self.model);
                 MessageStatus::Completed
             }
+            Outcome::Paused => {
+                stream.finish(&self.provider.id, &self.model);
+                MessageStatus::Paused
+            }
             Outcome::Cancelled => MessageStatus::Cancelled,
             Outcome::Failed(error) => {
                 tracing::warn!(provider = %self.provider.id, model = %self.model, "the answer failed: {error}");
                 stream.fail(failure::message(&error));
 
-                return Ok(());
+                if paused.is_none() && !stream.has_run_tools() {
+                    return Ok(());
+                }
+
+                MessageStatus::Completed
             }
         };
 
         let has_usage = usage.input_tokens.is_some() || usage.output_tokens.is_some();
+        let parts = Json(stream.take_parts());
+        let replay = (status == MessageStatus::Paused).then_some(Json(replay));
+        let usage = has_usage.then_some(Json(usage));
 
-        create!(ConversationMessage {
-            conversation_id: self.conversation.id,
-            role: Role::Assistant,
-            parts: Json(stream.take_parts()),
-            status,
-            provider: Some(self.provider.id.clone()),
-            model: Some(self.model.clone()),
-            usage: has_usage.then_some(Json(usage)),
-        })
-        .await?;
+        match paused {
+            Some(mut message) => {
+                update!(message {
+                    parts,
+                    status,
+                    provider: Some(self.provider.id.clone()),
+                    model: Some(self.model.clone()),
+                    usage,
+                    replay,
+                })
+                .await?;
+            }
+            None => {
+                create!(ConversationMessage {
+                    conversation_id: self.conversation.id,
+                    role: Role::Assistant,
+                    parts,
+                    status,
+                    provider: Some(self.provider.id.clone()),
+                    model: Some(self.model.clone()),
+                    usage,
+                    replay,
+                })
+                .await?;
+            }
+        }
 
         Ok(())
+    }
+
+    /// What the paused answer said until it paused, without the answers of the calls waiting for the user: as its
+    /// provider wrote it when it goes on with the same provider, rebuilt from its parts otherwise, since another
+    /// provider cannot read what the first one returned.
+    fn paused_replay(&self, paused: &ConversationMessage) -> Vec<ChatMessage> {
+        if let Some(replay) = &paused.replay
+            && paused.provider.as_deref() == Some(self.provider.id.as_str())
+        {
+            return replay.0.clone();
+        }
+
+        let waiting: Vec<&str> = paused
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                MessagePart::Tool(tool) if tool.state == ToolState::ApprovalRequested => {
+                    Some(tool.tool_call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+
+        assistant_entries(&paused.parts)
+            .into_iter()
+            .flat_map(chat_messages)
+            .filter(|message| {
+                !message
+                    .content
+                    .tool_responses()
+                    .iter()
+                    .any(|response| waiting.contains(&response.call_id.as_str()))
+            })
+            .collect()
+    }
+
+    /// Run the calls the user approved, and answer those they rejected, in the order the model called them.
+    async fn run_decided(
+        &mut self,
+        parts: &[MessagePart],
+        decisions: &HashMap<String, bool>,
+        running: &Running,
+        stream: &mut UiStream,
+    ) -> Vec<ToolResponse> {
+        let waiting: Vec<&ToolPart> = parts
+            .iter()
+            .filter_map(|part| match part {
+                MessagePart::Tool(tool) if tool.state == ToolState::ApprovalRequested => Some(tool),
+                _ => None,
+            })
+            .collect();
+        let mut responses = Vec::new();
+
+        for (index, call) in waiting.iter().enumerate() {
+            let id = &call.tool_call_id;
+
+            if !decisions.get(id).copied().unwrap_or(false) {
+                stream.tool_denied(id);
+                responses.push(ToolResponse::new(id, REJECTED_CALL));
+
+                continue;
+            }
+
+            stream.tool_approved(id);
+
+            let output = tokio::select! {
+                output = self.toolbox.call(call.tool_name(), &call.input) => output,
+                () = running.answer.cancelled() => {
+                    for stopped in &waiting[index..] {
+                        stream.tool_error(&stopped.tool_call_id, STOPPED_CALL);
+                        responses.push(ToolResponse::new(&stopped.tool_call_id, STOPPED_CALL));
+                    }
+
+                    break;
+                }
+            };
+
+            stream.tool_output(id, &output);
+            responses.push(ToolResponse::new(id, output));
+        }
+
+        responses
     }
 
     /// One call to the model, streamed to the page.
@@ -322,10 +521,15 @@ fn assistant_entries(parts: &[MessagePart]) -> Vec<Entry> {
 }
 
 fn tool_answer(tool: &ToolPart) -> String {
-    tool.output
-        .clone()
-        .or_else(|| tool.error_text.clone())
-        .unwrap_or_else(|| STOPPED_CALL.to_owned())
+    match tool.state {
+        ToolState::OutputDenied => REJECTED_CALL.to_owned(),
+        ToolState::ApprovalRequested => UNANSWERED_CALL.to_owned(),
+        _ => tool
+            .output
+            .clone()
+            .or_else(|| tool.error_text.clone())
+            .unwrap_or_else(|| STOPPED_CALL.to_owned()),
+    }
 }
 
 fn chat_messages(entry: Entry) -> Vec<ChatMessage> {

@@ -1,9 +1,10 @@
 import type { DataUIPart, FileUIPart, ToolUIPart, UIMessage as AiUIMessage } from 'ai';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CircleStopIcon, RefreshCcwIcon } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import ArtifactPreviewButton from '@/components/ai/artifact-preview-button';
+import Confirmation from '@/components/ai/confirmation';
 import ArtifactPanel from '@/components/ai/artifacts/artifact-panel';
 import ProcessingIndicator from '@/components/ai/processing-indicator';
 import PromptInput from '@/components/ai/prompt-input';
@@ -48,8 +49,8 @@ const messageArtifactables = (message: AiUIMessage): CustomOutputToolUIPart[] =>
     });
 
 /**
- * The messages of the conversation and the prompt answering them, and the artifacts of the agent in the data preview.
- * The approvals come with the next steps.
+ * The messages of the conversation and the prompt answering them, or the call waiting for the approval of the user, and
+ * the artifacts of the agent in the data preview. The form of a new row and that of a mail come with their tools.
  */
 const Conversation = () => {
     const { t } = useLaravelReactI18n();
@@ -65,6 +66,7 @@ const Conversation = () => {
         error,
         streamErrorMessage,
         regenerate,
+        addToolApprovalResponse,
         cancel,
         cancelledMessageIds,
     } = useConversationMessage(conversation, initialMessages);
@@ -86,6 +88,20 @@ const Conversation = () => {
     );
 
     const hasSelectedModel = useAgentSettingsStore((state) => state.selectedModel !== null);
+
+    const approvalRequestPart = useMemo(
+        () =>
+            messages[messages.length - 1]?.parts.find(
+                (part): part is ToolUIPart =>
+                    part.type.startsWith('tool-') && (part as ToolUIPart).state === 'approval-requested',
+            ),
+        [messages],
+    );
+
+    const handleApprovalResponse = useCallback(
+        ({ id, approved }: { id: string; approved: boolean }) => void addToolApprovalResponse({ id, approved }),
+        [addToolApprovalResponse],
+    );
 
     const conversationPrompt = useMemo(
         () => ({
@@ -221,14 +237,23 @@ const Conversation = () => {
             </AiElementConversation>
 
             <div className="w-full max-w-4xl">
-                <PromptInput
-                    suggestions={false}
-                    className="[view-transition-name:prompt-input]"
-                    onSubmit={submitPromptMessage}
-                    loading={status === 'streaming' || status === 'submitted'}
-                    onStop={cancel}
-                    variant="secondary"
-                />
+                {approvalRequestPart ? (
+                    <Confirmation
+                        key={approvalRequestPart.toolCallId}
+                        part={approvalRequestPart}
+                        approvalReason={approvalRequestPart.approval?.requestReason}
+                        onApprovalResponded={handleApprovalResponse}
+                    />
+                ) : (
+                    <PromptInput
+                        suggestions={false}
+                        className="[view-transition-name:prompt-input]"
+                        onSubmit={submitPromptMessage}
+                        loading={status === 'streaming' || status === 'submitted'}
+                        onStop={cancel}
+                        variant="secondary"
+                    />
+                )}
             </div>
 
             {dataPreviewElement &&

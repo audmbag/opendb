@@ -1,0 +1,143 @@
+import { router, useHttp, usePage } from '@inertiajs/react';
+import { useLaravelReactI18n } from 'laravel-react-i18n';
+import { BotIcon, SaveIcon } from 'lucide-react';
+import type React from 'react';
+import { toast } from 'sonner';
+import CardFrame from '@/components/card-frame';
+import Button from '@/components/form/button';
+import Input from '@/components/form/input';
+import Select from '@/components/form/select';
+import SettingRow from '@/components/settings/setting-row';
+import { translateErrors } from '@/lib/i18n';
+import type { SharedProps, UserSettings } from '@/types/models/user';
+
+const MAX_STEPS = { min: 3, max: 50 };
+const MAX_ROWS = { min: 10, max: 1000 };
+
+const ACCESS_MODES = ['read-only', 'read-write'] as const;
+
+const EFFORTS = ['default', 'high'] as const;
+
+/**
+ * How the fields are named in the messages of the server.
+ */
+const ATTRIBUTES: Partial<Record<keyof UserSettings['agent'], string>> = {
+    accessMode: 'attributes.access_mode',
+    effort: 'attributes.effort',
+    maxSteps: 'attributes.max_steps',
+    maxRows: 'attributes.max_rows',
+};
+
+/**
+ * How the agent behaves by default: the mode and effort of a new conversation, and the limits of its work. The way
+ * the assistant of the diagram applies its changes comes with the diagram.
+ */
+export default function AgentSettings() {
+    const { t } = useLaravelReactI18n();
+    const { auth } = usePage<SharedProps>().props;
+
+    const accessModes = ACCESS_MODES.map((value) => ({
+        value,
+        label: t(`ai.access_modes.${value}`),
+    }));
+    const efforts = EFFORTS.map((value) => ({
+        value,
+        label: t(`ai.efforts.${value}`),
+    }));
+
+    const form = useHttp<UserSettings['agent'], { message: string }>({
+        ...auth.user.settings.agent,
+    });
+    const errors = translateErrors(form.errors, ATTRIBUTES);
+
+    const save = (event: React.FormEvent) => {
+        event.preventDefault();
+
+        form.put('/settings/agent', {
+            onSuccess: (response) => {
+                toast.success(t(response.message));
+                form.setDefaults();
+                router.reload({ only: ['auth'] });
+            },
+        }).catch(() => null);
+    };
+
+    return (
+        <form onSubmit={save}>
+            <CardFrame
+                title={t('settings.agent.title')}
+                description={t('settings.agent.description')}
+                icon={BotIcon}
+                actions={
+                    <Button
+                        type="submit"
+                        size="sm"
+                        icon={SaveIcon}
+                        processing={form.processing}
+                        disabled={!form.isDirty}
+                    >
+                        {t('common.save')}
+                    </Button>
+                }
+            >
+                <SettingRow
+                    label={t('settings.agent.access_mode')}
+                    description={t('settings.agent.access_mode_description')}
+                >
+                    <Select
+                        name="accessMode"
+                        items={accessModes}
+                        value={form.data.accessMode}
+                        onValueChange={(value) =>
+                            form.setData('accessMode', value as UserSettings['agent']['accessMode'])
+                        }
+                        error={errors.accessMode}
+                    />
+                </SettingRow>
+                <SettingRow label={t('settings.agent.effort')} description={t('settings.agent.effort_description')}>
+                    <Select
+                        name="effort"
+                        items={efforts}
+                        value={form.data.effort}
+                        onValueChange={(value) => form.setData('effort', value as UserSettings['agent']['effort'])}
+                        error={errors.effort}
+                    />
+                </SettingRow>
+                <SettingRow
+                    label={t('settings.agent.max_steps')}
+                    htmlFor="maxSteps"
+                    description={t('settings.agent.max_steps_description', MAX_STEPS)}
+                >
+                    <Input
+                        id="maxSteps"
+                        name="maxSteps"
+                        type="number"
+                        className="w-28"
+                        min={MAX_STEPS.min}
+                        max={MAX_STEPS.max}
+                        value={String(form.data.maxSteps)}
+                        onChange={(event) => form.setData('maxSteps', Number(event.target.value))}
+                        error={errors.maxSteps}
+                    />
+                </SettingRow>
+                <SettingRow
+                    label={t('settings.agent.max_rows')}
+                    htmlFor="maxRows"
+                    description={t('settings.agent.max_rows_description', MAX_ROWS)}
+                >
+                    <Input
+                        id="maxRows"
+                        name="maxRows"
+                        type="number"
+                        className="w-28"
+                        min={MAX_ROWS.min}
+                        max={MAX_ROWS.max}
+                        value={String(form.data.maxRows)}
+                        onChange={(event) => form.setData('maxRows', Number(event.target.value))}
+                        error={errors.maxRows}
+                    />
+                </SettingRow>
+            </CardFrame>
+        </form>
+    );
+}

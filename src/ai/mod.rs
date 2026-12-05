@@ -5,6 +5,7 @@ pub mod artifacts;
 pub mod catalog;
 pub mod failure;
 pub mod instructions;
+pub mod settings;
 pub mod target;
 pub mod title;
 pub mod tools;

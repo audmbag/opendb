@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::{Driver, DriverConfig, Project, User};
 
 /// What the user lets the agent do on the database. The agent never does more than the user: until the privileges
-/// exist, every user may change the database, so may the agent when asked.
+/// exist, every user may change the database, so may the agent in the read-write mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccessMode {
@@ -44,8 +44,9 @@ directory.";
 /// Who the agent is, the rules it follows in every mode, and how it explores the database with its tools.
 const BASE: &str = include_str!("instructions/base.md");
 
-/// What the agent may do in the read-only mode. The read-write mode tells its own once its tools write.
+/// What the agent may do in each mode.
 const READ_ONLY: &str = include_str!("instructions/read_only.md");
+const READ_WRITE: &str = include_str!("instructions/read_write.md");
 
 const HIDDEN_TABLES: &str = "\
 - You only know their name: you can neither read their structure or data, nor change them. They do not appear in your \
@@ -75,9 +76,14 @@ pub fn for_project(
 ) -> String {
     let mut instructions = BASE.replace("{language}", language_name(locale));
 
-    if mode == AccessMode::ReadOnly {
-        let _ = write!(instructions, "\n\n{READ_ONLY}");
-    }
+    let _ = write!(
+        instructions,
+        "\n\n{}",
+        match mode {
+            AccessMode::ReadOnly => READ_ONLY,
+            AccessMode::ReadWrite => READ_WRITE,
+        }
+    );
 
     let _ = write!(
         instructions,

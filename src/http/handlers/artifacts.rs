@@ -10,7 +10,7 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ai::artifacts::{self, ArtifactError, PAGE_SIZES};
+use crate::ai::artifacts::{self, ArtifactError, PAGE_SIZES, write_impact};
 use crate::ai::tools::AgentTool;
 use crate::http::handlers::conversations::owned;
 use crate::models::{Conversation, DriverConfig, MessagePart, QueryPlan, ToolState, User};
@@ -213,6 +213,44 @@ pub async fn explain(
         .ok_or_else(|| laravel::abort(404))?;
 
     Ok(Json(json!({ "data": plan.normalized() })))
+}
+
+/// The rows a WriteQuery call waiting for the approval of the user would change, without changing them: none for a
+/// query that neither updates nor deletes rows, or whose changes could not all be rolled back.
+pub async fn write_preview(
+    conversation: Conversation,
+    Params(call): Params<ToolCall>,
+    Authenticated(user): Authenticated<User>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+) -> laravel::Result<Json<Value>> {
+    let conversation = owned(conversation, &user)?;
+    let arguments = conversation
+        .messages()
+        .await?
+        .iter()
+        .flat_map(|message| message.parts.iter())
+        .find_map(|part| match part {
+            MessagePart::Tool(waiting)
+                if waiting.tool_call_id == call.tool_call
+                    && waiting.tool_name() == AgentTool::WriteQuery.name()
+                    && waiting.state == ToolState::ApprovalRequested =>
+            {
+                Some(waiting.input.clone())
+            }
+            _ => None,
+        })
+        .ok_or_else(|| laravel::abort(404))?;
+
+    respond(
+        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+            Ok(json!({
+                "query": arguments["query"].as_str().unwrap_or_default(),
+                "affectedRows": write_impact::affected_rows(browser, &arguments, hidden).await?,
+            }))
+        })
+        .await,
+    )
 }
 
 /// The arguments the agent gave a call of the tool that answered, in the conversation. A call still running, or one

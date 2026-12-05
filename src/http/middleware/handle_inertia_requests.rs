@@ -2,6 +2,7 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::ai::settings;
 use crate::models::User;
 
 pub struct HandleInertiaRequests;
@@ -19,9 +20,18 @@ impl inertia::Middleware for HandleInertiaRequests {
             .as_ref()
             .map(|_| json!({ "root": true, "global": [], "project": null }));
 
+        // The settings are given whole, every value missing from those saved filled with its default.
+        let shared_user = user.as_ref().map(|user| {
+            let mut shared = json!(user);
+
+            shared["settings"] = settings::shared(user);
+
+            shared
+        });
+
         Ok(props! {
             name => laravel::config().app.name.clone(),
-            auth => props! { user => user, defaultPassword => default_password, privileges => privileges },
+            auth => props! { user => shared_user, defaultPassword => default_password, privileges => privileges },
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
         })
     }

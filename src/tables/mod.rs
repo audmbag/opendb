@@ -93,6 +93,12 @@ impl Schemas {
     }
 }
 
+/// The key a schema is kept under: it names the connection too, so that a project moved to another database never shows
+/// the former one's tables.
+fn schema_key(config: &DriverConfig) -> String {
+    format!("{}|{}", config.project_id, config.settings().connection_string())
+}
+
 /// An open connection to a project's database, with its schema.
 pub struct Browser {
     pub database: Database,
@@ -109,9 +115,8 @@ impl Browser {
     ) -> Result<Self, TableError> {
         let settings = config.settings();
         let mut database = Database::open(&settings, tunnels, false).await?;
-        let key = format!("{}|{}", config.project_id, settings.connection_string());
 
-        match schemas.get(key, &mut database, fresh).await {
+        match schemas.get(schema_key(config), &mut database, fresh).await {
             Ok(schema) => Ok(Self { database, schema }),
             Err(error) => {
                 database.close().await;
@@ -119,6 +124,13 @@ impl Browser {
                 Err(error)
             }
         }
+    }
+
+    /// Read the schema again, after the structure of the database changed: the pages reading it later see it too.
+    pub async fn refresh(&mut self, config: &DriverConfig, schemas: &Schemas) -> Result<(), TableError> {
+        self.schema = schemas.get(schema_key(config), &mut self.database, true).await?;
+
+        Ok(())
     }
 
     pub fn table(&self, name: &str) -> Result<&TableSchema, TableError> {

@@ -20,6 +20,7 @@ pub fn routes(route: &mut Router) {
 
         route.prefix("/settings").group(|route| {
             route.put("/account", settings::update_account);
+            route.put("/agent", settings::update_agent);
             route.get("/about", settings::about);
         });
 
@@ -77,6 +78,7 @@ pub fn routes(route: &mut Router) {
                 route.get("/profile", artifacts::profile);
                 route.get("/record", artifacts::record);
                 route.get("/explain", artifacts::explain);
+                route.get("/write-preview", artifacts::write_preview);
             });
         });
 

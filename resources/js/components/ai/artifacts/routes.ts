@@ -4,7 +4,7 @@ import type { QueryParams } from '@/components/tables/routes';
 /**
  * The data the page reads for each kind of artifact.
  */
-export type ArtifactKind = 'results' | 'kpis' | 'chart' | 'profile' | 'record' | 'explain';
+export type ArtifactKind = 'results' | 'kpis' | 'chart' | 'profile' | 'record' | 'explain' | 'write-preview';
 
 /**
  * The address of the data of an artifact, from the call of the tool that displays it, written by hand while Laravel

@@ -100,6 +100,7 @@ async fn conversation_with_calls(
                 input: input.clone(),
                 output: Some(r#"{"success":true}"#.to_owned()),
                 error_text: None,
+                approval: None,
             })
         })
         .collect();

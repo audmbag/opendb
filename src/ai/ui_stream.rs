@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::models::{MessagePart, ToolPart, ToolState};
+use crate::models::{Approval, MessagePart, ToolPart, ToolState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PartKind {
@@ -96,6 +96,45 @@ impl UiStream {
         self.send(json!({ "type": "tool-output-available", "toolCallId": tool_call_id, "output": output }));
     }
 
+    /// The call waits for the user to approve it, for the reason given as a `{key, params}` the page translates.
+    pub fn tool_approval_request(&mut self, tool_call_id: &str, reason: &str) {
+        if let Some(part) = self.tool_part(tool_call_id) {
+            part.state = ToolState::ApprovalRequested;
+            part.approval = Some(Approval {
+                id: tool_call_id.to_owned(),
+                request_reason: Some(reason.to_owned()),
+                approved: None,
+            });
+        }
+
+        self.send(json!({
+            "type": "tool-approval-request",
+            "approvalId": tool_call_id,
+            "toolCallId": tool_call_id,
+            "reason": reason,
+        }));
+    }
+
+    /// The user approved the call: it runs, and its answer follows.
+    pub fn tool_approved(&mut self, tool_call_id: &str) {
+        if let Some(approval) = self.tool_part(tool_call_id).and_then(|part| part.approval.as_mut()) {
+            approval.approved = Some(true);
+        }
+    }
+
+    /// The user rejected the call: it does not run.
+    pub fn tool_denied(&mut self, tool_call_id: &str) {
+        if let Some(part) = self.tool_part(tool_call_id) {
+            part.state = ToolState::OutputDenied;
+
+            if let Some(approval) = part.approval.as_mut() {
+                approval.approved = Some(false);
+            }
+        }
+
+        self.send(json!({ "type": "tool-output-denied", "toolCallId": tool_call_id }));
+    }
+
     /// The tool gave no answer, like a call the user stopped.
     pub fn tool_error(&mut self, tool_call_id: &str, error_text: &str) {
         if let Some(part) = self.tool_part(tool_call_id) {
@@ -104,6 +143,22 @@ impl UiStream {
         }
 
         self.send(json!({ "type": "tool-output-error", "toolCallId": tool_call_id, "errorText": error_text }));
+    }
+
+    /// Go on with the parts of an answer that paused, which the page already shows.
+    pub fn continue_from(&mut self, parts: Vec<MessagePart>) {
+        self.parts = parts;
+    }
+
+    /// Whether a tool of the answer ran, or was answered, so that the answer is kept even if the provider fails after.
+    pub fn has_run_tools(&self) -> bool {
+        self.parts.iter().any(|part| {
+            matches!(
+                part,
+                MessagePart::Tool(tool)
+                    if matches!(tool.state, ToolState::OutputAvailable | ToolState::OutputError | ToolState::OutputDenied)
+            )
+        })
     }
 
     fn tool_part(&mut self, tool_call_id: &str) -> Option<&mut ToolPart> {

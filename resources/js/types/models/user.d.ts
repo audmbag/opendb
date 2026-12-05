@@ -1,9 +1,27 @@
 import type { BaseModel } from '@/types/models/base-model';
 import type { SharedPrivileges } from '@/types/models/privilege';
 
+export type AgentAccessModeSetting = 'read-only' | 'read-write';
+
+export type AgentEffortSetting = 'default' | 'high';
+
+/**
+ * The global settings of the user, saved on the server and read by the agent. Those of the exports and of the assistant
+ * of the diagram come with their features.
+ */
+export interface UserSettings {
+    agent: {
+        accessMode: AgentAccessModeSetting;
+        effort: AgentEffortSetting;
+        maxSteps: number;
+        maxRows: number;
+    };
+}
+
 export interface User extends BaseModel<number> {
     name: string;
     is_root: boolean;
+    settings: UserSettings;
 }
 
 /**

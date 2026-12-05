@@ -11,9 +11,11 @@ use std::sync::Arc;
 use genai::chat::Tool;
 use laravel::str::Uuid;
 use serde_json::{Value, json};
+use sqlparser::ast::Statement;
 
 use crate::ai::artifacts::{self, ArtifactError, SelectQuery};
 use crate::ai::instructions::AccessMode;
+use crate::ai::settings::AgentSettings;
 use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::english::message;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
@@ -22,11 +24,6 @@ use crate::query_plan;
 use crate::ssh::Tunnels;
 use crate::tables::structure::{self, TableOutline};
 use crate::tables::{Browser, Schemas};
-
-/// The steps the agent may take to answer, and the rows a query gives it, until the user chooses them in the Agent
-/// section of their settings.
-pub const MAX_STEPS: usize = 15;
-pub const MAX_ROWS: usize = 200;
 
 const NO_DATABASE: &str = "The project has no database to connect to.";
 
@@ -42,10 +39,11 @@ pub enum AgentTool {
     ProfileTable,
     ShowRecord,
     ExplainQuery,
+    WriteQuery,
 }
 
 impl AgentTool {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -56,11 +54,19 @@ impl AgentTool {
         Self::ProfileTable,
         Self::ShowRecord,
         Self::ExplainQuery,
+        Self::WriteQuery,
     ];
 
-    /// The tools of the mode. Both read for now: the tools that write come with the approval of the user.
-    pub fn for_mode(_mode: AccessMode) -> Vec<Self> {
-        Self::ALL.to_vec()
+    /// The tools of the mode: those that change the database only in the read-write mode.
+    pub fn for_mode(mode: AccessMode) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|tool| mode == AccessMode::ReadWrite || !tool.writes())
+            .collect()
+    }
+
+    fn writes(self) -> bool {
+        matches!(self, Self::WriteQuery)
     }
 
     pub fn name(self) -> &'static str {
@@ -75,6 +81,7 @@ impl AgentTool {
             Self::ProfileTable => "ProfileTable",
             Self::ShowRecord => "ShowRecord",
             Self::ExplainQuery => "ExplainQuery",
+            Self::WriteQuery => "WriteQuery",
         }
     }
 
@@ -82,11 +89,12 @@ impl AgentTool {
         Self::ALL.into_iter().find(|tool| tool.name() == name)
     }
 
-    fn description(self) -> String {
+    /// What the tool does, as the model reads it. `max_rows` is the number of rows a query may give the model.
+    fn description(self, max_rows: usize) -> String {
         match self {
             Self::ReadQuery => format!(
                 "Runs a read-only SQL query (SELECT, WITH, EXPLAIN, SHOW or DESCRIBE) on the current database and returns \
-                the rows obtained. For a SELECT query, always add a LIMIT of {MAX_ROWS} and tell the user clearly that \
+                the rows obtained. For a SELECT query, always add a LIMIT of {max_rows} and tell the user clearly that \
                 the result is truncated when it says so."
             ),
             Self::DatabaseSchema => "Describes the complete structure of the database: every table, its columns and its \
@@ -155,6 +163,15 @@ impl AgentTool {
                 indexes (CREATE INDEX …) without creating them yourself. Use it when the user asks why a query is slow, \
                 for its execution plan or how to optimize it. Do not write the EXPLAIN keyword yourself: pass the SELECT \
                 query as it is."
+                .to_owned(),
+            Self::WriteQuery => "Runs an SQL query that changes data (INSERT, UPDATE, DELETE, CREATE, ALTER, TRUNCATE) on \
+                the current database. Before dropping a table, first check whether it is empty, and if it is, tell the \
+                user clearly. Multiple queries (stacked statements) are not allowed, nor transactions: each query is \
+                committed on its own. The operations reserved to an administrator (accounts, roles, privileges, \
+                databases, server) are always refused. Important note: when inserting values that are usually hashed, \
+                like a password, first check whether the user gave a clear-text password and, if so, hash it before \
+                inserting it in the database. For deletions (DELETE), always use a WHERE clause on the primary key if \
+                there is one, otherwise on a unique identifier, and never on a field that can hold duplicate values."
                 .to_owned(),
         }
     }
@@ -253,6 +270,16 @@ impl AgentTool {
                 "query": select_query(),
                 "bindings": select_bindings(),
             }),
+            Self::WriteQuery => json!({
+                "query": {
+                    "type": "string",
+                    "description": "SQL query prepared with named bindings, that changes data (INSERT, UPDATE, DELETE, CREATE, ALTER, TRUNCATE).",
+                },
+                "bindings": {
+                    "type": "object",
+                    "description": "Key-value object holding the parameters (e.g. {\"id\": 1, \"status\": \"active\"})",
+                },
+            }),
             Self::DatabaseSchema | Self::ListTables => json!({}),
         };
         let required: &[&str] = match self {
@@ -263,16 +290,16 @@ impl AgentTool {
             Self::ShowChart => &["query", "bindings", "chartType", "xColumn", "yColumns"],
             Self::ProfileTable => &["tableName"],
             Self::ShowRecord => &["tableName", "key"],
-            Self::ExplainQuery => &["query", "bindings"],
+            Self::ExplainQuery | Self::WriteQuery => &["query", "bindings"],
             Self::DatabaseSchema | Self::ListTables => &[],
         };
 
         json!({ "type": "object", "properties": properties, "required": required })
     }
 
-    pub fn definition(self) -> Tool {
+    pub fn definition(self, max_rows: usize) -> Tool {
         Tool::new(self.name())
-            .with_description(self.description())
+            .with_description(self.description(max_rows))
             .with_schema(self.parameters())
     }
 }
@@ -302,6 +329,8 @@ pub struct Toolbox {
     browser: Option<Browser>,
     /// The conversation of the answer, whose previous plans of the same query a new plan is compared to.
     conversation_id: Option<Uuid>,
+    /// The rows a query may give the model, as the user chose in their settings.
+    max_rows: usize,
 }
 
 impl Toolbox {
@@ -313,7 +342,15 @@ impl Toolbox {
             schemas,
             browser: None,
             conversation_id: None,
+            max_rows: AgentSettings::default().max_rows,
         }
+    }
+
+    /// The tools giving the model at most this many rows of a query.
+    pub fn with_max_rows(mut self, max_rows: usize) -> Self {
+        self.max_rows = max_rows;
+
+        self
     }
 
     /// The tools of an answer in a conversation.
@@ -324,7 +361,27 @@ impl Toolbox {
     }
 
     pub fn definitions(&self) -> Vec<Tool> {
-        self.tools.iter().map(|tool| tool.definition()).collect()
+        self.tools.iter().map(|tool| tool.definition(self.max_rows)).collect()
+    }
+
+    /// Why the user must approve the call before it runs, as a `{key, params}` the page translates, or none for a call
+    /// that runs at once. A call the guards refuse runs at once too: it changes nothing and tells the model why.
+    pub fn approval(&self, name: &str, arguments: &Value) -> Option<String> {
+        let arguments = parsed(arguments);
+
+        match AgentTool::named(name).filter(|tool| self.tools.contains(tool))? {
+            AgentTool::WriteQuery => {
+                let sql = arguments["query"].as_str().unwrap_or_default().trim();
+                let query = BoundQuery::new(sql, arguments.get("bindings")).ok()?;
+                let driver = self.driver().ok()?;
+
+                guards::assert_writable(&query, driver).ok()?;
+                guards::assert_query_allowed(sql, self.hidden_tables()).ok()?;
+
+                guards::approval_reason(&query, driver).map(|reason| reason.to_string())
+            }
+            _ => None,
+        }
     }
 
     /// The tables the user disabled for the agent in the settings of the project.
@@ -341,10 +398,7 @@ impl Toolbox {
 
     /// Run the tool the model called, and give the text it answers, or the reason it failed.
     pub async fn call(&mut self, name: &str, arguments: &Value) -> String {
-        let arguments = match arguments {
-            Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
-            arguments => arguments.clone(),
-        };
+        let arguments = parsed(arguments);
 
         let answer = match AgentTool::named(name).filter(|tool| self.tools.contains(tool)) {
             Some(AgentTool::ReadQuery) => self.read_query(&arguments).await,
@@ -357,6 +411,7 @@ impl Toolbox {
             Some(AgentTool::ProfileTable) => Ok(artifact_output(self.profile_table(&arguments).await)),
             Some(AgentTool::ShowRecord) => Ok(artifact_output(self.show_record(&arguments).await)),
             Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
+            Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
             None => Err(format!(
                 "There is no `{name}` tool. Call one of the tools you were given."
             )),
@@ -392,8 +447,9 @@ impl Toolbox {
         guards::assert_read_only(&query, self.driver()?)?;
         guards::assert_query_allowed(sql, self.hidden_tables())?;
 
+        let max_rows = self.max_rows;
         let browser = self.browser().await?;
-        let read = statement::read_only(&mut browser.database, &query, MAX_ROWS).await?;
+        let read = statement::read_only(&mut browser.database, &query, max_rows).await?;
 
         if read.rows.is_empty() {
             return Ok("[]".to_owned());
@@ -402,10 +458,49 @@ impl Toolbox {
         let rows = serde_json::to_string(&read.rows).unwrap_or_default();
 
         Ok(if read.truncated {
-            format!("{rows}\n\n(Result truncated to {MAX_ROWS} rows.)")
+            format!("{rows}\n\n(Result truncated to {max_rows} rows.)")
         } else {
             rows
         })
+    }
+
+    /// Run a query that changes the database, once the user approved it when it needed. The schema is read again after
+    /// a change of structure, so that the agent sees the table it just made.
+    async fn write_query(&mut self, arguments: &Value) -> Result<String, String> {
+        let sql = arguments["query"].as_str().unwrap_or_default().trim();
+        let query = BoundQuery::new(sql, arguments.get("bindings"))?;
+        let driver = self.driver()?;
+
+        guards::assert_writable(&query, driver)?;
+        guards::assert_query_allowed(sql, self.hidden_tables())?;
+
+        let changes_structure = guards::statement(&query, driver).is_none_or(|statement| {
+            !matches!(
+                statement,
+                Statement::Insert(_)
+                    | Statement::Update(_)
+                    | Statement::Delete(_)
+                    | Statement::Merge(_)
+                    | Statement::Query(_)
+            )
+        });
+        let browser = self.browser().await?;
+        let changed = statement::write(&mut browser.database, &query)
+            .await
+            .map_err(|error| statement::error_message(&error))?;
+
+        if !changes_structure {
+            return Ok(format!("Query run successfully: {changed} row(s) affected."));
+        }
+
+        let config = self.config.as_ref().ok_or(NO_DATABASE)?;
+        let schemas = Arc::clone(&self.schemas);
+
+        if let Some(browser) = self.browser.as_mut() {
+            let _ = browser.refresh(config, &schemas).await;
+        }
+
+        Ok("Query run successfully.".to_owned())
     }
 
     async fn list_tables(&mut self) -> Result<String, String> {
@@ -659,6 +754,14 @@ impl Toolbox {
         if let Some(browser) = self.browser {
             browser.close().await;
         }
+    }
+}
+
+/// The arguments of a call, which some providers give as JSON text.
+fn parsed(arguments: &Value) -> Value {
+    match arguments {
+        Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        arguments => arguments.clone(),
     }
 }
 

@@ -1,6 +1,6 @@
 import { useChat } from '@ai-sdk/react';
 import { router, useHttp, usePage } from '@inertiajs/react';
-import type { UIMessage } from 'ai';
+import type { ToolUIPart, UIMessage } from 'ai';
 import { DefaultChatTransport } from 'ai';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -47,7 +47,7 @@ const useConversationMessage = (conversation: Conversation, initialMessages: UIM
         return new DefaultChatTransport({
             api: `/conversations/${conversation.id}/chat`,
             headers: () => ({ 'X-XSRF-TOKEN': xsrfToken() ?? '' }),
-            // Read on every request, so retries use the current settings too.
+            // Read on every request, so retries and approval responses use the current settings too.
             body: () => {
                 const { accessMode, effort, selectedModel } = useAgentSettingsStore.getState();
 
@@ -69,16 +69,52 @@ const useConversationMessage = (conversation: Conversation, initialMessages: UIM
     const clearPendingMessage = useConversationStore((state) => state.clearPendingMessage);
 
     /**
+     * The decisions already sent, so that a batch of approvals resumes the answer once.
+     */
+    const sentApprovalBatchesRef = useRef<Set<string>>(new Set());
+
+    /**
+     * Resume the answer once the user decided every call waiting for an approval in it.
+     */
+    const sendAutomaticallyWhen = useCallback(({ messages }: { messages: UIMessage[] }) => {
+        const last = messages[messages.length - 1];
+
+        if (!last || last.role !== 'assistant') {
+            return false;
+        }
+
+        const toolParts = last.parts.filter((part): part is ToolUIPart => part.type.startsWith('tool-'));
+
+        if (toolParts.some((part) => part.state === 'approval-requested')) {
+            return false;
+        }
+
+        const batchKey = toolParts
+            .flatMap((part) => (part.state === 'approval-responded' ? [part.approval.id] : []))
+            .sort()
+            .join(',');
+
+        if (batchKey === '' || sentApprovalBatchesRef.current.has(batchKey)) {
+            return false;
+        }
+
+        sentApprovalBatchesRef.current.add(batchKey);
+
+        return true;
+    }, []);
+
+    /**
      * The server sends the message explaining a stream error just before the error itself,
      * so it is held until the error tells it belongs to the failed request.
      */
     const receivedStreamErrorMessageRef = useRef<string | null>(null);
     const [streamErrorMessage, setStreamErrorMessage] = useState<string | null>(null);
 
-    const { messages, sendMessage, status, error, regenerate, stop } = useChat({
+    const { messages, sendMessage, status, error, regenerate, addToolApprovalResponse, stop } = useChat({
         id: conversation.id,
         transport: transport,
         messages: initialMessages,
+        sendAutomaticallyWhen,
         onData: (part) => {
             if (part.type === 'data-stream-error') {
                 receivedStreamErrorMessageRef.current = translateMessage(trans, (part.data as StreamErrorData).message);
@@ -137,6 +173,7 @@ const useConversationMessage = (conversation: Conversation, initialMessages: UIM
         error,
         streamErrorMessage,
         regenerate: retry,
+        addToolApprovalResponse,
         cancel,
         cancelledMessageIds,
     };

@@ -7,7 +7,11 @@ use std::ops::ControlFlow;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use sqlparser::ast::{Expr, ObjectName, Query, Select, SetExpr, Statement, Visit, Visitor};
+use serde_json::{Value, json};
+use sqlparser::ast::{
+    Expr, ObjectName, ObjectType, OnConflict, OnConflictAction, OnInsert, Query, Select, Set, SetExpr,
+    SqliteOnConflict, Statement, Visit, Visitor, visit_relations,
+};
 use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
@@ -362,6 +366,346 @@ fn cites(sql: &str, table: &str) -> bool {
     .is_ok_and(|pattern| pattern.is_match(sql))
 }
 
+/// The functions reserved to an administrator of the database, whatever the mode, with the operation they belong to.
+const ADMIN_FUNCTIONS: &[(&str, &str)] = &[
+    ("pg_terminate_backend", "server"),
+    ("pg_cancel_backend", "server"),
+    ("pg_reload_conf", "server"),
+    ("pg_rotate_logfile", "server"),
+    ("pg_switch_wal", "server"),
+    ("pg_promote", "server"),
+    ("pg_create_restore_point", "server"),
+    ("pg_create_physical_replication_slot", "server"),
+    ("pg_create_logical_replication_slot", "server"),
+    ("pg_drop_replication_slot", "server"),
+    ("load_extension", "server"),
+    ("pg_read_file", "files"),
+    ("pg_read_binary_file", "files"),
+    ("pg_ls_dir", "files"),
+    ("pg_stat_file", "files"),
+    ("pg_file_write", "files"),
+    ("pg_file_rename", "files"),
+    ("pg_file_unlink", "files"),
+    ("lo_import", "files"),
+    ("lo_export", "files"),
+    ("load_file", "files"),
+    ("readfile", "files"),
+    ("writefile", "files"),
+];
+
+/// The families of functions running a query given as text, which would run it without the guards seeing it.
+const DYNAMIC_SQL_FUNCTION_PREFIXES: &[&str] = &["dblink", "query_to_xml", "cursor_to_xml"];
+
+/// Refuse a query the agent may not run to change the database: anything but a single statement, the administration
+/// of the database (accounts and privileges, databases and the server, the files of the server, dynamic SQL), and the
+/// transactions, since each query is committed on its own. The SQL of a `/*! … */` comment, which MySQL runs, is read
+/// by the parser too. The privileges of the account remain the real barrier.
+pub fn assert_writable(query: &BoundQuery, driver: Driver) -> Result<(), String> {
+    if query.text().to_uppercase().starts_with("PRAGMA") {
+        return assert_writable_pragma(query.text());
+    }
+
+    for reading in readings(query, driver)? {
+        let Some(statement) = reading else {
+            return Err(message("database.guards.write_statement", &[("keyword", "")]));
+        };
+
+        if let ControlFlow::Break(reason) = statement.visit(&mut Writable) {
+            return Err(reason);
+        }
+    }
+
+    Ok(())
+}
+
+/// A pragma of SQLite changes the connection, or the database for `writable_schema`, which lets the schema itself be
+/// written.
+fn assert_writable_pragma(sql: &str) -> Result<(), String> {
+    if sql.trim_end_matches([';', ' ', '\t', '\r', '\n']).contains(';') {
+        return Err(message("database.guards.stacked", &[]));
+    }
+
+    if sql.to_lowercase().contains("writable_schema") {
+        return Err(administrative("server"));
+    }
+
+    Ok(())
+}
+
+fn administrative(operation: &str) -> String {
+    message(
+        "database.guards.administrative",
+        &[("operation", &message(&format!("database.operations.{operation}"), &[]))],
+    )
+}
+
+/// Walks the whole tree of a statement, nested statements included, and stops at the first thing the agent may not run.
+struct Writable;
+
+impl Visitor for Writable {
+    type Break = String;
+
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<String> {
+        match write_refusal(statement) {
+            Some(reason) => ControlFlow::Break(reason),
+            None => ControlFlow::Continue(()),
+        }
+    }
+
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<String> {
+        match expression {
+            Expr::Function(function) => assert_not_administrative(&function.name),
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    /// A function called in FROM is read as a table.
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<String> {
+        assert_not_administrative(relation)
+    }
+}
+
+fn assert_not_administrative(name: &ObjectName) -> ControlFlow<String> {
+    let Some(function) = name.0.last().and_then(|part| part.as_ident()) else {
+        return ControlFlow::Continue(());
+    };
+    let function = function.value.to_lowercase();
+
+    if let Some((_, operation)) = ADMIN_FUNCTIONS.iter().find(|(name, _)| *name == function) {
+        return ControlFlow::Break(administrative(operation));
+    }
+
+    if DYNAMIC_SQL_FUNCTION_PREFIXES
+        .iter()
+        .any(|prefix| function.starts_with(prefix))
+    {
+        return ControlFlow::Break(administrative("dynamic_sql"));
+    }
+
+    ControlFlow::Continue(())
+}
+
+/// Why the agent may not run the statement, if it may not: only the statements that read, change the data or the
+/// structure of the tables, or the session, pass.
+fn write_refusal(statement: &Statement) -> Option<String> {
+    let operation = match statement {
+        Statement::CreateRole { .. }
+        | Statement::AlterRole { .. }
+        | Statement::CreateUser { .. }
+        | Statement::AlterUser { .. }
+        | Statement::Grant { .. }
+        | Statement::GrantRole { .. }
+        | Statement::Deny { .. }
+        | Statement::Revoke { .. }
+        | Statement::RevokeRole { .. }
+        | Statement::AlterDefaultPrivileges { .. }
+        | Statement::CreateUserMapping { .. }
+        | Statement::Set(Set::SetRole { .. } | Set::SetSessionAuthorization(_))
+        | Statement::Drop {
+            object_type: ObjectType::Role | ObjectType::User | ObjectType::Group,
+            ..
+        } => "accounts",
+        Statement::CreateDatabase { .. }
+        | Statement::CreateSchema { .. }
+        | Statement::AlterSchema { .. }
+        | Statement::CreateExtension { .. }
+        | Statement::DropExtension { .. }
+        | Statement::CreateServer { .. }
+        | Statement::CreateForeignDataWrapper { .. }
+        | Statement::AttachDatabase { .. }
+        | Statement::AttachDuckDBDatabase { .. }
+        | Statement::DetachDuckDBDatabase { .. }
+        | Statement::Kill { .. }
+        | Statement::Flush { .. }
+        | Statement::Install { .. }
+        | Statement::Load { .. }
+        | Statement::Use(_)
+        | Statement::AlterSession { .. }
+        | Statement::Drop {
+            object_type: ObjectType::Schema | ObjectType::Database,
+            ..
+        } => "server",
+        Statement::Set(set) if sets_globally(set) => "server",
+        Statement::Copy { .. }
+        | Statement::CopyIntoSnowflake { .. }
+        | Statement::LoadData { .. }
+        | Statement::Unload { .. }
+        | Statement::Directory { .. }
+        | Statement::ExportData { .. } => "files",
+        Statement::Prepare { .. } | Statement::Execute { .. } | Statement::Deallocate { .. } => "dynamic_sql",
+        Statement::StartTransaction { .. }
+        | Statement::Commit { .. }
+        | Statement::Rollback { .. }
+        | Statement::Savepoint { .. }
+        | Statement::ReleaseSavepoint { .. }
+        | Statement::Set(Set::SetTransaction { .. }) => return Some(message("database.guards.transaction", &[])),
+        Statement::Query(_)
+        | Statement::Insert(_)
+        | Statement::Update(_)
+        | Statement::Delete(_)
+        | Statement::Merge(_)
+        | Statement::Truncate(_)
+        | Statement::CreateTable(_)
+        | Statement::CreateView(_)
+        | Statement::CreateVirtualTable { .. }
+        | Statement::CreateIndex(_)
+        | Statement::CreateSequence { .. }
+        | Statement::CreateType { .. }
+        | Statement::CreateDomain(_)
+        | Statement::CreateTrigger(_)
+        | Statement::CreateFunction(_)
+        | Statement::CreateProcedure { .. }
+        | Statement::CreatePolicy { .. }
+        | Statement::AlterTable(_)
+        | Statement::AlterIndex { .. }
+        | Statement::AlterView { .. }
+        | Statement::AlterType(_)
+        | Statement::AlterFunction(_)
+        | Statement::AlterTrigger(_)
+        | Statement::AlterPolicy { .. }
+        | Statement::Drop { .. }
+        | Statement::DropFunction(_)
+        | Statement::DropDomain(_)
+        | Statement::DropProcedure { .. }
+        | Statement::DropTrigger(_)
+        | Statement::DropPolicy(_)
+        | Statement::Comment { .. }
+        | Statement::RenameTable(_)
+        | Statement::RefreshMaterializedView { .. }
+        | Statement::Analyze(_)
+        | Statement::Call(_)
+        | Statement::Explain { .. }
+        | Statement::ExplainTable { .. }
+        | Statement::Set(_)
+        | Statement::Pragma { .. } => return None,
+        _ if reads(statement) => return None,
+        _ => {
+            let text = statement.to_string();
+            let keyword = text.split_whitespace().next().unwrap_or_default().to_owned();
+
+            return Some(message("database.guards.write_statement", &[("keyword", &keyword)]));
+        }
+    };
+
+    Some(administrative(operation))
+}
+
+/// Whether a SET changes the server for every session, rather than the session of the agent.
+fn sets_globally(set: &Set) -> bool {
+    let text = set.to_string().to_uppercase();
+
+    ["SET GLOBAL", "SET PERSIST", "SET @@GLOBAL", "SET @@PERSIST"]
+        .iter()
+        .any(|start| text.starts_with(start))
+        || text.contains(" @@GLOBAL.")
+        || text.contains(" @@PERSIST")
+}
+
+/// The tables, views and functions the statement names in its FROM clauses and as its target, as it names them.
+pub fn relations(statement: &Statement) -> Vec<ObjectName> {
+    let mut names = Vec::new();
+
+    let _ = visit_relations(statement, |name| {
+        names.push(name.clone());
+
+        ControlFlow::<()>::Continue(())
+    });
+
+    names
+}
+
+/// Why the user must approve a query before it runs: it deletes rows or objects, overwrites values, changes the
+/// structure of a table, or leaves code that runs later. A `{key, params}` the page translates; none for a query that
+/// only adds or reads. The query is one [`assert_writable`] lets through.
+pub fn approval_reason(query: &BoundQuery, driver: Driver) -> Option<Value> {
+    let statements: Vec<Statement> = readings(query, driver).ok()?.into_iter().flatten().collect();
+
+    for statement in &statements {
+        if let Some(keyword) = destructive_keyword(statement) {
+            return Some(match keyword {
+                "DELETE" | "UPDATE" | "DROP" | "TRUNCATE" | "ALTER" => json!({
+                    "key": format!("ai.approvals.write_query.{}", keyword.to_lowercase()),
+                    "params": {},
+                }),
+                keyword => other_reason(keyword),
+            });
+        }
+
+        let mut nested = Destructive;
+
+        if let ControlFlow::Break(keyword) = statement.visit(&mut nested) {
+            return Some(other_reason(keyword));
+        }
+    }
+
+    None
+}
+
+fn other_reason(keyword: &str) -> Value {
+    json!({ "key": "ai.approvals.write_query.other", "params": { "keyword": keyword } })
+}
+
+/// Finds a statement that destroys or overwrites something nested in another one, such as `WITH … DELETE` or
+/// `EXPLAIN ANALYZE UPDATE`.
+struct Destructive;
+
+impl Visitor for Destructive {
+    type Break = &'static str;
+
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<&'static str> {
+        match destructive_keyword(statement) {
+            Some(keyword) => ControlFlow::Break(keyword),
+            None => ControlFlow::Continue(()),
+        }
+    }
+}
+
+/// The keyword naming what the statement destroys or overwrites, if it does.
+fn destructive_keyword(statement: &Statement) -> Option<&'static str> {
+    match statement {
+        Statement::Delete(_) => Some("DELETE"),
+        Statement::Update(_) => Some("UPDATE"),
+        Statement::Truncate(_) => Some("TRUNCATE"),
+        Statement::Drop { .. }
+        | Statement::DropFunction(_)
+        | Statement::DropDomain(_)
+        | Statement::DropProcedure { .. }
+        | Statement::DropTrigger(_)
+        | Statement::DropPolicy(_) => Some("DROP"),
+        Statement::AlterTable(_)
+        | Statement::AlterIndex { .. }
+        | Statement::AlterView { .. }
+        | Statement::AlterType(_)
+        | Statement::AlterFunction(_)
+        | Statement::AlterTrigger(_)
+        | Statement::AlterPolicy { .. } => Some("ALTER"),
+        Statement::RenameTable(_) => Some("RENAME"),
+        Statement::Merge(_) => Some("MERGE"),
+        Statement::Call(_) => Some("CALL"),
+        Statement::Insert(insert) if insert.replace_into || insert.or == Some(SqliteOnConflict::Replace) => {
+            Some("REPLACE")
+        }
+        Statement::Insert(insert)
+            if matches!(
+                &insert.on,
+                Some(OnInsert::DuplicateKeyUpdate(_))
+                    | Some(OnInsert::OnConflict(OnConflict {
+                        action: OnConflictAction::DoUpdate(_),
+                        ..
+                    }))
+            ) =>
+        {
+            Some("UPDATE")
+        }
+        _ if statement.to_string().to_uppercase().starts_with("CREATE OR REPLACE") => Some("REPLACE"),
+        // A function, a procedure or a trigger runs later what it holds, which the guards cannot read.
+        Statement::CreateFunction(_) => Some("FUNCTION"),
+        Statement::CreateProcedure { .. } => Some("PROCEDURE"),
+        Statement::CreateTrigger(_) => Some("TRIGGER"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -539,5 +883,125 @@ mod tests {
 
         assert!(assert_table_allowed("users", &hidden).is_ok());
         assert!(assert_table_allowed("secrets", &hidden).is_err_and(|error| error.contains("disabled for the agent")));
+    }
+
+    fn writable(sql: &str, driver: Driver) -> Result<(), String> {
+        assert_writable(
+            &BoundQuery::new(sql, None).expect("the query has no placeholder"),
+            driver,
+        )
+    }
+
+    fn reason(sql: &str, driver: Driver) -> Option<Value> {
+        approval_reason(
+            &BoundQuery::new(sql, None).expect("the query has no placeholder"),
+            driver,
+        )
+    }
+
+    #[test]
+    fn the_agent_changes_the_data_and_the_tables_but_never_administers_the_server() {
+        for driver in DRIVERS {
+            assert!(writable("INSERT INTO users (name) VALUES ('grant')", driver).is_ok());
+            assert!(writable("UPDATE notes SET body = 'drop database x' WHERE id = 1", driver).is_ok());
+            assert!(writable("CREATE TABLE tags (id integer primary key, name text)", driver).is_ok());
+            assert!(writable("DROP TABLE tags", driver).is_ok());
+
+            assert!(writable("CREATE USER bob", driver).is_err_and(|error| error.contains("accounts")));
+            assert!(writable("GRANT ALL ON users TO bob", driver).is_err_and(|error| error.contains("accounts")));
+            assert!(writable("DROP DATABASE shop", driver).is_err_and(|error| error.contains("server")));
+            assert!(writable("BEGIN", driver).is_err_and(|error| error.contains("transactions")));
+            assert!(writable("COMMIT", driver).is_err_and(|error| error.contains("transactions")));
+            assert!(writable("DELETE FROM a; DELETE FROM b", driver).is_err_and(|error| error.contains("stacked")));
+        }
+
+        assert!(
+            writable("SELECT pg_terminate_backend(42)", Driver::Pgsql).is_err_and(|error| error.contains("server"))
+        );
+        assert!(
+            writable(
+                "SELECT query_to_xml('DELETE FROM users RETURNING *', true, true, '')",
+                Driver::Pgsql
+            )
+            .is_err_and(|error| error.contains("dynamic SQL"))
+        );
+        assert!(
+            writable("SET GLOBAL max_connections = 10", Driver::Mysql).is_err_and(|error| error.contains("server"))
+        );
+        assert!(writable("SET foreign_key_checks = 0", Driver::Mysql).is_ok());
+        assert!(
+            writable(
+                "INSERT INTO users (name) VALUES ('a') /*! ; DROP TABLE users */",
+                Driver::Mariadb
+            )
+            .is_err_and(|error| error.contains("stacked"))
+        );
+        assert!(writable("PRAGMA foreign_keys = ON", Driver::Sqlite).is_ok());
+        assert!(writable("PRAGMA writable_schema = ON", Driver::Sqlite).is_err());
+    }
+
+    #[test]
+    fn a_query_that_destroys_or_overwrites_waits_for_the_user() {
+        let key = |sql: &str, driver: Driver| reason(sql, driver).map(|reason| reason["key"].clone());
+        let keyword = |sql: &str, driver: Driver| reason(sql, driver).map(|reason| reason["params"]["keyword"].clone());
+
+        for driver in DRIVERS {
+            assert_eq!(reason("INSERT INTO users (name) VALUES ('a')", driver), None);
+            assert_eq!(reason("CREATE TABLE tags (id integer primary key)", driver), None);
+            assert_eq!(
+                reason("UPDATE notes SET body = 'DELETE' WHERE id = 1", driver).map(|reason| reason["key"].clone()),
+                Some(json!("ai.approvals.write_query.update"))
+            );
+            assert_eq!(
+                key("DELETE FROM users WHERE id = 1", driver),
+                Some(json!("ai.approvals.write_query.delete"))
+            );
+            assert_eq!(
+                key("DROP TABLE users", driver),
+                Some(json!("ai.approvals.write_query.drop"))
+            );
+            assert_eq!(
+                key("ALTER TABLE users ADD COLUMN age integer", driver),
+                Some(json!("ai.approvals.write_query.alter"))
+            );
+        }
+
+        assert_eq!(
+            key("TRUNCATE users", Driver::Pgsql),
+            Some(json!("ai.approvals.write_query.truncate"))
+        );
+        assert_eq!(
+            reason(
+                "CREATE TABLE orders (id integer primary key, user_id integer references users (id) on delete cascade)",
+                Driver::Sqlite,
+            ),
+            None
+        );
+        assert_eq!(
+            key(
+                "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET name = 'a'",
+                Driver::Pgsql
+            ),
+            Some(json!("ai.approvals.write_query.update"))
+        );
+        assert_eq!(
+            key("UPDATE users SET name = 'a' /*!, is_admin = 1 */", Driver::Mysql),
+            Some(json!("ai.approvals.write_query.update"))
+        );
+        assert_eq!(
+            keyword("REPLACE INTO users (id, name) VALUES (1, 'a')", Driver::Mysql),
+            Some(json!("REPLACE"))
+        );
+        assert_eq!(
+            keyword(
+                "WITH gone AS (DELETE FROM users RETURNING id) SELECT count(*) FROM gone",
+                Driver::Pgsql
+            ),
+            Some(json!("DELETE"))
+        );
+        assert_eq!(
+            keyword("CREATE OR REPLACE VIEW adults AS SELECT * FROM users", Driver::Pgsql),
+            Some(json!("REPLACE"))
+        );
     }
 }

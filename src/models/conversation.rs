@@ -1,3 +1,4 @@
+use genai::chat::ChatMessage;
 use laravel::db::Json;
 use laravel::model::model;
 use laravel::prelude::*;
@@ -52,6 +53,8 @@ pub enum MessageStatus {
     Completed,
     /// The user stopped the answer: it keeps what was written until then.
     Cancelled,
+    /// The answer waits for the user to approve or reject some of its tool calls, and goes on once they decide.
+    Paused,
 }
 
 /// A part of a message, saved as the chat of the page reads it.
@@ -94,6 +97,22 @@ pub struct ToolPart {
     /// Why the call has no answer, like a call the user stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_text: Option<String>,
+    /// The approval the call waits for, or waited for, before it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+}
+
+/// The approval of a tool call asked to the user, as the AI SDK names it: its id is the one of the call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    pub id: String,
+    /// Why the call needs an approval: a `{key, params}` the page translates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_reason: Option<String>,
+    /// What the user decided, once they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
 }
 
 impl ToolPart {
@@ -105,6 +124,7 @@ impl ToolPart {
             input: Value::Null,
             output: None,
             error_text: None,
+            approval: None,
         }
     }
 
@@ -120,8 +140,12 @@ pub enum ToolState {
     /// The model is still writing its arguments.
     InputStreaming,
     InputAvailable,
+    /// The call waits for the user to approve it.
+    ApprovalRequested,
     OutputAvailable,
     OutputError,
+    /// The user rejected the call: it did not run.
+    OutputDenied,
 }
 
 impl MessagePart {
@@ -153,6 +177,9 @@ pub struct ConversationMessage {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub usage: Option<Json<TokenUsage>>,
+    /// The messages of the answer as its provider wrote them, kept while the answer waits for an approval, so that it
+    /// goes on with what each provider needs to see again, such as the thought signatures of Gemini.
+    pub replay: Option<Json<Vec<ChatMessage>>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

@@ -12,21 +12,23 @@ use laravel::task;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
 use crate::ai::answers::Answers;
 use crate::ai::instructions::AccessMode;
+use crate::ai::settings::AgentSettings;
 use crate::ai::target::Effort;
 use crate::ai::tools::Toolbox;
-use crate::ai::turn::Turn;
+use crate::ai::turn::{Start, Turn};
 use crate::ai::ui_stream::UiStream;
 use crate::ai::{instructions, title};
 use crate::http::handlers::project_home::project_page;
 use crate::models::{
     Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, ProjectStatus, Provider,
-    Role, User,
+    Role, ToolState, User,
 };
 use crate::ssh::Tunnels;
 use crate::tables::Schemas;
@@ -147,8 +149,9 @@ fn ui_message(message: &ConversationMessage) -> Value {
     if message.role == Role::Assistant
         && let (Some(provider), Some(model)) = (&message.provider, &message.model)
     {
-        parts.push(json!({ "type": "data-provider", "id": format!("provider-{}", message.id), "data": provider }));
-        parts.push(json!({ "type": "data-model", "id": format!("model-{}", message.id), "data": model }));
+        // The ids of the stream, so that an answer resumed after an approval replaces them instead of adding its own.
+        parts.push(json!({ "type": "data-provider", "id": "provider", "data": provider }));
+        parts.push(json!({ "type": "data-model", "id": "model", "data": model }));
 
         if message.status == MessageStatus::Cancelled {
             parts.push(json!({ "type": "data-cancelled", "id": format!("cancelled-{}", message.id), "data": true }));
@@ -228,33 +231,61 @@ pub async fn chat(
         .first()
         .await?;
 
-    let user_messages: Vec<&UiMessageInput> = input.messages.iter().filter(|message| message.role == "user").collect();
-    let Some(last_message) = user_messages.last() else {
-        invalid!(messages => "validation.required");
-    };
-    let text = text_of(&last_message.parts);
-
-    if text.trim().is_empty() {
-        invalid!(messages => "validation.required");
-    }
-
-    let files = files_of(&last_message.parts)?;
-
     let answers: Arc<Answers> = answers.into();
+
+    let prompt = match approval_decisions(&input.messages) {
+        Some(decisions) => Prompt::Decided(decisions),
+        None => {
+            let user_messages: Vec<&UiMessageInput> =
+                input.messages.iter().filter(|message| message.role == "user").collect();
+            let Some(last_message) = user_messages.last() else {
+                invalid!(messages => "validation.required");
+            };
+            let text = text_of(&last_message.parts);
+
+            if text.trim().is_empty() {
+                invalid!(messages => "validation.required");
+            }
+
+            let files = files_of(&last_message.parts)?;
+            let user_message_count = user_messages.len();
+
+            Prompt::New {
+                text,
+                files,
+                user_message_count,
+            }
+        }
+    };
+
+    // The answer waiting for an approval is read once the previous answer of the conversation is saved: two pages
+    // sending the same decisions never run a call twice.
     let running = answers.start(conversation.id, project.id, user.id).await;
 
-    let regenerated = input.trigger == Some(Trigger::RegenerateMessage)
-        && forget_turns_after(&conversation, user_messages.len()).await?;
+    let start = match prompt {
+        Prompt::New {
+            text,
+            files,
+            user_message_count,
+        } => {
+            let regenerated = input.trigger == Some(Trigger::RegenerateMessage)
+                && forget_turns_after(&conversation, user_message_count).await?;
 
-    if !regenerated {
-        create!(ConversationMessage {
-            conversation_id: conversation.id,
-            role: Role::User,
-            parts: JsonColumn(std::iter::once(MessagePart::Text { text }).chain(files).collect()),
-        })
-        .await?;
-    }
+            if !regenerated {
+                create!(ConversationMessage {
+                    conversation_id: conversation.id,
+                    role: Role::User,
+                    parts: JsonColumn(std::iter::once(MessagePart::Text { text }).chain(files).collect()),
+                })
+                .await?;
+            }
 
+            Start::New
+        }
+        Prompt::Decided(decisions) => paused_answer(&conversation, decisions).await?,
+    };
+
+    let settings = AgentSettings::of(&user);
     let access_mode = input.access_mode.unwrap_or_default();
     let turn = Turn {
         instructions: instructions::for_project(
@@ -264,15 +295,18 @@ pub async fn chat(
             access_mode,
             input.locale.as_deref(),
         ),
-        toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into()).in_conversation(conversation.id),
+        toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into())
+            .in_conversation(conversation.id)
+            .with_max_rows(settings.max_rows),
         conversation,
         provider,
         model: input.model,
         effort: input.effort,
+        max_steps: settings.max_steps,
     };
     let (sender, mut receiver) = mpsc::unbounded_channel();
 
-    task::background(turn.answer(running, UiStream::new(sender)))?;
+    task::background(turn.answer(running, UiStream::new(sender), start))?;
 
     Ok(Streamed::channel(async move |page| {
         while let Some(chunk) = receiver.recv().await {
@@ -284,6 +318,68 @@ pub async fn chat(
     .content_type("text/event-stream")
     .with_header("x-vercel-ai-ui-message-stream", "v1")
     .with_header("cache-control", "no-cache"))
+}
+
+/// What the user asks the agent: to answer their last message, or to go on with the calls they decided on.
+enum Prompt {
+    New {
+        text: String,
+        files: Vec<MessagePart>,
+        user_message_count: usize,
+    },
+    Decided(HashMap<String, bool>),
+}
+
+/// What the user decided for the calls waiting for their approval, by id, when the page sends the last answer of the
+/// agent back with their decisions rather than a new message.
+fn approval_decisions(messages: &[UiMessageInput]) -> Option<HashMap<String, bool>> {
+    let last = messages.last().filter(|message| message.role == "assistant")?;
+    let decisions: HashMap<String, bool> = last
+        .parts
+        .iter()
+        .filter(|part| {
+            matches!(
+                part["state"].as_str(),
+                Some("approval-responded" | "approval-requested")
+            )
+        })
+        .filter_map(|part| {
+            Some((
+                part["toolCallId"].as_str()?.to_owned(),
+                part["approval"]["approved"].as_bool()?,
+            ))
+        })
+        .collect();
+
+    (!decisions.is_empty()).then_some(decisions)
+}
+
+/// The answer of the conversation waiting for the approval of its calls, with what the user decided for each of them.
+/// The calls and their arguments are those the server kept, whatever the page sent; the user must decide on all of
+/// them. An answer that no longer waits, such as one already resumed, is a conflict.
+async fn paused_answer(conversation: &Conversation, decisions: HashMap<String, bool>) -> laravel::Result<Start> {
+    let Some(paused) = conversation
+        .messages()
+        .await?
+        .pop()
+        .filter(|message| message.role == Role::Assistant && message.status == MessageStatus::Paused)
+    else {
+        return Err(laravel::abort(409));
+    };
+
+    let undecided = paused.parts.iter().any(|part| {
+        matches!(part, MessagePart::Tool(tool)
+            if tool.state == ToolState::ApprovalRequested && !decisions.contains_key(&tool.tool_call_id))
+    });
+
+    if undecided {
+        invalid!(messages => "validation.required");
+    }
+
+    Ok(Start::Resume {
+        paused: Box::new(paused),
+        decisions,
+    })
 }
 
 /// The text of a message of the page, its text parts one after the other.

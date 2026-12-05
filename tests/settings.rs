@@ -145,3 +145,66 @@ async fn the_about_section_describes_the_application(app: Application) -> larave
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_agent_settings_are_saved_and_shared_with_every_page(app: Application) -> laravel::Result<()> {
+    let user = create!(User::factory() { settings: Some(json!({ "export": { "format": "csv" } })) }).await?;
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("auth.user.settings.agent.accessMode", "read-only")
+        .equals("auth.user.settings.agent.maxSteps", 15)
+        .equals("auth.user.settings.agent.maxRows", 200);
+
+    app.put("/settings/agent")
+        .acting_as(&user)
+        .json(json!({ "accessMode": "read-write", "effort": "high", "maxSteps": 30, "maxRows": 500 }))
+        .await
+        .assert_ok()
+        .assert_json_path("message", "settings.messages.agent_saved");
+
+    let user = User::query().find_or_fail(user.id).await?;
+    let saved = user.settings.clone().unwrap_or_default();
+
+    assert_eq!(
+        saved["agent"],
+        json!({ "accessMode": "read-write", "effort": "high", "maxSteps": 30, "maxRows": 500 })
+    );
+    assert_eq!(saved["export"]["format"], "csv");
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("auth.user.settings.agent.effort", "high")
+        .equals("auth.user.settings.agent.maxRows", 500);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_limits_of_the_agent_stay_in_their_range(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    app.put("/settings/agent")
+        .acting_as(&user)
+        .json(json!({ "accessMode": "read-only", "effort": "default", "maxSteps": 2, "maxRows": 5000 }))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[
+            (
+                "maxSteps",
+                r#"{"key":"validation.between.numeric","params":{"min":3,"max":50}}"#,
+            ),
+            (
+                "maxRows",
+                r#"{"key":"validation.between.numeric","params":{"min":10,"max":1000}}"#,
+            ),
+        ]);
+
+    assert_eq!(User::query().find_or_fail(user.id).await?.settings, None);
+
+    Ok(())
+}
