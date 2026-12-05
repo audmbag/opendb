@@ -2936,5 +2936,6 @@
     "validation.uploaded": "Le :attribute n'a pas pu être téléchargé.",
     "validation.uppercase": "Le :attribute doit être en majuscule.",
     "validation.url": "Le :attribute doit être une URL valide.",
-    "validation.uuid": "Le :attribute doit être un UUID valide."
+    "validation.uuid": "Le :attribute doit être un UUID valide.",
+    "tables.filters.title": "Filtres"
 }

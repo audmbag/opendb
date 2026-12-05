@@ -11,7 +11,7 @@ use crate::ssh::SshAuth;
 
 /// A project as its pages show it: its connection without its password nor the secrets of its SSH tunnel.
 #[derive(Serialize)]
-struct ProjectPage {
+pub struct ProjectPage {
     id: Ulid,
     name: String,
     description: Option<String>,
@@ -67,6 +67,16 @@ impl From<&DriverConfig> for ProjectConnection {
 
 /// The home page of a project, where its chat will start. A draft has no page until its connection is saved.
 pub async fn show(project: Project) -> laravel::Result<Page> {
+    let (project, _) = project_page(project).await?;
+
+    Ok(inertia::render(
+        "projects/conversation/home",
+        props! { "project" => project },
+    ))
+}
+
+/// The project as its pages show it, with its saved connection. A draft has no page until its connection is saved.
+pub async fn project_page(project: Project) -> laravel::Result<(ProjectPage, Option<DriverConfig>)> {
     if project.status == ProjectStatus::Draft {
         return Err(laravel::abort(404));
     }
@@ -76,18 +86,16 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
         .first()
         .await?;
 
-    Ok(inertia::render(
-        "projects/conversation/home",
-        props! {
-            "project" => ProjectPage {
-                id: project.id,
-                name: project.name,
-                description: project.description,
-                path: project.path,
-                status: project.status,
-                driver_config: config.as_ref().map(ProjectConnection::from),
-            },
+    Ok((
+        ProjectPage {
+            id: project.id,
+            name: project.name,
+            description: project.description,
+            path: project.path,
+            status: project.status,
+            driver_config: config.as_ref().map(ProjectConnection::from),
         },
+        config,
     ))
 }
 

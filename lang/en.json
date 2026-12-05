@@ -2806,5 +2806,6 @@
     "validation.uploaded": "The :attribute failed to upload.",
     "validation.uppercase": "The :attribute field must be uppercase.",
     "validation.url": "The :attribute field must be a valid URL.",
-    "validation.uuid": "The :attribute field must be a valid UUID."
+    "validation.uuid": "The :attribute field must be a valid UUID.",
+    "tables.filters.title": "Filters"
 }

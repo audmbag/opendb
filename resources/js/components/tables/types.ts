@@ -1,0 +1,128 @@
+import type { CellValue } from '@/types/agent';
+
+export type TableSummary = {
+    name: string;
+    columns: number;
+    hasPrimaryKey: boolean;
+    foreignKeys: number;
+    agentAccessEnabled: boolean;
+};
+
+export type ColumnKind =
+    | 'string'
+    | 'text'
+    | 'integer'
+    | 'decimal'
+    | 'boolean'
+    | 'date'
+    | 'datetime'
+    | 'time'
+    | 'json'
+    | 'uuid'
+    | 'enum'
+    | 'binary';
+
+export type TableColumn = {
+    name: string;
+    kind: ColumnKind;
+    db_type: string;
+    nullable: boolean;
+    default: string | null;
+    primary: boolean;
+    auto_increment: boolean;
+    generated: boolean;
+    editable: boolean;
+    max_length: number | null;
+    options: string[] | null;
+    unique: boolean;
+    references: { table: string; column: string } | null;
+};
+
+export type TableIndex = { name: string; columns: string[]; unique: boolean };
+
+export type TableForeignKey = {
+    name: string;
+    columns: string[];
+    references_table: string;
+    references_columns: string[];
+    on_update: string | null;
+    on_delete: string | null;
+};
+
+export type TableStructure = {
+    name: string;
+    primaryKey: string[];
+    columns: TableColumn[];
+    indexes: TableIndex[];
+    foreignKeys: TableForeignKey[];
+    incomingReferences: {
+        table: string;
+        columns: string[];
+        references_columns: string[];
+    }[];
+};
+
+export type Row = Record<string, CellValue>;
+
+export type RowsPage = {
+    rows: Row[];
+    page: number;
+    perPage: number;
+    hasMore: boolean;
+    /**
+     * The statement that read the page, with its values written in.
+     */
+    sql: string;
+};
+
+export type RowCount = { total: number; estimated: boolean };
+
+export type FilterOperator =
+    | '='
+    | '!='
+    | '>'
+    | '>='
+    | '<'
+    | '<='
+    | 'contains'
+    | 'not_contains'
+    | 'starts_with'
+    | 'ends_with'
+    | 'in'
+    | 'is_null'
+    | 'is_not_null';
+
+export type Filter = {
+    id: string;
+    column: string;
+    operator: FilterOperator;
+    value: string | null;
+};
+
+export type Sort = { column: string; direction: 'asc' | 'desc' };
+
+export type FilterMatch = 'all' | 'any';
+
+export type TableView = {
+    filters: Filter[];
+    match: FilterMatch;
+    sorts: Sort[];
+    page: number;
+    perPage: number;
+};
+
+/**
+ * A table as the schema describes it, unfolded in the list of tables.
+ */
+export type TableOutline = {
+    name: string;
+    columns: {
+        name: string;
+        type: string;
+        nullable: boolean;
+        default: string | null;
+    }[];
+    primary_key: string[];
+    indexes: TableIndex[];
+    foreign_keys: TableForeignKey[];
+};

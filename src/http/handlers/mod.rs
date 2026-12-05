@@ -8,3 +8,4 @@ pub mod project_home;
 pub mod project_settings;
 pub mod session;
 pub mod settings;
+pub mod tables;

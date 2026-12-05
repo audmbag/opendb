@@ -53,3 +53,10 @@ export function formatRelativeTime(value: string): string | null {
 
     return relativeTimeFormatter({ numeric: 'auto' }).format(Math.round(seconds / size), unit);
 }
+
+/**
+ * A whole number in the language of the interface: « 12 345 ».
+ */
+export function formatInteger(value: number): string {
+    return numberFormatter({ maximumFractionDigits: 0 }).format(value);
+}

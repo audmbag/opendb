@@ -1,0 +1,49 @@
+/**
+ * The addresses of the Tables page, written by hand while Laravel Rust has no typed routes like Wayfinder.
+ */
+
+export type QueryValue = string | number | boolean | null | undefined | QueryParams;
+
+export type QueryParams = { [key: string]: QueryValue };
+
+/**
+ * The query string of nested parameters, with their keys in brackets as the server reads them: `filters[0][column]=id`.
+ * Undefined values are left out.
+ */
+export function queryString(params: QueryParams): string {
+    const pairs: string[] = [];
+
+    const add = (prefix: string, value: QueryValue) => {
+        if (value === undefined) {
+            return;
+        }
+
+        if (value !== null && typeof value === 'object') {
+            Object.entries(value).forEach(([key, item]) => add(`${prefix}[${key}]`, item));
+
+            return;
+        }
+
+        pairs.push(`${encodeURIComponent(prefix)}=${encodeURIComponent(value === null ? '' : String(value))}`);
+    };
+
+    Object.entries(params).forEach(([key, value]) => add(key, value));
+
+    return pairs.length ? `?${pairs.join('&')}` : '';
+}
+
+/**
+ * The page of the tables of the project, with the given table opened.
+ */
+export const tablesUrl = (projectId: string, table: string | null = null, query: QueryParams = {}): string =>
+    `/${projectId}/tables${table === null ? '' : `/${encodeURIComponent(table)}`}${queryString(query)}`;
+
+/**
+ * An endpoint of a table: its rows, its number of rows, its structure, its outline, its definition or one of its rows.
+ */
+export const tableEndpoint = (
+    projectId: string,
+    table: string,
+    endpoint: 'rows' | 'count' | 'structure' | 'outline' | 'definition' | 'record',
+    query: QueryParams = {},
+): string => `/${projectId}/tables/${encodeURIComponent(table)}/${endpoint}${queryString(query)}`;

@@ -43,7 +43,7 @@ pub enum Value {
 
 /// How the source gives a column: its integers and bytes as they are, everything else as text.
 #[derive(Clone, Copy)]
-enum Read {
+pub(crate) enum Read {
     Bool,
     Int,
     Bytes,
@@ -52,7 +52,7 @@ enum Read {
     Dynamic,
 }
 
-fn read_as(family: Family, kind: &Kind) -> Read {
+pub(crate) fn read_as(family: Family, kind: &Kind) -> Read {
     match (family, kind) {
         (Family::Sqlite, _) => Read::Dynamic,
         (Family::Postgres, Kind::Boolean) => Read::Bool,
@@ -63,7 +63,7 @@ fn read_as(family: Family, kind: &Kind) -> Read {
     }
 }
 
-fn select_expression(family: Family, column: &ColumnSchema) -> String {
+pub(crate) fn select_expression(family: Family, column: &ColumnSchema) -> String {
     let name = quote(family, &column.name);
 
     match (family, read_as(family, &column.kind)) {
@@ -218,7 +218,7 @@ async fn copy_rows(
     Ok(copied)
 }
 
-fn decode<R>(row: &R, index: usize, read: Read) -> Result<Value, sqlx::Error>
+pub(crate) fn decode<R>(row: &R, index: usize, read: Read) -> Result<Value, sqlx::Error>
 where
     R: Row,
     usize: sqlx::ColumnIndex<R>,

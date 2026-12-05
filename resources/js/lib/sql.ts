@@ -110,10 +110,17 @@ export function uppercaseSqlKeywords(sql: string): string {
             const after = sql.slice(index + word.length).trimStart()[0];
             const isNamePart = before === '.' || before === ':' || before === '@' || sql[index + word.length] === '.';
             const isTableName: boolean = expectsTable && !AFTER_TABLE_KEYWORDS.has(lower);
+            const previousWord: string | null = previous === null ? null : previous.word;
+            const previousKeyword: boolean = previous !== null && previous.keyword;
             const isKeyword: boolean =
                 KEYWORDS.has(lower) ||
                 (FUNCTIONS.has(lower) && after === '(') ||
-                (AMBIGUOUS_TYPES.has(lower) && previous !== null && (!previous.keyword || previous.word === 'as'));
+                (AMBIGUOUS_TYPES.has(lower) && previous !== null && (!previous.keyword || previous.word === 'as')) ||
+                // TIMESTAMP WITH TIME ZONE, TIME WITHOUT TIME ZONE.
+                (lower === 'time' &&
+                    (previousWord === 'with' || previousWord === 'without') &&
+                    /^\s+zone\b/i.test(sql.slice(index + word.length))) ||
+                (lower === 'zone' && previousWord === 'time' && previousKeyword);
             const capitalized: boolean = isKeyword && !isNamePart && !isTableName;
 
             result += capitalized ? word.toUpperCase() : word;

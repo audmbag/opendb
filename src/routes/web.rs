@@ -4,6 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, cloning, driver_config, file_tree, home, project, project_home, project_settings, session, settings,
+    tables,
 };
 
 pub fn routes(route: &mut Router) {
@@ -55,6 +56,13 @@ pub fn routes(route: &mut Router) {
         route.prefix("/{project}").group(|route| {
             route.get("/", project_home::show);
             route.post("/disconnect", project_home::disconnect);
+            route.get("/tables/{table?}", tables::index);
+            route.get("/tables/{table}/rows", tables::rows);
+            route.get("/tables/{table}/count", tables::count);
+            route.get("/tables/{table}/structure", tables::structure);
+            route.get("/tables/{table}/outline", tables::outline);
+            route.get("/tables/{table}/definition", tables::definition);
+            route.get("/tables/{table}/record", tables::record);
         });
     });
 

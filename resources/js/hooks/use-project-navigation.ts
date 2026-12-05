@@ -1,7 +1,7 @@
 import { usePage } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import type { LucideIcon } from 'lucide-react';
-import { MessageSquareTextIcon } from 'lucide-react';
+import { MessageSquareTextIcon, Table2Icon } from 'lucide-react';
 import { useMemo } from 'react';
 import type { Project } from '@/types/models/project';
 
@@ -13,8 +13,8 @@ export type ProjectPage = {
 };
 
 /**
- * The pages of the current project, shown in its sidebar. Empty outside of a project. The tables, the SQL editor and
- * the diagram join the chat as they come.
+ * The pages of the current project, shown in its sidebar. Empty outside of a project. The SQL editor and the diagram
+ * join them as they come.
  */
 export function useProjectNavigation(): ProjectPage[] {
     const { t } = useLaravelReactI18n();
@@ -31,6 +31,7 @@ export function useProjectNavigation(): ProjectPage[] {
         }
 
         const chatUrl = `/${project.id}`;
+        const tablesUrl = `/${project.id}/tables`;
 
         return [
             {
@@ -38,6 +39,12 @@ export function useProjectNavigation(): ProjectPage[] {
                 icon: MessageSquareTextIcon,
                 href: chatUrl,
                 isActive: currentUrl === chatUrl || currentUrl.startsWith(`${chatUrl}/chat/`),
+            },
+            {
+                label: t('projects.menu.tables'),
+                icon: Table2Icon,
+                href: tablesUrl,
+                isActive: currentUrl === tablesUrl || currentUrl.startsWith(`${tablesUrl}/`),
             },
         ];
     }, [project, currentUrl, t]);
