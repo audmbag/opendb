@@ -5,6 +5,7 @@ use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::http::{Download, Json};
 use laravel::prelude::*;
+use laravel::str::Ulid;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 use crate::ai::artifacts::{self, ArtifactError, PAGE_SIZES};
 use crate::ai::tools::AgentTool;
 use crate::http::handlers::conversations::owned;
-use crate::models::{Conversation, DriverConfig, MessagePart, ToolState, User};
+use crate::models::{Conversation, DriverConfig, MessagePart, QueryPlan, ToolState, User};
 use crate::ssh::Tunnels;
 use crate::tables::Browser;
 use crate::tables::Schemas;
@@ -194,6 +195,26 @@ pub async fn record(
     )
 }
 
+/// The plan stored by an ExplainQuery call, as it was when the agent asked for it: it is never computed again, so that a
+/// plan made before an index was created still shows the plan of before.
+pub async fn explain(
+    conversation: Conversation,
+    Params(call): Params<ToolCall>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<Json<Value>> {
+    let conversation = owned(conversation, &user)?;
+    let output = tool_output(&conversation, &call.tool_call, AgentTool::ExplainQuery).await?;
+    let plan_id = serde_json::from_str::<Value>(&output)
+        .ok()
+        .and_then(|output| output["planId"].as_str()?.parse::<Ulid>().ok())
+        .ok_or_else(|| laravel::abort(404))?;
+    let plan = QueryPlan::of_conversation(conversation.id, plan_id)
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+
+    Ok(Json(json!({ "data": plan.normalized() })))
+}
+
 /// The arguments the agent gave a call of the tool that answered, in the conversation. A call still running, or one
 /// that failed, displays nothing: the page asks again once the answer is saved.
 async fn tool_arguments(conversation: Conversation, tool_call_id: &str, tool: AgentTool) -> laravel::Result<Value> {
@@ -209,6 +230,26 @@ async fn tool_arguments(conversation: Conversation, tool_call_id: &str, tool: Ag
                     && call.state == ToolState::OutputAvailable =>
             {
                 Some(call.input.clone())
+            }
+            _ => None,
+        })
+        .ok_or_else(|| laravel::abort(404))
+}
+
+/// What a call of the tool that answered gave the agent, in the conversation.
+async fn tool_output(conversation: &Conversation, tool_call_id: &str, tool: AgentTool) -> laravel::Result<String> {
+    conversation
+        .messages()
+        .await?
+        .iter()
+        .flat_map(|message| message.parts.iter())
+        .find_map(|part| match part {
+            MessagePart::Tool(call)
+                if call.tool_call_id == tool_call_id
+                    && call.tool_name() == tool.name()
+                    && call.state == ToolState::OutputAvailable =>
+            {
+                call.output.clone()
             }
             _ => None,
         })

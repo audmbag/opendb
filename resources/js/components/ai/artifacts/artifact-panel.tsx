@@ -14,6 +14,7 @@ import type {
     AgentToolNameType,
     ChartToolUIPart,
     CustomOutputToolUIPart,
+    ExplainQueryToolUIPart,
     KpisToolUIPart,
     ProfileTableToolUIPart,
     QueryResultsToolUIPart,
@@ -63,6 +64,11 @@ const summarize = (part: CustomOutputToolUIPart, { t, tChoice }: Translator): Ar
 
             return { title: table, description: describeKey(key as RecordKey) };
         }
+        case AgentTools.ExplainQuery:
+            return {
+                title: t('query_plan.title'),
+                description: ((part as ExplainQueryToolUIPart).input as { query?: string } | undefined)?.query,
+            };
         default:
             return { title: t('ai.artifacts.artifact') };
     }

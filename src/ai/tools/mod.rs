@@ -9,6 +9,7 @@ pub mod statement;
 use std::sync::Arc;
 
 use genai::chat::Tool;
+use laravel::str::Uuid;
 use serde_json::{Value, json};
 
 use crate::ai::artifacts::{self, ArtifactError, SelectQuery};
@@ -17,6 +18,7 @@ use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::english::message;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
 use crate::models::{Driver, DriverConfig};
+use crate::query_plan;
 use crate::ssh::Tunnels;
 use crate::tables::structure::{self, TableOutline};
 use crate::tables::{Browser, Schemas};
@@ -39,10 +41,11 @@ pub enum AgentTool {
     ShowChart,
     ProfileTable,
     ShowRecord,
+    ExplainQuery,
 }
 
 impl AgentTool {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -52,6 +55,7 @@ impl AgentTool {
         Self::ShowChart,
         Self::ProfileTable,
         Self::ShowRecord,
+        Self::ExplainQuery,
     ];
 
     /// The tools of the mode. Both read for now: the tools that write come with the approval of the user.
@@ -70,6 +74,7 @@ impl AgentTool {
             Self::ShowChart => "ShowChart",
             Self::ProfileTable => "ProfileTable",
             Self::ShowRecord => "ShowRecord",
+            Self::ExplainQuery => "ExplainQuery",
         }
     }
 
@@ -143,6 +148,13 @@ impl AgentTool {
                 CMD-001\"). `tableName` is the exact name of the table; `key` is a `column => value` object identifying \
                 the record, preferably its primary key (e.g. {\"id\": 42}), otherwise a unique column (e.g. \
                 {\"reference\": \"CMD-001\"})."
+                .to_owned(),
+            Self::ExplainQuery => "Computes the execution plan of a SELECT query (without running it) and displays it in \
+                the interface as a tree, flagging the costly steps (full table scan, temporary sort). This tool also \
+                returns a summary of the steps and alerts to you: rely on it to explain the plan and suggest concrete \
+                indexes (CREATE INDEX …) without creating them yourself. Use it when the user asks why a query is slow, \
+                for its execution plan or how to optimize it. Do not write the EXPLAIN keyword yourself: pass the SELECT \
+                query as it is."
                 .to_owned(),
         }
     }
@@ -237,6 +249,10 @@ impl AgentTool {
                     "description": "A `column => value` object identifying the record, preferably its primary key (e.g. {\"id\": 42}).",
                 },
             }),
+            Self::ExplainQuery => json!({
+                "query": select_query(),
+                "bindings": select_bindings(),
+            }),
             Self::DatabaseSchema | Self::ListTables => json!({}),
         };
         let required: &[&str] = match self {
@@ -247,6 +263,7 @@ impl AgentTool {
             Self::ShowChart => &["query", "bindings", "chartType", "xColumn", "yColumns"],
             Self::ProfileTable => &["tableName"],
             Self::ShowRecord => &["tableName", "key"],
+            Self::ExplainQuery => &["query", "bindings"],
             Self::DatabaseSchema | Self::ListTables => &[],
         };
 
@@ -283,6 +300,8 @@ pub struct Toolbox {
     tunnels: Arc<Tunnels>,
     schemas: Arc<Schemas>,
     browser: Option<Browser>,
+    /// The conversation of the answer, whose previous plans of the same query a new plan is compared to.
+    conversation_id: Option<Uuid>,
 }
 
 impl Toolbox {
@@ -293,7 +312,15 @@ impl Toolbox {
             tunnels,
             schemas,
             browser: None,
+            conversation_id: None,
         }
+    }
+
+    /// The tools of an answer in a conversation.
+    pub fn in_conversation(mut self, conversation_id: Uuid) -> Self {
+        self.conversation_id = Some(conversation_id);
+
+        self
     }
 
     pub fn definitions(&self) -> Vec<Tool> {
@@ -329,6 +356,7 @@ impl Toolbox {
             Some(AgentTool::ShowChart) => Ok(artifact_output(self.show_chart(&arguments).await)),
             Some(AgentTool::ProfileTable) => Ok(artifact_output(self.profile_table(&arguments).await)),
             Some(AgentTool::ShowRecord) => Ok(artifact_output(self.show_record(&arguments).await)),
+            Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
             None => Err(format!(
                 "There is no `{name}` tool. Call one of the tools you were given."
             )),
@@ -563,6 +591,31 @@ impl Toolbox {
         let record = artifacts::record(browser, arguments, &hidden_tables, None).await?;
 
         Ok(json!({ "table": record.table, "key": record.key }))
+    }
+
+    /// The plan of the query, stored for the page, and its summary for the agent.
+    async fn explain_query(&mut self, arguments: &Value) -> String {
+        let Some(project_id) = self.config.as_ref().map(|config| config.project_id) else {
+            return query_plan::PlanError::no_database(NO_DATABASE).to_json().to_string();
+        };
+        let hidden_tables = self.hidden_tables().to_vec();
+        let conversation_id = self.conversation_id;
+        let browser = match self.browser().await {
+            Ok(browser) => browser,
+            Err(error) => return query_plan::PlanError::no_database(error).to_json().to_string(),
+        };
+        let request = query_plan::PlanRequest {
+            project_id,
+            conversation_id,
+            sql: arguments["query"].as_str().unwrap_or_default(),
+            bindings: arguments.get("bindings"),
+            hidden_tables: &hidden_tables,
+        };
+
+        match query_plan::explain(&mut browser.database, &browser.schema, request).await {
+            Ok(plan) => query_plan::summarize(&plan).to_string(),
+            Err(error) => error.to_json().to_string(),
+        }
     }
 
     /// The tables of the database but those hidden from the agent, by name.

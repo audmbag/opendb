@@ -135,6 +135,11 @@ pub fn assert_select(query: &BoundQuery, driver: Driver) -> Result<(), String> {
     })
 }
 
+/// The tree of the query as its engine reads it, when it is a single statement opendb can read.
+pub fn statement(query: &BoundQuery, driver: Driver) -> Option<Statement> {
+    readings(query, driver).ok()?.into_iter().next().flatten()
+}
+
 fn assert_reads(
     query: &BoundQuery,
     driver: Driver,

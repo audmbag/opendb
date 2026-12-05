@@ -17,11 +17,14 @@ import {
 import Alert from '@/components/alert';
 import { useChatLayout } from '@/hooks/use-chat-layout';
 import { useConversation, useConversationMessage } from '@/hooks/use-conversation';
+import { ConversationPromptProvider } from '@/hooks/use-conversation-prompt';
+import { useAgentSettingsStore } from '@/store/use-agent-settings-store';
 import type { CustomOutputToolUIPart } from '@/types/agent';
-import { ArtifactableTools } from '@/types/agent';
+import { AgentTools, ArtifactableTools } from '@/types/agent';
 
 /**
- * The artifacts of a message whose call succeeded, with the output of their tool call decoded.
+ * The artifacts of a message whose call succeeded, with the output of their tool call decoded. A plan that could not be
+ * computed is still shown, with the error of the engine.
  */
 const messageArtifactables = (message: AiUIMessage): CustomOutputToolUIPart[] =>
     message.parts.flatMap((part) => {
@@ -39,7 +42,9 @@ const messageArtifactables = (message: AiUIMessage): CustomOutputToolUIPart[] =>
             /* empty */
         }
 
-        return output.success ? [{ ...toolPart, output } as CustomOutputToolUIPart] : [];
+        return output.success || toolPart.type === AgentTools.ExplainQuery
+            ? [{ ...toolPart, output } as CustomOutputToolUIPart]
+            : [];
     });
 
 /**
@@ -73,9 +78,23 @@ const Conversation = () => {
             messages.flatMap((message, messageIndex) => {
                 const isMessageSaved = messageIndex !== messages.length - 1 || status === 'ready';
 
-                return messageArtifactables(message).map((part) => ({ part, isMessageSaved }));
+                return messageArtifactables(message)
+                    .filter((part) => part.output.success)
+                    .map((part) => ({ part, isMessageSaved }));
             }),
         [messages, status],
+    );
+
+    const hasSelectedModel = useAgentSettingsStore((state) => state.selectedModel !== null);
+
+    const conversationPrompt = useMemo(
+        () => ({
+            sendPrompt:
+                status === 'ready' && hasSelectedModel
+                    ? (text: string) => void submitPromptMessage({ text, files: [] })
+                    : null,
+        }),
+        [hasSelectedModel, status, submitPromptMessage],
     );
 
     /**
@@ -96,7 +115,7 @@ const Conversation = () => {
     }, [pendingMessage, initialMessages.length, clearPendingMessage, submitPromptMessage]);
 
     return (
-        <>
+        <ConversationPromptProvider value={conversationPrompt}>
             <AiElementConversation
                 resize="instant"
                 initial="instant"
@@ -214,7 +233,7 @@ const Conversation = () => {
 
             {dataPreviewElement &&
                 createPortal(<ArtifactPanel artifacts={conversationArtifacts} />, dataPreviewElement)}
-        </>
+        </ConversationPromptProvider>
     );
 };
 

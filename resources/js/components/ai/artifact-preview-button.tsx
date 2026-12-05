@@ -1,4 +1,5 @@
 import ChartPreview from '@/components/ai/artifacts/chart-preview';
+import ExplainPreview from '@/components/ai/artifacts/explain-preview';
 import KpisPreview from '@/components/ai/artifacts/kpis-preview';
 import QueryResultsPreview from '@/components/ai/artifacts/query-results-preview';
 import RecordPreview from '@/components/ai/artifacts/record-preview';
@@ -7,6 +8,7 @@ import { AgentTools } from '@/types/agent';
 import type {
     ChartToolUIPart,
     CustomOutputToolUIPart,
+    ExplainQueryToolUIPart,
     KpisToolUIPart,
     ProfileTableToolUIPart,
     QueryResultsToolUIPart,
@@ -39,14 +41,15 @@ export function ArtifactPreview({
             return <TableProfilePreview part={artifactable as ProfileTableToolUIPart} enabled={isMessageSaved} />;
         case AgentTools.ShowRecord:
             return <RecordPreview part={artifactable as RecordToolUIPart} enabled={isMessageSaved} />;
+        case AgentTools.ExplainQuery:
+            return <ExplainPreview part={artifactable as ExplainQueryToolUIPart} enabled={isMessageSaved} />;
         default:
             return null;
     }
 }
 
 /**
- * The artifacts of a message, below its text. The diagram of the schema, the plan of a query and the exports come with
- * the next steps.
+ * The artifacts of a message, below its text. The diagram of the schema and the exports come with the next steps.
  */
 export default function ArtifactPreviewButton({ artifactables, isMessageSaved }: Props) {
     return (

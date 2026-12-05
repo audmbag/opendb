@@ -264,7 +264,7 @@ pub async fn chat(
             access_mode,
             input.locale.as_deref(),
         ),
-        toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into()),
+        toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into()).in_conversation(conversation.id),
         conversation,
         provider,
         model: input.model,

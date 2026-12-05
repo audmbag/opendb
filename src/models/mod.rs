@@ -2,6 +2,7 @@ mod conversation;
 mod driver_config;
 mod project;
 mod provider;
+mod query_plan;
 mod user;
 
 pub use conversation::{
@@ -13,4 +14,5 @@ pub use driver_config::{
 };
 pub use project::{Project, ProjectFactory, ProjectStatus};
 pub use provider::{AiModel, Lab, Provider};
+pub use query_plan::QueryPlan;
 pub use user::{User, UserFactory};

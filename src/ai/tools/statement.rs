@@ -27,13 +27,24 @@ pub struct ReadRows {
 /// Run the query in a read-only transaction, always rolled back; SQLite, which has none, refuses any write the time
 /// of the query. The error is the one of the database, as it gave it.
 pub async fn read_only(database: &mut Database, query: &BoundQuery, limit: usize) -> Result<ReadRows, String> {
+    read_only_or_error(database, query, limit)
+        .await
+        .map_err(|error| error_message(&error))
+}
+
+/// [`read_only`], with the error as the database gave it, its code included.
+pub async fn read_only_or_error(
+    database: &mut Database,
+    query: &BoundQuery,
+    limit: usize,
+) -> Result<ReadRows, sqlx::Error> {
     let (begin, end) = match database {
         Database::Sqlite(_) => ("PRAGMA query_only = ON", "PRAGMA query_only = OFF"),
         Database::Mysql { .. } => ("START TRANSACTION READ ONLY", "ROLLBACK"),
         Database::Postgres(_) => ("BEGIN TRANSACTION READ ONLY", "ROLLBACK"),
     };
 
-    database.execute(begin).await.map_err(|error| error_message(&error))?;
+    database.execute(begin).await?;
 
     let rows = match database {
         Database::Mysql { connection, .. } => mysql_rows(connection, query, limit).await,
@@ -43,8 +54,8 @@ pub async fn read_only(database: &mut Database, query: &BoundQuery, limit: usize
 
     let ended = database.execute(end).await;
 
-    let rows = rows.map_err(|error| error_message(&error))?;
-    ended.map_err(|error| error_message(&error))?;
+    let rows = rows?;
+    ended?;
 
     Ok(rows)
 }

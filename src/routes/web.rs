@@ -76,6 +76,7 @@ pub fn routes(route: &mut Router) {
                 route.get("/chart", artifacts::chart);
                 route.get("/profile", artifacts::profile);
                 route.get("/record", artifacts::record);
+                route.get("/explain", artifacts::explain);
             });
         });
 

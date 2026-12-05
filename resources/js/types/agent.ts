@@ -342,6 +342,14 @@ export type ClassicPlan = {
 
 export type PlanAlertReference = { code: string; table: string | null };
 
+/**
+ * The indexes of each table of a plan when it was computed.
+ */
+export type PlanTableIndexes = Record<
+    string,
+    { indexes: { name: string; columns: string[]; unique: boolean; primary: boolean }[] }
+>;
+
 export type QueryPlan = {
     planId: string;
     driver: 'mysql' | 'mariadb' | 'pgsql' | 'sqlite';
@@ -355,6 +363,7 @@ export type QueryPlan = {
     nodes: PlanNode[];
     classic: ClassicPlan;
     raw: unknown;
+    indexes: PlanTableIndexes;
     previous: {
         planId: string;
         createdAt: string;
@@ -362,6 +371,7 @@ export type QueryPlan = {
         nodes: PlanNode[];
         classic: ClassicPlan;
         raw: unknown;
+        indexes: PlanTableIndexes;
     } | null;
     comparison: {
         previousPlanId: string;
