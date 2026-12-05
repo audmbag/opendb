@@ -5,6 +5,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { initializeTheme } from '@/hooks/use-apparence';
 import { initializeColorTheme } from '@/hooks/use-color-theme';
 import { getLocale, initializeLocale } from '@/hooks/use-locale';
+import { initializeSyntaxTheme } from '@/hooks/use-syntax-theme';
 import AppLayout from '@/layouts/app';
 import BlankLayout from '@/layouts/blank-layout';
 import { TranslatorBridge } from '@/lib/i18n';
@@ -45,6 +46,7 @@ void createInertiaApp({
 
 initializeTheme();
 initializeColorTheme();
+initializeSyntaxTheme();
 
 if (import.meta.env.DEV && typeof document !== 'undefined') {
     document.addEventListener('laravel:restarted', (event) => {
