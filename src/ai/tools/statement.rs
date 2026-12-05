@@ -1,0 +1,325 @@
+//! A query of the agent run on the project's database without changing it, and the rows it gives as JSON, whatever the
+//! types of their columns.
+
+use laravel::db::sqlx::mysql::MySqlRow;
+use laravel::db::sqlx::mysql::types::MySqlTime;
+use laravel::db::sqlx::postgres::PgRow;
+use laravel::db::sqlx::sqlite::SqliteRow;
+use laravel::db::sqlx::types::time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
+use laravel::db::sqlx::types::{BigDecimal, Uuid};
+use laravel::db::sqlx::{self, Column, Either, Executor, Row, Statement, TypeInfo, ValueRef};
+use laravel::stream::TryStreamExt;
+use serde_json::{Map, Value as Json};
+
+use crate::ai::tools::bindings::BoundQuery;
+use crate::cloning::connection::Database;
+use crate::cloning::copy::{Read, Value, decode};
+use crate::tables::rows::{JsonRow, json_value};
+
+/// The rows a query gave, at most the limit asked.
+#[derive(Debug, Default)]
+pub struct ReadRows {
+    pub rows: Vec<JsonRow>,
+    /// Whether the query gave more rows than the limit.
+    pub truncated: bool,
+}
+
+/// Run the query in a read-only transaction, always rolled back; SQLite, which has none, refuses any write the time
+/// of the query. The error is the one of the database, as it gave it.
+pub async fn read_only(database: &mut Database, query: &BoundQuery, limit: usize) -> Result<ReadRows, String> {
+    let (begin, end) = match database {
+        Database::Sqlite(_) => ("PRAGMA query_only = ON", "PRAGMA query_only = OFF"),
+        Database::Mysql { .. } => ("START TRANSACTION READ ONLY", "ROLLBACK"),
+        Database::Postgres(_) => ("BEGIN TRANSACTION READ ONLY", "ROLLBACK"),
+    };
+
+    database.execute(begin).await.map_err(|error| error_message(&error))?;
+
+    let rows = match database {
+        Database::Mysql { connection, .. } => mysql_rows(connection, query, limit).await,
+        Database::Postgres(connection) => postgres_rows(connection, query, limit).await,
+        Database::Sqlite(connection) => sqlite_rows(connection, query, limit).await,
+    };
+
+    let ended = database.execute(end).await;
+
+    let rows = rows.map_err(|error| error_message(&error))?;
+    ended.map_err(|error| error_message(&error))?;
+
+    Ok(rows)
+}
+
+/// What the database says of a query it refused, or of a connection it lost.
+pub fn error_message(error: &sqlx::Error) -> String {
+    match error {
+        sqlx::Error::Database(database) => database.message().to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+/// Bind the values of the query as they are: MySQL and SQLite convert them to the types of their columns.
+macro_rules! bind_as_given {
+    ($query:expr, $values:expr) => {{
+        let mut query = $query;
+
+        for value in $values {
+            query = match value {
+                Json::Null => query.bind(None::<String>),
+                Json::Bool(value) => query.bind(*value),
+                Json::Number(number) => match (number.as_i64(), number.as_f64()) {
+                    (Some(integer), _) => query.bind(integer),
+                    (None, Some(float)) if number.is_f64() => query.bind(float),
+                    _ => query.bind(number.to_string()),
+                },
+                Json::String(text) => query.bind(text.clone()),
+                other => query.bind(other.to_string()),
+            };
+        }
+
+        query
+    }};
+}
+
+/// Read at most one row more than the limit, to know whether the query gave more, without reading all of them.
+macro_rules! limited_rows {
+    ($stream:expr, $limit:expr, $value:expr) => {{
+        let mut stream = $stream;
+        let mut read = ReadRows::default();
+
+        while let Some(row) = stream.try_next().await? {
+            if read.rows.len() == $limit {
+                read.truncated = true;
+                break;
+            }
+
+            let mut values = Map::new();
+
+            for (index, column) in row.columns().iter().enumerate() {
+                values.insert(column.name().to_owned(), $value(&row, index)?);
+            }
+
+            read.rows.push(values);
+        }
+
+        Ok(read)
+    }};
+}
+
+async fn mysql_rows(
+    connection: &mut sqlx::MySqlConnection,
+    query: &BoundQuery,
+    limit: usize,
+) -> Result<ReadRows, sqlx::Error> {
+    let sql = sqlx::AssertSqlSafe(query.sql_with(|_| "?".to_owned()));
+    let statement = bind_as_given!(sqlx::query(sql), &query.values);
+
+    limited_rows!(statement.fetch(connection), limit, mysql_value)
+}
+
+async fn sqlite_rows(
+    connection: &mut sqlx::SqliteConnection,
+    query: &BoundQuery,
+    limit: usize,
+) -> Result<ReadRows, sqlx::Error> {
+    let sql = sqlx::AssertSqlSafe(query.sql_with(|_| "?".to_owned()));
+    let statement = bind_as_given!(sqlx::query(sql), &query.values);
+
+    limited_rows!(statement.fetch(connection), limit, sqlite_value)
+}
+
+/// PostgreSQL types the values of a query and refuses a text compared to a number: each value is sent as text, cast
+/// to the type the server infers for its place. A SELECT gives each row as the JSON PostgreSQL writes itself, which
+/// knows every type, arrays and enums included.
+async fn postgres_rows(
+    connection: &mut sqlx::PgConnection,
+    query: &BoundQuery,
+    limit: usize,
+) -> Result<ReadRows, sqlx::Error> {
+    let numbered = query.sql_with(|position| format!("${position}"));
+    let types: Vec<Option<String>> = if query.values.is_empty() {
+        Vec::new()
+    } else {
+        let prepared = (&mut *connection).prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(numbered))).await?;
+
+        match prepared.parameters() {
+            Some(Either::Left(types)) => types.iter().map(|info| castable(info.name())).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let sql = query.sql_with(|position| match types.get(position - 1) {
+        Some(Some(name)) => format!("cast(${position} as {name})"),
+        _ => format!("${position}"),
+    });
+    let reads_rows = query.text().get(..6).is_some_and(|start| start.eq_ignore_ascii_case("select"))
+        || query.text().get(..4).is_some_and(|start| start.eq_ignore_ascii_case("with"));
+
+    let sql = if reads_rows {
+        format!("select row_to_json(opendb_row)::text from (\n{sql}\n) as opendb_row limit {}", limit + 1)
+    } else {
+        sql
+    };
+
+    let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
+
+    for value in &query.values {
+        statement = statement.bind(match value {
+            Json::Null => None,
+            Json::String(text) => Some(text.clone()),
+            other => Some(other.to_string()),
+        });
+    }
+
+    if reads_rows {
+        let mut read = ReadRows::default();
+        let mut stream = statement.fetch(connection);
+
+        while let Some(row) = stream.try_next().await? {
+            if read.rows.len() == limit {
+                read.truncated = true;
+                break;
+            }
+
+            let text: String = row.try_get(0)?;
+
+            read.rows.push(serde_json::from_str(&text).unwrap_or_default());
+        }
+
+        return Ok(read);
+    }
+
+    limited_rows!(statement.fetch(connection), limit, postgres_value)
+}
+
+/// The type a value is cast to, as PostgreSQL names it: none for one it could not infer, or whose name could not be
+/// written as is.
+fn castable(name: &str) -> Option<String> {
+    let plain = !name.is_empty()
+        && name
+            .trim_end_matches("[]")
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == ' ');
+
+    (plain && !matches!(name, "UNKNOWN" | "VOID" | "TEXT")).then(|| name.to_owned())
+}
+
+fn sqlite_value(row: &SqliteRow, index: usize) -> Result<Json, sqlx::Error> {
+    decode(row, index, Read::Dynamic).map(json_value)
+}
+
+/// A value of MySQL as the grid shows it: numbers as numbers, dates and times as their text, bytes in hexadecimal.
+fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
+    let raw = row.try_get_raw(index)?;
+
+    if raw.is_null() {
+        return Ok(Json::Null);
+    }
+
+    let name = raw.type_info().name().to_owned();
+
+    Ok(match name.as_str() {
+        unsigned if unsigned.ends_with("UNSIGNED") => {
+            let value = row.try_get_unchecked::<u64, _>(index)?;
+
+            i64::try_from(value).map_or_else(|_| Json::String(value.to_string()), |value| json_value(Value::Int(value)))
+        }
+        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
+            json_value(Value::Int(row.try_get_unchecked::<i64, _>(index)?))
+        }
+        "FLOAT" | "DOUBLE" => json_value(Value::Float(row.try_get_unchecked::<f64, _>(index)?)),
+        "DATE" => Json::String(date_text(row.try_get::<Date, _>(index)?)),
+        "DATETIME" | "TIMESTAMP" => Json::String(date_time_text(row.try_get::<PrimitiveDateTime, _>(index)?)),
+        "TIME" => Json::String(row.try_get::<MySqlTime, _>(index)?.to_string()),
+        "GEOMETRY" | "BIT" | "VECTOR" => json_value(Value::Bytes(row.try_get_unchecked::<Vec<u8>, _>(index)?)),
+        // A binary column holding readable text, such as the JSON of MariaDB, shows it; other bytes in hexadecimal.
+        _ => readable(row.try_get_unchecked::<Vec<u8>, _>(index)?),
+    })
+}
+
+/// Bytes as text when they are readable, in hexadecimal otherwise.
+fn readable(bytes: Vec<u8>) -> Json {
+    match String::from_utf8(bytes) {
+        Ok(text) if !text.chars().any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r')) => {
+            Json::String(text)
+        }
+        Ok(text) => json_value(Value::Bytes(text.into_bytes())),
+        Err(error) => json_value(Value::Bytes(error.into_bytes())),
+    }
+}
+
+/// A value of PostgreSQL out of a statement that is not a SELECT, such as EXPLAIN or SHOW, which give text, numbers
+/// and JSON. Another type is named rather than read.
+fn postgres_value(row: &PgRow, index: usize) -> Result<Json, sqlx::Error> {
+    let raw = row.try_get_raw(index)?;
+
+    if raw.is_null() {
+        return Ok(Json::Null);
+    }
+
+    let name = raw.type_info().name().to_owned();
+
+    Ok(match name.as_str() {
+        "BOOL" => Json::Bool(row.try_get(index)?),
+        "INT2" => json_value(Value::Int(row.try_get::<i16, _>(index)?.into())),
+        "INT4" => json_value(Value::Int(row.try_get::<i32, _>(index)?.into())),
+        "INT8" => json_value(Value::Int(row.try_get(index)?)),
+        "FLOAT4" => json_value(Value::Float(row.try_get::<f32, _>(index)?.into())),
+        "FLOAT8" => json_value(Value::Float(row.try_get(index)?)),
+        "NUMERIC" => Json::String(row.try_get::<BigDecimal, _>(index)?.to_string()),
+        "JSON" | "JSONB" => row.try_get::<Json, _>(index)?,
+        "UUID" => Json::String(row.try_get::<Uuid, _>(index)?.to_string()),
+        "DATE" => Json::String(date_text(row.try_get::<Date, _>(index)?)),
+        "TIME" => Json::String(time_text(row.try_get::<Time, _>(index)?)),
+        "TIMESTAMP" => Json::String(date_time_text(row.try_get::<PrimitiveDateTime, _>(index)?)),
+        "TIMESTAMPTZ" => {
+            let moment = row.try_get::<OffsetDateTime, _>(index)?;
+
+            Json::String(format!("{}+00", date_time_text(PrimitiveDateTime::new(moment.date(), moment.time()))))
+        }
+        "BYTEA" => json_value(Value::Bytes(row.try_get(index)?)),
+        "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" | "CHAR" | "UNKNOWN" => Json::String(row.try_get(index)?),
+        other => Json::String(format!("({other})")),
+    })
+}
+
+fn date_text(date: Date) -> String {
+    format!("{:04}-{:02}-{:02}", date.year(), u8::from(date.month()), date.day())
+}
+
+fn time_text(time: Time) -> String {
+    let seconds = format!("{:02}:{:02}:{:02}", time.hour(), time.minute(), time.second());
+
+    match time.microsecond() {
+        0 => seconds,
+        micro => format!("{seconds}.{micro:06}"),
+    }
+}
+
+fn date_time_text(moment: PrimitiveDateTime) -> String {
+    format!("{} {}", date_text(moment.date()), time_text(moment.time()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_type_postgres_inferred_and_written_plainly_is_cast_to() {
+        assert_eq!(castable("INT4"), Some("INT4".to_owned()));
+        assert_eq!(castable("TIMESTAMPTZ"), Some("TIMESTAMPTZ".to_owned()));
+        assert_eq!(castable("INT4[]"), Some("INT4[]".to_owned()));
+        assert_eq!(castable("TEXT"), None);
+        assert_eq!(castable("UNKNOWN"), None);
+        assert_eq!(castable("weird\"type"), None);
+    }
+
+    #[test]
+    fn dates_and_times_are_written_as_sql_writes_them() {
+        let moment = PrimitiveDateTime::new(
+            Date::from_ordinal_date(2026, 66).unwrap(),
+            Time::from_hms_micro(9, 5, 0, 1500).unwrap(),
+        );
+
+        assert_eq!(date_time_text(moment), "2026-03-07 09:05:00.001500");
+        assert_eq!(time_text(Time::from_hms(23, 0, 9).unwrap()), "23:00:09");
+    }
+}

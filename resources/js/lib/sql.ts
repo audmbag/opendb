@@ -152,3 +152,14 @@ export function uppercaseSqlBlocks(markdown: string): string {
         (_, opening: string, code: string, closing: string) => `${opening}${uppercaseSqlKeywords(code)}${closing}`,
     );
 }
+
+/**
+ * The input of a tool call with the keywords of its query in capitals, as the chat shows it.
+ */
+export function withUppercaseQuery(input: unknown): unknown {
+    if (input !== null && typeof input === 'object' && 'query' in input && typeof input.query === 'string') {
+        return { ...input, query: uppercaseSqlKeywords(input.query) };
+    }
+
+    return input;
+}

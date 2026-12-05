@@ -6,5 +6,6 @@ pub mod failure;
 pub mod instructions;
 pub mod target;
 pub mod title;
+pub mod tools;
 pub mod turn;
 pub mod ui_stream;

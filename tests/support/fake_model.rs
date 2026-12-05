@@ -20,6 +20,8 @@ pub struct Script {
     pub title: &'static str,
     /// A failure instead of the answer: its status and its body.
     pub failure: Option<(u16, &'static str)>,
+    /// A tool the model calls first, with its arguments as JSON: the text comes once the tool answered.
+    pub tool_call: Option<(&'static str, &'static str)>,
 }
 
 pub struct FakeModel {
@@ -141,6 +143,30 @@ fn response(script: &Script, body: &Value) -> String {
     }
 
     let mut events = String::new();
+    let tool_answered = body["messages"]
+        .as_array()
+        .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+
+    if let Some((name, arguments)) = script.tool_call.filter(|_| !tool_answered) {
+        for delta in [
+            json!({ "tool_calls": [{ "index": 0, "id": "call_1", "type": "function", "function": { "name": name, "arguments": "" } }] }),
+            json!({ "tool_calls": [{ "index": 0, "function": { "arguments": arguments } }] }),
+        ] {
+            let chunk =
+                json!({ "id": "answer", "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": delta }] });
+            events.push_str(&format!("data: {chunk}\n\n"));
+        }
+
+        let end = json!({
+            "id": "answer",
+            "object": "chat.completion.chunk",
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+        });
+        events.push_str(&format!("data: {end}\n\ndata: [DONE]\n\n"));
+
+        return format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{events}");
+    }
+
     let deltas = script
         .reasoning
         .iter()

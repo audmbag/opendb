@@ -312,7 +312,7 @@ where
                 .iter()
                 .zip(reads)
                 .enumerate()
-                .map(|(index, (name, read))| Ok(((*name).to_owned(), json(decode(row, index, *read)?))))
+                .map(|(index, (name, read))| Ok(((*name).to_owned(), json_value(decode(row, index, *read)?))))
                 .collect()
         })
         .collect()
@@ -320,7 +320,7 @@ where
 
 /// A value as the grid shows it. Bytes are written in hexadecimal, as in SQL, and only their beginning when they are
 /// long.
-fn json(value: Value) -> Json {
+pub(crate) fn json_value(value: Value) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(value) => Json::Bool(value),

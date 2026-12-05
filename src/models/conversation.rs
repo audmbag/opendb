@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::str::{Ulid, Uuid};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::models::User;
 
@@ -72,6 +73,55 @@ pub enum MessagePart {
         filename: Option<String>,
         url: String,
     },
+    /// A call of a tool of the agent, saved as the chat reads it: its type is `tool-` followed by the name of the tool.
+    #[serde(untagged)]
+    Tool(ToolPart),
+}
+
+/// A call of a tool, with the arguments the model gave it and what the tool answered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolPart {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub tool_call_id: String,
+    pub state: ToolState,
+    #[serde(default)]
+    pub input: Value,
+    /// The text the tool answered, the reason it failed included, as the model read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Why the call has no answer, like a call the user stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_text: Option<String>,
+}
+
+impl ToolPart {
+    pub fn new(tool_name: &str, tool_call_id: &str) -> Self {
+        Self {
+            kind: format!("tool-{tool_name}"),
+            tool_call_id: tool_call_id.to_owned(),
+            state: ToolState::InputStreaming,
+            input: Value::Null,
+            output: None,
+            error_text: None,
+        }
+    }
+
+    pub fn tool_name(&self) -> &str {
+        self.kind.strip_prefix("tool-").unwrap_or(&self.kind)
+    }
+}
+
+/// Where a call of a tool stands, as the AI SDK names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolState {
+    /// The model is still writing its arguments.
+    InputStreaming,
+    InputAvailable,
+    OutputAvailable,
+    OutputError,
 }
 
 impl MessagePart {
@@ -114,7 +164,7 @@ impl ConversationMessage {
             .iter()
             .filter_map(|part| match part {
                 MessagePart::Text { text } => Some(text.as_str()),
-                MessagePart::Reasoning { .. } | MessagePart::File { .. } => None,
+                MessagePart::Reasoning { .. } | MessagePart::File { .. } | MessagePart::Tool(_) => None,
             })
             .collect::<Vec<_>>()
             .join("\n\n")

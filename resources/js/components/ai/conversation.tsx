@@ -1,9 +1,10 @@
-import type { DataUIPart, FileUIPart } from 'ai';
+import type { DataUIPart, FileUIPart, ToolUIPart } from 'ai';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CircleStopIcon, RefreshCcwIcon } from 'lucide-react';
 import { useEffect } from 'react';
 import ProcessingIndicator from '@/components/ai/processing-indicator';
 import PromptInput from '@/components/ai/prompt-input';
+import Tool from '@/components/ai/tool';
 import UIMessage from '@/components/ai/ui-message';
 import {
     Conversation as AiElementConversation,
@@ -81,6 +82,10 @@ const Conversation = () => {
                         ) as DataUIPart<{ [key: string]: string }>[];
 
                         const parts = message.parts.map((part, index) => {
+                            if (part.type.startsWith('tool-')) {
+                                return <Tool part={part as ToolUIPart} key={(part as ToolUIPart).toolCallId} />;
+                            }
+
                             if (part.type !== 'text') {
                                 return null;
                             }

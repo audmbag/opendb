@@ -6,6 +6,8 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Shimmer } from '@/components/ai-elements/shimmer';
 import { DotmSquare3 } from '@/components/ui/dotm-square-3';
+import type { AgentToolNameType } from '@/types/agent';
+import { getMetadata } from '@/types/agent';
 
 type ProcessingActivity = {
     icon: ReactNode;
@@ -67,11 +69,13 @@ export const resolveProcessingActivity = (
 
     const runningTool = toolParts.find(isToolRunning);
 
-    // The label of each tool comes with the tools of the agent.
     if (runningTool) {
+        const metadata = getMetadata(runningTool.type as AgentToolNameType);
+        const ToolIcon = metadata?.icon ?? WrenchIcon;
+
         return {
-            icon: <WrenchIcon className={ACTIVITY_ICON_CLASS} />,
-            label: `${t('ai.activities.running_tool')}...`,
+            icon: <ToolIcon className={ACTIVITY_ICON_CLASS} />,
+            label: `${t(metadata?.activityLabel ?? 'ai.activities.running_tool')}...`,
             isWorking: true,
         };
     }

@@ -1,0 +1,411 @@
+mod support;
+
+use std::path::PathBuf;
+
+use app::ai::instructions::AccessMode;
+use app::ai::tools::Toolbox;
+use app::cloning::connection::Database;
+use app::models::{ConnectionSettings, Conversation, Driver, DriverConfig, MessagePart, Project, ToolState, User};
+use app::ssh::Tunnels;
+use app::tables::Schemas;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+
+use support::fake_model::{FakeModel, MODEL, Script};
+
+/// A SQLite shop: three customers, and five orders, each of a customer.
+async fn shop_database() -> laravel::Result<PathBuf> {
+    let path = std::env::temp_dir().join(format!("opendb-test-{}.sqlite", laravel::str::ulid()));
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let settings = ConnectionSettings {
+        driver: Driver::Sqlite,
+        host: None,
+        port: None,
+        username: None,
+        password: None,
+        database: path.to_string_lossy().into_owned(),
+        ssh: None,
+        trusted_host_key: None,
+    };
+    let mut shop = Database::open(&settings, &tunnels, true).await?;
+
+    for statement in [
+        "create table customers (id integer primary key, email varchar(80) not null unique, name text)",
+        "create table orders (id integer primary key, customer_id integer not null references customers (id), \
+         total real not null, note text)",
+        "insert into customers (id, email, name) values (1, 'ada@example.com', 'Ada'), (2, 'alan@example.com', 'Alan')",
+        "insert into orders (id, customer_id, total, note) values (1, 1, 10.5, '50% off'), (2, 1, 20, null), \
+         (3, 2, 30, 'gift')",
+    ] {
+        shop.execute(statement).await?;
+    }
+
+    shop.close().await;
+
+    Ok(path)
+}
+
+/// The connection of a project to the shop, the customers being hidden from the agent when asked.
+async fn shop_config(hide_customers: bool) -> laravel::Result<DriverConfig> {
+    let database = shop_database().await?;
+    let disabled_tables: Vec<String> = if hide_customers {
+        vec!["customers".to_owned()]
+    } else {
+        Vec::new()
+    };
+
+    create!(DriverConfig::factory() {
+        driver_id: Driver::Sqlite,
+        host: None::<String>,
+        port: None::<String>,
+        username: None::<String>,
+        password: None::<String>,
+        database: database.to_string_lossy().into_owned(),
+        disabled_tables: disabled_tables,
+    })
+    .await
+}
+
+async fn toolbox(config: DriverConfig) -> laravel::Result<Toolbox> {
+    Ok(Toolbox::new(
+        AccessMode::ReadOnly,
+        Some(config),
+        laravel::resolve::<Tunnels>().await?.into(),
+        laravel::resolve::<Schemas>().await?.into(),
+    ))
+}
+
+#[laravel::test]
+async fn the_schema_tools_describe_only_the_tables_the_agent_may_see(_app: Application) -> laravel::Result<()> {
+    let mut tools = toolbox(shop_config(true).await?).await?;
+
+    assert_eq!(
+        tools.call("ListTables", &json!({})).await,
+        r#"["orders: 4 columns, has PK, 0 FKs"]"#
+    );
+
+    let focused: Value = serde_json::from_str(
+        &tools
+            .call("FocusTable", &json!({ "tableName": "orders", "withRelatedTables": true }))
+            .await,
+    )?;
+    assert_eq!(focused.as_array().map(Vec::len), Some(1));
+    assert_eq!(focused[0]["name"], "orders");
+    assert_eq!(focused[0]["primary_key"], json!(["id"]));
+    assert_eq!(focused[0]["foreign_keys"], json!([]));
+
+    assert!(
+        tools
+            .call("FocusTable", &json!({ "tableName": "customers" }))
+            .await
+            .contains("disabled for the agent")
+    );
+    assert!(
+        tools
+            .call("FocusTable", &json!({ "tableName": "invoices" }))
+            .await
+            .contains("The [invoices] table does not exist")
+    );
+
+    let schema = tools.call("DatabaseSchema", &json!({})).await;
+    assert!(schema.contains(r#""name":"orders""#) && !schema.contains("customers"));
+
+    tools.close().await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn focusing_a_table_loads_the_tables_related_to_it_in_both_directions(_app: Application) -> laravel::Result<()> {
+    let mut tools = toolbox(shop_config(false).await?).await?;
+
+    let focused: Value = serde_json::from_str(
+        &tools
+            .call("FocusTable", &json!({ "tableName": "customers", "withRelatedTables": true }))
+            .await,
+    )?;
+    let names: Vec<&str> = focused
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|table| table["name"].as_str())
+        .collect();
+    assert_eq!(names, ["customers", "orders"]);
+    assert_eq!(focused[1]["foreign_keys"][0]["references_table"], "customers");
+
+    tools.close().await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_read_query_gives_its_rows_and_refuses_what_could_write(_app: Application) -> laravel::Result<()> {
+    let mut tools = toolbox(shop_config(true).await?).await?;
+
+    let rows: Value = serde_json::from_str(
+        &tools
+            .call(
+                "ReadQuery",
+                &json!({ "query": "SELECT id, total, note FROM orders WHERE total > :min ORDER BY id", "bindings": { "min": 15 } }),
+            )
+            .await,
+    )?;
+    assert_eq!(
+        rows,
+        json!([{ "id": 2, "total": 20.0, "note": null }, { "id": 3, "total": 30.0, "note": "gift" }])
+    );
+
+    assert_eq!(
+        tools
+            .call("ReadQuery", &json!({ "query": "SELECT id FROM orders WHERE id = ?", "bindings": "[42]" }))
+            .await,
+        "[]"
+    );
+
+    let truncated = tools
+        .call(
+            "ReadQuery",
+            &json!({
+                "query": "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 250) SELECT x FROM n",
+                "bindings": {},
+            }),
+        )
+        .await;
+    assert!(truncated.ends_with("(Result truncated to 200 rows.)"));
+    assert!(truncated.contains(r#"{"x":200}"#) && !truncated.contains(r#"{"x":201}"#));
+
+    assert!(
+        tools
+            .call("ReadQuery", &json!({ "query": "DELETE FROM orders", "bindings": {} }))
+            .await
+            .contains("only SELECT, WITH, EXPLAIN, SHOW and DESCRIBE")
+    );
+    assert!(
+        tools
+            .call("ReadQuery", &json!({ "query": "SELECT * FROM orders JOIN customers ON customers.id = customer_id", "bindings": {} }))
+            .await
+            .contains("[customers] table, disabled for the agent")
+    );
+    assert!(
+        tools
+            .call("ReadQuery", &json!({ "query": "SELECT nope FROM orders", "bindings": {} }))
+            .await
+            .contains("no such column: nope")
+    );
+
+    // A refused query leaves the connection reading only, the next one runs.
+    assert_eq!(
+        tools
+            .call("ReadQuery", &json!({ "query": "SELECT count(*) AS orders FROM orders", "bindings": {} }))
+            .await,
+        r#"[{"orders":3}]"#
+    );
+
+    tools.close().await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_agent_calls_a_tool_then_answers_from_what_it_read(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        tool_call: Some(("ListTables", "{}")),
+        text: vec!["Il y a une table."],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let config = shop_config(true).await?;
+    let project = Project::find_or_fail(config.project_id).await?;
+    let conversation = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+        title: Some("Tables".to_string()),
+    })
+    .await?;
+    let chat = |text: &str| {
+        json!({
+            "messages": [{ "id": "page-message", "role": "user", "parts": [{ "type": "text", "text": text }] }],
+            "trigger": "submit-message",
+            "provider": "fake",
+            "model": MODEL,
+        })
+    };
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(chat("Quelles tables ?"))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[
+            r#""type":"tool-input-start""#,
+            r#""toolName":"ListTables""#,
+            r#""type":"tool-input-available""#,
+            r#""type":"tool-output-available""#,
+            "orders: 4 columns",
+            r#""type":"finish-step""#,
+            r#""type":"start-step""#,
+            r#""delta":"Il y a une table.""#,
+            r#""type":"finish""#,
+        ]);
+
+    let messages = conversation.messages().await?;
+    let MessagePart::Tool(call) = &messages[1].parts[0] else {
+        panic!("the answer starts with the tool call: {:?}", messages[1].parts);
+    };
+    assert_eq!(call.kind, "tool-ListTables");
+    assert_eq!(call.state, ToolState::OutputAvailable);
+    assert_eq!(call.output.as_deref(), Some(r#"["orders: 4 columns, has PK, 0 FKs"]"#));
+    assert_eq!(messages[1].text(), "Il y a une table.");
+
+    let sent = &fake.streamed_requests()[1]["messages"];
+    assert_eq!(sent[2]["tool_calls"][0]["function"]["name"], "ListTables");
+    assert_eq!(sent[3]["role"], "tool");
+    assert_eq!(sent[3]["content"], r#"["orders: 4 columns, has PK, 0 FKs"]"#);
+
+    // The next turn reads the call again in the history, before the answer that followed it.
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(chat("Merci"))
+        .await
+        .assert_ok();
+
+    let sent = &fake.streamed_requests()[2]["messages"];
+    let roles: Vec<&str> = sent
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["role"].as_str())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "assistant", "user"]);
+    assert_eq!(sent[3]["tool_call_id"], sent[2]["tool_calls"][0]["id"]);
+
+    Ok(())
+}
+
+/// The servers of the tests, started apart: `docker run` of MySQL 8 on 53306, MariaDB on 53307 and PostgreSQL 16 on
+/// 55432, their password `secret`.
+fn server(driver: Driver, database: &str) -> ConnectionSettings {
+    let (port, username) = match driver {
+        Driver::Mysql => ("53306", "root"),
+        Driver::Mariadb => ("53307", "root"),
+        _ => ("55432", "postgres"),
+    };
+
+    ConnectionSettings {
+        driver,
+        host: Some("127.0.0.1".to_owned()),
+        port: Some(port.to_owned()),
+        username: Some(username.to_owned()),
+        password: Some("secret".to_owned()),
+        database: database.to_owned(),
+        ssh: None,
+        trusted_host_key: None,
+    }
+}
+
+/// A table holding the types the engines give each their own way.
+fn items_statements(driver: Driver) -> [&'static str; 2] {
+    match driver {
+        Driver::Pgsql => [
+            "create table items (id int primary key, label varchar(40), price numeric(8,2), added_on date, \
+             added_at timestamp, active boolean, data jsonb, tags text[])",
+            "insert into items values (1, 'Thé', 12.50, '2026-02-03', '2026-02-03 10:20:30', true, '{\"a\": 1}', '{a,b}'), \
+             (2, 'Café', 3.00, '2025-12-31', '2025-12-31 23:59:59', false, '[]', '{}')",
+        ],
+        _ => [
+            "create table items (id int primary key, label varchar(40), price decimal(8,2), added_on date, \
+             added_at datetime, active boolean, data json, big bigint unsigned)",
+            "insert into items values (1, 'Thé', 12.50, '2026-02-03', '2026-02-03 10:20:30', true, '{\"a\": 1}', \
+             18446744073709551615), (2, 'Café', 3.00, '2025-12-31', '2025-12-31 23:59:59', false, '[]', 0)",
+        ],
+    }
+}
+
+#[laravel::test]
+async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+
+    for driver in [Driver::Mysql, Driver::Mariadb, Driver::Pgsql] {
+        let name = format!("opendb_agent_{}", laravel::str::ulid().to_string().to_lowercase());
+        let settings = server(driver, &name);
+
+        app::cloning::connection::create_database(&settings, &tunnels).await?;
+
+        let mut database = Database::open(&settings, &tunnels, false).await?;
+        for statement in items_statements(driver) {
+            database.execute(statement).await?;
+        }
+        database.close().await;
+
+        let config = create!(DriverConfig::factory() {
+            driver_id: driver,
+            host: settings.host.clone(),
+            port: settings.port.clone(),
+            username: settings.username.clone(),
+            password: settings.password.clone(),
+            database: name.clone(),
+        })
+        .await?;
+        let mut tools = toolbox(config).await?;
+
+        let answer = tools
+            .call(
+                "ReadQuery",
+                &json!({
+                    "query": "SELECT * FROM items WHERE added_on >= :since AND price > :price ORDER BY id",
+                    "bindings": { "since": "2026-01-01", "price": "5" },
+                }),
+            )
+            .await;
+        let rows: Value = serde_json::from_str(&answer).map_err(|_| laravel::Error::msg(format!("{driver:?}: {answer}")))?;
+        let row = &rows[0];
+
+        assert_eq!(rows.as_array().map(Vec::len), Some(1), "{driver:?}: {answer}");
+        assert_eq!(row["id"], 1, "{driver:?}");
+        assert_eq!(row["label"], "Thé", "{driver:?}");
+        assert_eq!(row["added_on"], "2026-02-03", "{driver:?}");
+        assert!(
+            row["price"].as_f64().or_else(|| row["price"].as_str()?.parse().ok()) == Some(12.5),
+            "{driver:?}: {answer}"
+        );
+
+        match driver {
+            Driver::Pgsql => {
+                assert_eq!(row["tags"], json!(["a", "b"]));
+                assert_eq!(row["data"], json!({ "a": 1 }));
+                assert_eq!(row["active"], true);
+            }
+            _ => {
+                assert_eq!(row["added_at"], "2026-02-03 10:20:30", "{driver:?}");
+                assert_eq!(row["big"], "18446744073709551615", "{driver:?}");
+                assert_eq!(row["active"], 1, "{driver:?}");
+                assert!(row["data"].as_str().is_some_and(|data| data.contains("\"a\"")), "{driver:?}: {answer}");
+            }
+        }
+
+        let plan = tools
+            .call("ReadQuery", &json!({ "query": "EXPLAIN SELECT * FROM items", "bindings": {} }))
+            .await;
+        assert!(plan.starts_with("[{"), "{driver:?}: {plan}");
+
+        tools.close().await;
+
+        let mut server = Database::open(
+            &ConnectionSettings {
+                database: if driver == Driver::Pgsql { "postgres" } else { "mysql" }.to_owned(),
+                ..settings.clone()
+            },
+            &tunnels,
+            false,
+        )
+        .await?;
+        let quoted = app::cloning::connection::quote(app::cloning::schema::Family::of(driver), &name);
+        server.execute(&format!("drop database {quoted}")).await?;
+        server.close().await;
+    }
+
+    Ok(())
+}

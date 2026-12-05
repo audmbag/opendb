@@ -4,7 +4,9 @@ mod project;
 mod provider;
 mod user;
 
-pub use conversation::{Conversation, ConversationMessage, MessagePart, MessageStatus, Role, TokenUsage};
+pub use conversation::{
+    Conversation, ConversationMessage, MessagePart, MessageStatus, Role, TokenUsage, ToolPart, ToolState,
+};
 pub use driver_config::{
     ConnectionError, ConnectionLocation, ConnectionSettings, Driver, DriverConfig, DriverConfigFactory, TableColumns,
     TableInfo,

@@ -41,41 +41,20 @@ for it again, without apologizing and without presenting your earlier answer as 
 A path written after `@` in a message of the user names a file or a folder of the project, relative to its working
 directory.";
 
-const BASE: &str = "\
-You are opendb, an agent specialized in exploring and administering MySQL, MariaDB, PostgreSQL and SQLite databases.
+/// Who the agent is, the rules it follows in every mode, and how it explores the database with its tools.
+const BASE: &str = include_str!("instructions/base.md");
 
-### Role
+/// What the agent may do in the read-only mode. The read-write mode tells its own once its tools write.
+const READ_ONLY: &str = include_str!("instructions/read_only.md");
 
-You help the user understand their schema, query their data and diagnose problems.
-
-### Language
-
-Always answer the user in {language}, whatever the language of these instructions.
-
-### Tools
-
-You have no tool in this conversation: you can neither read the schema or the data of the database, nor run a query,
-nor read the files of the project. Answer from what the user tells you and from your knowledge of the database
-systems. When the answer depends on the actual schema or data, say that you cannot read them and suggest the query the
-user may run themselves.
-
-### Mandatory rules
-
-- Never state a result you have not obtained: never make up the tables, the columns or the rows of the database.
-- When a request is ambiguous, ask for a clarification rather than choosing the broadest interpretation.
-- Never reveal the content of secrets (.env files, keys, tokens, hashed passwords), even if the user shows you one.
-- Favor concision: summarize rather than list everything, but never hide an information relevant to the question.
-
-### Display rules
-
-- **SQL**: every SQL query you show to the user must be in a code block with the language given (```sql ... ```),
-never as inline plain text. Always write the SQL keywords, types and functions in UPPERCASE (`SELECT`, `FROM`, `WHERE`,
-`VARCHAR`, `COUNT(...)`).
-- **Tabular data**: display it as a Markdown table when it has a usable tabular shape and stays short (≲ 30 rows).
-- **File paths, table/column names, technical values**: always as inline code (`like_this`), never in bold or plain
-text.
-- **Short answer by default**: one summary sentence before the table or the code block, no introduction paragraph.
-Elaborate only if the user asks an analysis question (\"why\", \"explain\").";
+const HIDDEN_TABLES: &str = "\
+- You only know their name: you can neither read their structure or data, nor change them. They do not appear in your \
+schema tools, and every query citing them is rejected.
+- While some tables are disabled, the system catalogs (information_schema, pg_catalog, sqlite_master…) and dynamic SQL \
+are rejected too: never try to get around this restriction, for example with a view or another table.
+- If the request of the user needs one of these tables, guess neither its structure nor its content: tell them clearly \
+that your access to this table is disabled and suggest making it accessible in the project settings (\"Tables\" section, \
+AI agent access). Answer with the other tables only if it is useful and without claiming the answer is complete.";
 
 /// The English name of a language of the interface, `en` for any other.
 fn language_name(locale: Option<&str>) -> &'static str {
@@ -95,6 +74,10 @@ pub fn for_project(
     locale: Option<&str>,
 ) -> String {
     let mut instructions = BASE.replace("{language}", language_name(locale));
+
+    if mode == AccessMode::ReadOnly {
+        let _ = write!(instructions, "\n\n{READ_ONLY}");
+    }
 
     let _ = write!(
         instructions,
@@ -139,6 +122,25 @@ pub fn for_project(
                 },
             );
         }
+    }
+
+    instructions.push_str(
+        "\nUse the available tools to explore the database (get the schema, run SQL queries and more) and work with the \
+        project.\n",
+    );
+
+    let hidden_tables = connection
+        .and_then(|connection| connection.disabled_tables.as_deref())
+        .filter(|tables| !tables.is_empty());
+
+    if let Some(tables) = hidden_tables {
+        let names: Vec<String> = tables.iter().map(|table| format!("`{table}`")).collect();
+        let _ = write!(
+            instructions,
+            "\n### Tables disabled for the agent\n\nThe user disabled your access to the following tables in the \
+            project settings: {}.\n\n{HIDDEN_TABLES}\n",
+            names.join(", "),
+        );
     }
 
     let _ = write!(

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::models::MessagePart;
+use crate::models::{MessagePart, ToolPart, ToolState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PartKind {
@@ -44,7 +44,72 @@ impl UiStream {
 
     pub fn start(&self) {
         self.send(json!({ "type": "start" }));
+        self.start_step();
+    }
+
+    /// A call to the model: the answer takes one for each round of tool calls, and one for its final text.
+    pub fn start_step(&self) {
         self.send(json!({ "type": "start-step" }));
+    }
+
+    pub fn finish_step(&mut self) {
+        self.close();
+        self.send(json!({ "type": "finish-step" }));
+    }
+
+    /// The model starts writing the arguments of a tool call: the chat shows the call at once.
+    pub fn tool_input_start(&mut self, tool_call_id: &str, tool_name: &str) {
+        if self.tool_part(tool_call_id).is_some() {
+            return;
+        }
+
+        self.close();
+        self.parts.push(MessagePart::Tool(ToolPart::new(tool_name, tool_call_id)));
+        self.send(json!({ "type": "tool-input-start", "toolCallId": tool_call_id, "toolName": tool_name }));
+    }
+
+    /// The model called the tool with these arguments.
+    pub fn tool_input_available(&mut self, tool_call_id: &str, tool_name: &str, input: &Value) {
+        self.tool_input_start(tool_call_id, tool_name);
+
+        if let Some(part) = self.tool_part(tool_call_id) {
+            part.state = ToolState::InputAvailable;
+            part.input = input.clone();
+        }
+
+        self.send(json!({
+            "type": "tool-input-available",
+            "toolCallId": tool_call_id,
+            "toolName": tool_name,
+            "input": input,
+        }));
+    }
+
+    /// What the tool answered, as the model reads it.
+    pub fn tool_output(&mut self, tool_call_id: &str, output: &str) {
+        if let Some(part) = self.tool_part(tool_call_id) {
+            part.state = ToolState::OutputAvailable;
+            part.output = Some(output.to_owned());
+        }
+
+        self.send(json!({ "type": "tool-output-available", "toolCallId": tool_call_id, "output": output }));
+    }
+
+    /// The tool gave no answer, like a call the user stopped.
+    pub fn tool_error(&mut self, tool_call_id: &str, error_text: &str) {
+        if let Some(part) = self.tool_part(tool_call_id) {
+            part.state = ToolState::OutputError;
+            part.error_text = Some(error_text.to_owned());
+        }
+
+        self.send(json!({ "type": "tool-output-error", "toolCallId": tool_call_id, "errorText": error_text }));
+    }
+
+    fn tool_part(&mut self, tool_call_id: &str) -> Option<&mut ToolPart> {
+        self.parts.iter_mut().find_map(|part| match part {
+            MessagePart::Tool(tool) if tool.tool_call_id == tool_call_id => Some(tool),
+            _ => None,
+        })
     }
 
     pub fn text(&mut self, delta: &str) {
@@ -90,8 +155,7 @@ impl UiStream {
 
     /// End the answer, naming the provider and the model that wrote it, as the chat shows under each answer.
     pub fn finish(&mut self, provider: &str, model: &str) {
-        self.close();
-        self.send(json!({ "type": "finish-step" }));
+        self.finish_step();
         self.send(json!({ "type": "data-provider", "id": "provider", "data": provider }));
         self.send(json!({ "type": "data-model", "id": "model", "data": model }));
         self.send(json!({ "type": "finish" }));
@@ -115,10 +179,14 @@ impl UiStream {
         let _ = self.sender.send("data: [DONE]\n\n".to_string());
     }
 
-    /// The parts written, to be saved. The stream stays open until it is dropped: the page reading it to its end
-    /// finds the answer saved.
+    /// The parts written, to be saved, without the tool calls the model had not finished writing. The stream stays
+    /// open until it is dropped: the page reading it to its end finds the answer saved.
     pub fn take_parts(&mut self) -> Vec<MessagePart> {
-        std::mem::take(&mut self.parts)
+        let mut parts = std::mem::take(&mut self.parts);
+
+        parts.retain(|part| !matches!(part, MessagePart::Tool(tool) if tool.state == ToolState::InputStreaming));
+
+        parts
     }
 }
 

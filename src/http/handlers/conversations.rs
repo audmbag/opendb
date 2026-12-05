@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use crate::ai::answers::Answers;
 use crate::ai::instructions::AccessMode;
 use crate::ai::target::Effort;
+use crate::ai::tools::Toolbox;
 use crate::ai::turn::Turn;
 use crate::ai::ui_stream::UiStream;
 use crate::ai::{instructions, title};
@@ -27,6 +28,8 @@ use crate::models::{
     Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, ProjectStatus, Provider,
     Role, User,
 };
+use crate::ssh::Tunnels;
+use crate::tables::Schemas;
 
 /// The conversations of the user in the project, the last started first.
 pub async fn index(project: Project, Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Value>> {
@@ -213,6 +216,8 @@ pub async fn chat(
     conversation: Conversation,
     Authenticated(user): Authenticated<User>,
     answers: Inject<Answers>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
     Valid(input): Valid<ChatInput>,
 ) -> laravel::Result<Streamed> {
     let conversation = owned(conversation, &user)?;
@@ -250,14 +255,16 @@ pub async fn chat(
         .await?;
     }
 
+    let access_mode = input.access_mode.unwrap_or_default();
     let turn = Turn {
         instructions: instructions::for_project(
             &project,
             connection.as_ref(),
             &user,
-            input.access_mode.unwrap_or_default(),
+            access_mode,
             input.locale.as_deref(),
         ),
+        toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into()),
         conversation,
         provider,
         model: input.model,
