@@ -1,3 +1,4 @@
+pub mod ai;
 mod app;
 pub mod cloning;
 pub mod config;

@@ -2937,5 +2937,6 @@
     "validation.uppercase": "Le :attribute doit être en majuscule.",
     "validation.url": "Le :attribute doit être une URL valide.",
     "validation.uuid": "Le :attribute doit être un UUID valide.",
-    "tables.filters.title": "Filtres"
+    "tables.filters.title": "Filtres",
+    "settings.providers.messages.no_models": "Le fournisseur :provider ne propose aucun modèle : installez-en un, puis reconnectez-le."
 }

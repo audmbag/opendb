@@ -14,6 +14,8 @@ export default defineConfig({
             'resources/js/components/ui/**',
             'resources/js/components/reui/**',
             'resources/js/components/ai-elements/**',
+            // A helper of the diceui registry, kept as it comes.
+            'resources/js/components/visually-hidden-input.tsx',
         ],
         options: { denyWarnings: true, typeAware: true, typeCheck: true },
     },

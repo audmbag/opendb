@@ -1,5 +1,5 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
+import { BrainIcon, InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -8,13 +8,14 @@ import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components
 const GeneralSettings = lazy(() => import('../components/settings/general-settings'));
 const ShortcutsSettings = lazy(() => import('../components/settings/shortcuts-settings'));
 const AccountSettings = lazy(() => import('../components/settings/account-settings'));
+const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
 const AboutSettings = lazy(() => import('../components/settings/about-settings'));
 
 const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
  * The sections of the settings, their name and group being keys of lang/{locale}.json. The settings of the agent, of
- * the exports, of MCP, of the AI providers, of the mail, the usage, the users and the roles come with their features.
+ * the exports, of MCP, of the mail, the usage, the users and the roles come with their features.
  */
 const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
     {
@@ -37,6 +38,13 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: UserIcon,
         component: lazyPage(<AccountSettings />),
         group: 'settings.nav.groups.user',
+    },
+    {
+        value: 'models',
+        name: 'settings.nav.models',
+        icon: BrainIcon,
+        component: lazyPage(<ModelsSettings />),
+        group: 'settings.nav.groups.server',
     },
     {
         value: 'about',

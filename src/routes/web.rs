@@ -3,8 +3,8 @@ use laravel::http::middleware::{PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, cloning, driver_config, file_tree, home, project, project_home, project_settings, session, settings,
-    tables,
+    agent_tables, cloning, driver_config, file_tree, home, project, project_home, project_settings, providers, session,
+    settings, tables,
 };
 
 pub fn routes(route: &mut Router) {
@@ -21,6 +21,14 @@ pub fn routes(route: &mut Router) {
         route.prefix("/settings").group(|route| {
             route.put("/account", settings::update_account);
             route.get("/about", settings::about);
+        });
+
+        route.prefix("/providers").group(|route| {
+            route.get("/", providers::index);
+            route.post("/", providers::store);
+            route.patch("/{provider}", providers::connect);
+            route.delete("/{provider}", providers::disconnect);
+            route.post("/toggle-model/{provider}", providers::toggle_model);
         });
 
         route.prefix("/helpers").group(|route| {
