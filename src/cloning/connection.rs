@@ -59,6 +59,15 @@ impl Database {
         }
     }
 
+    pub fn driver(&self) -> Driver {
+        match self {
+            Self::Mysql { mariadb: true, .. } => Driver::Mariadb,
+            Self::Mysql { .. } => Driver::Mysql,
+            Self::Postgres(_) => Driver::Pgsql,
+            Self::Sqlite(_) => Driver::Sqlite,
+        }
+    }
+
     /// Run statements without parameters, such as those that create a table.
     pub async fn execute(&mut self, sql: &str) -> Result<(), sqlx::Error> {
         let sql = sqlx::AssertSqlSafe(sql.to_owned());

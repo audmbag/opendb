@@ -123,7 +123,7 @@ pub async fn results(
     per_page: usize,
     sort: Option<(&str, Direction)>,
 ) -> Result<ResultsPage, ArtifactError> {
-    let query = SelectQuery::of(arguments, hidden_tables)?;
+    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?;
     let database = &mut browser.database;
 
     Ok(ResultsPage {
@@ -144,7 +144,7 @@ pub async fn csv(
     hidden_tables: &[String],
     sort: Option<(&str, Direction)>,
 ) -> Result<String, ArtifactError> {
-    let query = SelectQuery::of(arguments, hidden_tables)?;
+    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?;
     let database = &mut browser.database;
     let columns = query.columns(database).await?;
     let rows = query.rows(database, MAX_CSV_ROWS, 0, sort).await?;
@@ -241,7 +241,7 @@ pub async fn kpis(browser: &mut Browser, arguments: &Json, hidden_tables: &[Stri
             error: None,
         };
 
-        let value = match SelectQuery::of(&kpi, hidden_tables) {
+        let value = match SelectQuery::of(&kpi, hidden_tables, browser.database.driver()) {
             Ok(query) => query.rows(&mut browser.database, 2, 0, None).await,
             Err(error) => Err(error),
         };
@@ -272,7 +272,7 @@ pub async fn chart(
     arguments: &Json,
     hidden_tables: &[String],
 ) -> Result<ChartPoints, ArtifactError> {
-    let query = SelectQuery::of(arguments, hidden_tables)?;
+    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?;
     let mut rows = query.rows(&mut browser.database, MAX_POINTS + 1, 0, None).await?;
     let truncated = rows.len() > MAX_POINTS;
 

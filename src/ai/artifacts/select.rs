@@ -7,6 +7,7 @@ use crate::ai::artifacts::ArtifactError;
 use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::{guards, statement};
 use crate::cloning::connection::{Database, quote};
+use crate::models::Driver;
 use crate::tables::rows::JsonRow;
 use crate::tables::view::Direction;
 
@@ -16,21 +17,27 @@ pub struct SelectQuery {
 
 impl SelectQuery {
     /// Only a single SELECT that reaches no table hidden from the agent passes, its bindings matching its placeholders.
-    pub fn new(sql: &str, bindings: Option<&Value>, hidden_tables: &[String]) -> Result<Self, ArtifactError> {
-        guards::assert_select(sql).map_err(ArtifactError::Text)?;
+    pub fn new(
+        sql: &str,
+        bindings: Option<&Value>,
+        hidden_tables: &[String],
+        driver: Driver,
+    ) -> Result<Self, ArtifactError> {
+        let query = BoundQuery::new(sql, bindings).map_err(ArtifactError::Text)?;
+
+        guards::assert_select(&query, driver).map_err(ArtifactError::Text)?;
         guards::assert_query_allowed(sql, hidden_tables).map_err(ArtifactError::Text)?;
 
-        Ok(Self {
-            query: BoundQuery::new(sql, bindings).map_err(ArtifactError::Text)?,
-        })
+        Ok(Self { query })
     }
 
     /// The query of the arguments of a tool call, in `query` and `bindings`.
-    pub fn of(arguments: &Value, hidden_tables: &[String]) -> Result<Self, ArtifactError> {
+    pub fn of(arguments: &Value, hidden_tables: &[String], driver: Driver) -> Result<Self, ArtifactError> {
         Self::new(
             arguments["query"].as_str().unwrap_or_default(),
             arguments.get("bindings"),
             hidden_tables,
+            driver,
         )
     }
 

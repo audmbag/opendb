@@ -16,7 +16,7 @@ use crate::ai::instructions::AccessMode;
 use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::english::message;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
-use crate::models::DriverConfig;
+use crate::models::{Driver, DriverConfig};
 use crate::ssh::Tunnels;
 use crate::tables::structure::{self, TableOutline};
 use crate::tables::{Browser, Schemas};
@@ -25,6 +25,8 @@ use crate::tables::{Browser, Schemas};
 /// section of their settings.
 pub const MAX_STEPS: usize = 15;
 pub const MAX_ROWS: usize = 200;
+
+const NO_DATABASE: &str = "The project has no database to connect to.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentTool {
@@ -306,6 +308,10 @@ impl Toolbox {
             .map_or(&[], Vec::as_slice)
     }
 
+    fn driver(&self) -> Result<Driver, String> {
+        Ok(self.config.as_ref().ok_or(NO_DATABASE)?.driver_id)
+    }
+
     /// Run the tool the model called, and give the text it answers, or the reason it failed.
     pub async fn call(&mut self, name: &str, arguments: &Value) -> String {
         let arguments = match arguments {
@@ -335,10 +341,7 @@ impl Toolbox {
     /// a table made since the agent last looked shows up.
     async fn browser(&mut self) -> Result<&mut Browser, String> {
         if self.browser.is_none() {
-            let config = self
-                .config
-                .as_ref()
-                .ok_or("The project has no database to connect to.")?;
+            let config = self.config.as_ref().ok_or(NO_DATABASE)?;
             let browser = Browser::open(config, &self.tunnels, &self.schemas, true)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -356,10 +359,11 @@ impl Toolbox {
     async fn read_query(&mut self, arguments: &Value) -> Result<String, String> {
         let sql = arguments["query"].as_str().unwrap_or_default().trim();
 
-        guards::assert_read_only(sql)?;
+        let query = BoundQuery::new(sql, arguments.get("bindings"))?;
+
+        guards::assert_read_only(&query, self.driver()?)?;
         guards::assert_query_allowed(sql, self.hidden_tables())?;
 
-        let query = BoundQuery::new(sql, arguments.get("bindings"))?;
         let browser = self.browser().await?;
         let read = statement::read_only(&mut browser.database, &query, MAX_ROWS).await?;
 
@@ -445,7 +449,7 @@ impl Toolbox {
 
     async fn show_query_results(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
         let hidden_tables = self.hidden_tables().to_vec();
-        let query = SelectQuery::of(arguments, &hidden_tables)?;
+        let query = SelectQuery::of(arguments, &hidden_tables, self.driver().map_err(ArtifactError::Text)?)?;
         let database = &mut self.browser().await.map_err(ArtifactError::Text)?.database;
 
         Ok(json!({
@@ -484,7 +488,7 @@ impl Toolbox {
                 )));
             }
 
-            SelectQuery::of(kpi, &hidden_tables)?;
+            SelectQuery::of(kpi, &hidden_tables, self.driver().map_err(ArtifactError::Text)?)?;
             labels.push(label.to_owned());
         }
 
@@ -493,7 +497,7 @@ impl Toolbox {
 
     async fn show_chart(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
         let hidden_tables = self.hidden_tables().to_vec();
-        let query = SelectQuery::of(arguments, &hidden_tables)?;
+        let query = SelectQuery::of(arguments, &hidden_tables, self.driver().map_err(ArtifactError::Text)?)?;
         let chart_type = arguments["chartType"].as_str().unwrap_or_default();
         let x_column = arguments["xColumn"].as_str().unwrap_or_default();
         let y_columns: Vec<&str> = match &arguments["yColumns"] {
