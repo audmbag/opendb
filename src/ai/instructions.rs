@@ -3,7 +3,43 @@
 
 use std::fmt::Write as _;
 
+use laravel::prelude::Enum;
+use serde::{Deserialize, Serialize};
+
 use crate::models::{Driver, DriverConfig, Project, User};
+
+/// What the user lets the agent do on the database. The agent never does more than the user: until the privileges
+/// exist, every user may change the database, so may the agent when asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessMode {
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+impl AccessMode {
+    fn label(self) -> &'static str {
+        match self {
+            AccessMode::ReadOnly => "Read-only",
+            AccessMode::ReadWrite => "Read-write",
+        }
+    }
+}
+
+const EXECUTION_CONTEXT: &str = "\
+The user chooses the mode and can change it at any time, even in the middle of a conversation. The active mode given
+above is the only one that counts for this answer:
+
+- Earlier messages of this conversation may have been written in another mode. What they say about the mode, or about
+a tool that was missing or refused then, was true at that time and may no longer be: never rely on it to refuse or to
+accept an action now.
+- If an action was refused earlier because of the mode and the active mode now allows it, do it as soon as the user asks
+for it again, without apologizing and without presenting your earlier answer as a mistake.
+- If the active mode no longer allows an action done earlier in the conversation, say that the mode changed since.
+
+A path written after `@` in a message of the user names a file or a folder of the project, relative to its working
+directory.";
 
 const BASE: &str = "\
 You are opendb, an agent specialized in exploring and administering MySQL, MariaDB, PostgreSQL and SQLite databases.
@@ -49,9 +85,23 @@ fn language_name(locale: Option<&str>) -> &'static str {
     }
 }
 
-/// The instructions of the agent working on the project for the user, in the language of their interface.
-pub fn for_project(project: &Project, connection: Option<&DriverConfig>, user: &User, locale: Option<&str>) -> String {
+/// The instructions of the agent working on the project for the user, in the mode they chose and in the language of
+/// their interface.
+pub fn for_project(
+    project: &Project,
+    connection: Option<&DriverConfig>,
+    user: &User,
+    mode: AccessMode,
+    locale: Option<&str>,
+) -> String {
     let mut instructions = BASE.replace("{language}", language_name(locale));
+
+    let _ = write!(
+        instructions,
+        "\n\n### Execution context\n\n- Active mode: {}\n- Working directory: {}\n\n{EXECUTION_CONTEXT}",
+        mode.label(),
+        project.path,
+    );
 
     let _ = write!(
         instructions,

@@ -2,7 +2,7 @@
 //! history. The history is read from the database, never from the page.
 
 use genai::Client;
-use genai::chat::{ChatMessage, ChatRequest, ChatStreamEvent};
+use genai::chat::{ChatMessage, ChatRequest, ChatStreamEvent, ContentPart, MessageContent};
 use laravel::db::Json;
 use laravel::model::create;
 use laravel::stream::StreamExt;
@@ -11,7 +11,7 @@ use crate::ai::answers::Running;
 use crate::ai::failure;
 use crate::ai::target::Effort;
 use crate::ai::ui_stream::UiStream;
-use crate::models::{Conversation, ConversationMessage, MessageStatus, Provider, Role, TokenUsage};
+use crate::models::{Conversation, ConversationMessage, MessagePart, MessageStatus, Provider, Role, TokenUsage};
 
 pub struct Turn {
     pub conversation: Conversation,
@@ -104,10 +104,11 @@ impl Turn {
     }
 }
 
-/// The conversation as the model reads it. A message without text, such as an answer stopped before its first word,
-/// is left out, and the messages of a same role following each other are joined: some providers refuse both.
+/// The conversation as the model reads it, a message of the user with the files joined to it. A message without text,
+/// such as an answer stopped before its first word, is left out, and the messages of a same role following each other
+/// are joined: some providers refuse both.
 pub fn history(messages: &[ConversationMessage]) -> Vec<ChatMessage> {
-    let mut turns: Vec<(Role, String)> = Vec::new();
+    let mut turns: Vec<(Role, String, Vec<ContentPart>)> = Vec::new();
 
     for message in messages {
         let text = message.text();
@@ -116,20 +117,44 @@ pub fn history(messages: &[ConversationMessage]) -> Vec<ChatMessage> {
             continue;
         }
 
+        let files = message.parts.iter().filter_map(file_content);
+
         match turns.last_mut() {
-            Some((role, joined)) if *role == message.role => {
+            Some((role, joined, joined_files)) if *role == message.role => {
                 joined.push_str("\n\n");
                 joined.push_str(&text);
+                joined_files.extend(files);
             }
-            _ => turns.push((message.role, text)),
+            _ => turns.push((message.role, text, files.collect())),
         }
     }
 
     turns
         .into_iter()
-        .map(|(role, text)| match role {
-            Role::User => ChatMessage::user(text),
+        .map(|(role, text, files)| match role {
+            Role::User if files.is_empty() => ChatMessage::user(text),
+            Role::User => ChatMessage::user(MessageContent::from_parts(
+                std::iter::once(ContentPart::from_text(text))
+                    .chain(files)
+                    .collect::<Vec<_>>(),
+            )),
             Role::Assistant => ChatMessage::assistant(text),
         })
         .collect()
+}
+
+/// A file joined to a message, as the provider receives it: a provider that cannot read its type skips or refuses it.
+fn file_content(part: &MessagePart) -> Option<ContentPart> {
+    let MessagePart::File {
+        media_type, filename, ..
+    } = part
+    else {
+        return None;
+    };
+
+    Some(ContentPart::from_binary_base64(
+        media_type.clone(),
+        part.base64_content()?,
+        filename.clone(),
+    ))
 }

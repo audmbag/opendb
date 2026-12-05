@@ -1,8 +1,10 @@
-import type { ChatStatus, DataUIPart, TextUIPart, UIMessage as AiUIMessage } from 'ai';
+import type { ChatStatus, DataUIPart, FileUIPart, TextUIPart, UIMessage as AiUIMessage } from 'ai';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CheckIcon, CircleStopIcon, CopyIcon, RefreshCcwIcon } from 'lucide-react';
 import { memo, useCallback, useState } from 'react';
+import AttachmentItem from '@/components/ai/attachment-item';
 import { markdownTableComponents } from '@/components/ai/markdown-table';
+import { Attachments } from '@/components/ai-elements/attachments';
 import {
     Message,
     MessageAction,
@@ -17,6 +19,10 @@ import { cn } from '@/lib/utils';
 type Props = {
     message: AiUIMessage;
     messageIndex: number;
+    /**
+     * The files the user joined to the message.
+     */
+    attachments: FileUIPart[];
     part: TextUIPart;
     status: ChatStatus;
     isLast?: boolean;
@@ -65,11 +71,12 @@ const CopyAction = memo(({ content }: { content: string }) => {
 });
 
 /**
- * A text of a message, with the actions on it once written. The attached files and the artifacts of the tools come
- * with the conversations and the tools of the agent.
+ * A text of a message, after the files joined to it, with the actions on it once written. The artifacts of the tools
+ * come with the tools of the agent.
  */
 const UIMessage = ({
     message,
+    attachments,
     part,
     status,
     isLast,
@@ -85,6 +92,20 @@ const UIMessage = ({
 
     return (
         <Message from={message.role} className={cn('group', { 'mt-8': messageIndex === 0 })}>
+            {attachments.length > 0 && (
+                <Attachments variant="grid">
+                    {attachments.map((attachment, index) => (
+                        <AttachmentItem
+                            // The URL holds the whole file: the position names it.
+                            key={`${message.id}-file-${index}`}
+                            attachment={{
+                                ...attachment,
+                                id: attachment.filename ?? `${message.id}-file-${index}`,
+                            }}
+                        />
+                    ))}
+                </Attachments>
+            )}
             {/* An answer spans the whole message, so that its tables do too, whatever the length of its text. */}
             <MessageContent className={cn({ 'w-full': message.role === 'assistant' })}>
                 {/* MessageResponse redraws only for a new text: the key redraws it for a new syntax theme. */}

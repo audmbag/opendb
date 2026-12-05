@@ -1,5 +1,6 @@
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
+use serde_json::json;
 
 use crate::models::User;
 
@@ -13,9 +14,14 @@ impl inertia::Middleware for HandleInertiaRequests {
             None => false,
         };
 
+        // Until the privileges exist, every user may do everything, as the root does.
+        let privileges = user
+            .as_ref()
+            .map(|_| json!({ "root": true, "global": [], "project": null }));
+
         Ok(props! {
             name => laravel::config().app.name.clone(),
-            auth => props! { user => user, defaultPassword => default_password },
+            auth => props! { user => user, defaultPassword => default_password, privileges => privileges },
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
         })
     }

@@ -12,6 +12,7 @@ name = "app"
 [dependencies]
 fake = "5.1"
 genai = "0.7"
+ignore = "0.4"
 laravel-rust = { version = "0.1", features = [
     "database-mysql",
     "database-postgres",

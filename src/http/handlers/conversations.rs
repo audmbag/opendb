@@ -17,6 +17,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::ai::answers::Answers;
+use crate::ai::instructions::AccessMode;
 use crate::ai::target::Effort;
 use crate::ai::turn::Turn;
 use crate::ai::ui_stream::UiStream;
@@ -168,7 +169,7 @@ pub async fn show(
     Ok(Json(json!({ "conversation": conversation })))
 }
 
-/// A message of the chat of the page: only its role and its text are read.
+/// A message of the chat of the page: only its role, its text and the files joined to it are read.
 #[laravel::input]
 pub struct UiMessageInput {
     #[validate(required, one_of("system", "user", "assistant"))]
@@ -190,8 +191,13 @@ pub struct ChatInput {
     pub model: String,
     #[serde(default)]
     pub effort: Effort,
+    pub access_mode: Option<AccessMode>,
     pub locale: Option<String>,
 }
+
+/// The most files a message may join, and the largest of them, as the prompt of the page allows.
+const MAX_ATTACHMENTS: usize = 3;
+const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "kebab-case")]
@@ -217,15 +223,17 @@ pub async fn chat(
         .first()
         .await?;
 
-    let user_messages: Vec<String> = input
-        .messages
-        .iter()
-        .filter(|message| message.role == "user")
-        .map(|message| text_of(&message.parts))
-        .collect();
-    let Some(text) = user_messages.last().filter(|text| !text.trim().is_empty()).cloned() else {
+    let user_messages: Vec<&UiMessageInput> = input.messages.iter().filter(|message| message.role == "user").collect();
+    let Some(last_message) = user_messages.last() else {
         invalid!(messages => "validation.required");
     };
+    let text = text_of(&last_message.parts);
+
+    if text.trim().is_empty() {
+        invalid!(messages => "validation.required");
+    }
+
+    let files = files_of(&last_message.parts)?;
 
     let answers: Arc<Answers> = answers.into();
     let running = answers.start(conversation.id, project.id, user.id).await;
@@ -237,13 +245,19 @@ pub async fn chat(
         create!(ConversationMessage {
             conversation_id: conversation.id,
             role: Role::User,
-            parts: JsonColumn(vec![MessagePart::Text { text }]),
+            parts: JsonColumn(std::iter::once(MessagePart::Text { text }).chain(files).collect()),
         })
         .await?;
     }
 
     let turn = Turn {
-        instructions: instructions::for_project(&project, connection.as_ref(), &user, input.locale.as_deref()),
+        instructions: instructions::for_project(
+            &project,
+            connection.as_ref(),
+            &user,
+            input.access_mode.unwrap_or_default(),
+            input.locale.as_deref(),
+        ),
         conversation,
         provider,
         model: input.model,
@@ -273,6 +287,34 @@ fn text_of(parts: &[Value]) -> String {
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The files joined to a message of the page, their bytes in a `data:` URL: at most 3, of 10 MB each.
+fn files_of(parts: &[Value]) -> laravel::Result<Vec<MessagePart>> {
+    let Ok(files) = parts
+        .iter()
+        .filter(|part| part["type"] == "file")
+        .map(|part| serde_json::from_value::<MessagePart>(part.clone()))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        invalid!(messages => "validation.file");
+    };
+
+    if files.len() > MAX_ATTACHMENTS {
+        invalid!(messages => json!({ "key": "validation.max.array", "params": { "max": MAX_ATTACHMENTS } }).to_string());
+    }
+
+    for file in &files {
+        let Some(content) = file.base64_content() else {
+            invalid!(messages => "validation.file");
+        };
+
+        if content.len() / 4 * 3 > MAX_ATTACHMENT_BYTES {
+            invalid!(messages => json!({ "key": "validation.max.file", "params": { "max": MAX_ATTACHMENT_BYTES / 1024 } }).to_string());
+        }
+    }
+
+    Ok(files)
 }
 
 /// Forget everything answered after the given message of the user, so the agent answers it again. False when the

@@ -28,6 +28,20 @@ type StreamErrorData = {
 export const conversationUrl = (projectId: string, conversationId: string): string =>
     `/${projectId}/chat/${conversationId}`;
 
+/**
+ * The messages without the files joined before the last message of the user: the server reads them from the
+ * conversation it keeps, and sending them again would weigh on every message.
+ */
+const withoutEarlierFiles = (messages: UIMessage[]): UIMessage[] => {
+    const lastUserMessageIndex = messages.findLastIndex((message) => message.role === 'user');
+
+    return messages.map((message, index) =>
+        index === lastUserMessageIndex || !message.parts.some((part) => part.type === 'file')
+            ? message
+            : { ...message, parts: message.parts.filter((part) => part.type !== 'file') },
+    );
+};
+
 const useConversationMessage = (conversation: Conversation, initialMessages: UIMessage[]) => {
     const transport = useMemo(() => {
         return new DefaultChatTransport({
@@ -35,15 +49,19 @@ const useConversationMessage = (conversation: Conversation, initialMessages: UIM
             headers: () => ({ 'X-XSRF-TOKEN': xsrfToken() ?? '' }),
             // Read on every request, so retries use the current settings too.
             body: () => {
-                const { effort, selectedModel } = useAgentSettingsStore.getState();
+                const { accessMode, effort, selectedModel } = useAgentSettingsStore.getState();
 
                 return {
+                    access_mode: accessMode,
                     effort,
                     provider: selectedModel?.providerId ?? null,
                     model: selectedModel?.modelId ?? null,
                     locale: getLocale(),
                 };
             },
+            prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
+                body: { ...body, id, messages: withoutEarlierFiles(messages), trigger, messageId },
+            }),
         });
     }, [conversation.id]);
 

@@ -1,4 +1,5 @@
 import type { BaseModel } from '@/types/models/base-model';
+import type { SharedPrivileges } from '@/types/models/privilege';
 
 export interface User extends BaseModel<number> {
     name: string;
@@ -11,7 +12,8 @@ export interface User extends BaseModel<number> {
 export type SharedProps = {
     name: string;
     /**
-     * `defaultPassword`: whether the user still has the password every installation starts with.
+     * `defaultPassword`: whether the user still has the password every installation starts with, and `privileges` what
+     * they may do.
      */
-    auth: { user: User; defaultPassword: boolean };
+    auth: { user: User; defaultPassword: boolean; privileges: SharedPrivileges | null };
 };

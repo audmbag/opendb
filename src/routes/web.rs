@@ -1,10 +1,10 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::{PreventRequestForgery, Timeout};
+use laravel::http::middleware::{LimitBody, PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, cloning, conversations, driver_config, file_tree, home, project, project_home, project_settings,
-    providers, session, settings, tables,
+    agent_tables, cloning, conversations, driver_config, file_tree, home, project, project_files, project_home,
+    project_settings, providers, session, settings, tables,
 };
 
 pub fn routes(route: &mut Router) {
@@ -63,8 +63,12 @@ pub fn routes(route: &mut Router) {
 
         route.prefix("/conversations/{conversation}").group(|route| {
             route.get("/", conversations::show);
-            // An answer lasts as long as the model writes: it goes on once the page stops reading it.
-            route.post("/chat", conversations::chat).middleware(Timeout::none());
+            // An answer lasts as long as the model writes: it goes on once the page stops reading it. A message may join
+            // 3 files of 10 MB, sent in Base64.
+            route
+                .post("/chat", conversations::chat)
+                .middleware(Timeout::none())
+                .middleware(LimitBody::megabytes(48));
             route.post("/cancel", conversations::cancel);
         });
 
@@ -73,6 +77,7 @@ pub fn routes(route: &mut Router) {
             route.get("/conversations", conversations::index);
             route.post("/conversations", conversations::store);
             route.get("/chat/{conversation}", conversations::page);
+            route.get("/files", project_files::index);
             route.post("/disconnect", project_home::disconnect);
             route.get("/tables/{table?}", tables::index);
             route.get("/tables/{table}/rows", tables::rows);

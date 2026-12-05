@@ -301,3 +301,111 @@ async fn nobody_else_reads_a_conversation(app: Application) -> laravel::Result<(
 
     Ok(())
 }
+
+/// A pixel in PNG, as the prompt of the page joins it.
+const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+fn message_with_files(text: &str, count: usize) -> Value {
+    let files = (0..count).map(|index| {
+        json!({ "type": "file", "mediaType": "image/png", "filename": format!("pixel-{index}.png"), "url": PIXEL })
+    });
+
+    json!({
+        "id": "page-message",
+        "role": "user",
+        "parts": std::iter::once(json!({ "type": "text", "text": text })).chain(files).collect::<Vec<_>>(),
+    })
+}
+
+#[laravel::test]
+async fn the_files_joined_to_a_message_are_kept_and_read_by_the_model(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        text: vec!["Un pixel."],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (project, conversation) = conversation_of(&user).await?;
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({ "messages": [message_with_files("Que montre ce schéma ?", 1)], "provider": "fake", "model": MODEL }))
+        .await
+        .assert_ok();
+
+    let file = MessagePart::File {
+        media_type: "image/png".to_string(),
+        filename: Some("pixel-0.png".to_string()),
+        url: PIXEL.to_string(),
+    };
+    let messages = conversation.messages().await?;
+    assert_eq!(messages[0].text(), "Que montre ce schéma ?");
+    assert_eq!(messages[0].parts.0[1], file);
+
+    // The next message is sent without the files before it: the model reads them from the conversation.
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({ "messages": [user_message("Que montre ce schéma ?"), user_message("Et ensuite ?")], "provider": "fake", "model": MODEL }))
+        .await
+        .assert_ok();
+
+    let sent = &fake.streamed_requests()[1]["messages"][1]["content"];
+    assert_eq!(sent[0], json!({ "type": "text", "text": "Que montre ce schéma ?" }));
+    assert_eq!(sent[1]["image_url"]["url"], PIXEL);
+
+    app.get(format!("/{}/chat/{}", project.id, conversation.id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("initialMessages.0.parts.1.type", "file")
+        .equals("initialMessages.0.parts.1.mediaType", "image/png")
+        .equals("initialMessages.0.parts.1.filename", "pixel-0.png");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_message_joins_at_most_three_files(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script::default()).await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({ "messages": [message_with_files("Bonjour", 4)], "provider": "fake", "model": MODEL }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["messages"]);
+
+    assert_eq!(conversation.messages().await?.len(), 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_agent_is_told_the_access_mode_the_user_chose(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script::default()).await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+
+    for mode in [None, Some("read-write")] {
+        app.post(format!("/conversations/{}/chat", conversation.id))
+            .acting_as(&user)
+            .json(json!({ "messages": [user_message("Bonjour")], "provider": "fake", "model": MODEL, "access_mode": mode }))
+            .await
+            .assert_ok();
+    }
+
+    let system = |index: usize| {
+        fake.streamed_requests()[index]["messages"][0]["content"]
+            .as_str()
+            .map(String::from)
+    };
+    assert!(system(0).is_some_and(|system| system.contains("- Active mode: Read-only")));
+    assert!(system(1).is_some_and(|system| system.contains("- Active mode: Read-write")));
+
+    Ok(())
+}

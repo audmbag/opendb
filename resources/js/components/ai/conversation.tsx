@@ -1,4 +1,4 @@
-import type { DataUIPart } from 'ai';
+import type { DataUIPart, FileUIPart } from 'ai';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CircleStopIcon, RefreshCcwIcon } from 'lucide-react';
 import { useEffect } from 'react';
@@ -75,6 +75,7 @@ const Conversation = () => {
                         const canRetry =
                             status === 'ready' &&
                             (messageIndex === lastUserMessageIndex || (isLast && message.role === 'assistant'));
+                        const attachments = message.parts.filter((part) => part.type === 'file') as FileUIPart[];
                         const fromModel = message.parts.filter(
                             (part) => part.type === 'data-provider' || part.type === 'data-model',
                         ) as DataUIPart<{ [key: string]: string }>[];
@@ -91,6 +92,7 @@ const Conversation = () => {
                                     key={`${message.id}-${index}`}
                                     message={message}
                                     messageIndex={messageIndex}
+                                    attachments={attachments}
                                     part={part}
                                     status={status}
                                     isLast={isLast}
@@ -142,6 +144,7 @@ const Conversation = () => {
 
             <div className="w-full max-w-4xl">
                 <PromptInput
+                    suggestions={false}
                     className="[view-transition-name:prompt-input]"
                     onSubmit={submitPromptMessage}
                     loading={status === 'streaming' || status === 'submitted'}

@@ -139,7 +139,6 @@
     "ai.prompt.max_files": "Vous ne pouvez pas ajouter plus de :count fichiers à la fois.",
     "ai.prompt.no_matching_file": "Aucun fichier correspondant",
     "ai.prompt.placeholder": "Demandez n'importe quoi... (@ pour mentionner un fichier)",
-    "ai.prompt.placeholder_without_mentions": "Demandez n'importe quoi...",
     "ai.prompt.project_files": "Fichiers du projet",
     "ai.prompt.select_model": "Sélectionnez un modèle pour envoyer le message",
     "ai.prompt.send": "Envoyer le message",

@@ -64,6 +64,24 @@ pub enum MessagePart {
     Reasoning {
         text: String,
     },
+    /// A file the user joined to their message, its bytes in a `data:` URL.
+    File {
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+        url: String,
+    },
+}
+
+impl MessagePart {
+    /// The bytes of a joined file, in Base64, when its URL holds them.
+    pub fn base64_content(&self) -> Option<&str> {
+        match self {
+            MessagePart::File { url, .. } => url.strip_prefix("data:")?.split_once(";base64,").map(|(_, data)| data),
+            _ => None,
+        }
+    }
 }
 
 /// The tokens an answer cost, when the provider tells them.
@@ -96,7 +114,7 @@ impl ConversationMessage {
             .iter()
             .filter_map(|part| match part {
                 MessagePart::Text { text } => Some(text.as_str()),
-                MessagePart::Reasoning { .. } => None,
+                MessagePart::Reasoning { .. } | MessagePart::File { .. } => None,
             })
             .collect::<Vec<_>>()
             .join("\n\n")
