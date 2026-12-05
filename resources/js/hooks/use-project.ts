@@ -135,7 +135,15 @@ export type DriverConfigFormPayload = Pick<DriverConfigFormData, 'driver_id' | '
         id?: string;
         ssh?: SSHConfiguration;
         create_database_if_not_exists?: boolean;
+        /** The project whose saved secrets fill those left empty, on the same server. */
+        from_id?: string;
     };
+
+/**
+ * A secret left empty that the server may take from a saved connection: that of the project, or that of the source of
+ * a cloning.
+ */
+export type KeptSecrets = 'saved' | 'source';
 
 const SSH_DEFAULTS: SSHConfigFormData = {
     host: '',
@@ -186,6 +194,8 @@ const withTrustedKey = (payload: DriverConfigFormPayload, trustedKey?: string): 
 type ProjectDriverConfigProps = Pick<ProjectInfoProps, 'onStart' | 'onFinish'> & {
     /** The form of the target of a cloning: no SSH tunnel, and a database that may be created. */
     cloning?: boolean;
+    /** The project whose saved connection the form changes, from its settings: the page has none of its secrets. */
+    savedProject?: Pick<Project, 'id' | 'driver_config'>;
 };
 
 /**
@@ -243,7 +253,7 @@ const getConnectionDefaults = (
     };
 };
 
-const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectDriverConfigProps) => {
+const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProject }: ProjectDriverConfigProps) => {
     const tempProject = useTempProjectStore((d) => d.tmpProject);
     const cloningDriverConfig = useTempProjectStore((d) => d.cloningDriverConfig);
 
@@ -256,11 +266,18 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
 
     const [testConnectionState, setTestConnectionState] = useState(CONNECTION_TEST_DEFAULT);
 
-    const { post, optimistic, errors } = useHttp<DriverConfigFormPayload | null, { driverConfig: DriverConfig }>(null);
+    const { post, put, optimistic, errors } = useHttp<
+        DriverConfigFormPayload | null,
+        { driverConfig: DriverConfig } | { message: string }
+    >(null);
 
     // The target of a cloning keeps what the user typed in it; at first, a new database next to the source.
     const defaults = useMemo<Partial<DriverConfig>>(() => {
         const source = tempProject?.driver_config;
+
+        if (savedProject) {
+            return { ...savedProject.driver_config };
+        }
 
         if (!cloning) {
             return { ...source };
@@ -277,7 +294,15 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
             database: cloneDatabaseName(source?.database ?? '', source?.driver_id ?? ''),
             create_database_if_not_exists: true,
         };
-    }, [cloning, cloningDriverConfig, tempProject?.driver_config]);
+    }, [cloning, cloningDriverConfig, savedProject, tempProject?.driver_config]);
+
+    // The secrets the server keeps when left empty: the page of a project, and a cloning from it, never holds them.
+    const fromId = savedProject?.id ?? (cloning ? tempProject?.id : undefined);
+    const keptSecrets: KeptSecrets | undefined = savedProject
+        ? 'saved'
+        : cloning && tempProject?.driver_config && !tempProject.driver_config.password
+          ? 'source'
+          : undefined;
 
     const [data, setFormData] = useState<DriverConfigFormData>(() => {
         const driverId = defaults.driver_id || DefaultDrivers.MYSQL;
@@ -307,8 +332,12 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
             database: data.database,
         };
 
-        if (defaults.id && !cloning) {
+        if (defaults.id && !cloning && !savedProject) {
             payload.id = String(defaults.id);
+        }
+
+        if (fromId) {
+            payload.from_id = fromId;
         }
 
         if (data.driver_id !== DefaultDrivers.SQLITE) {
@@ -327,7 +356,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
         }
 
         return payload;
-    }, [cloning, data, defaults.id]);
+    }, [cloning, data, defaults.id, fromId, savedProject]);
 
     const getCloningData = useCallback((): CloningDriverConfig => {
         const { id: _id, ssh: _ssh, ...payload } = getData();
@@ -337,6 +366,41 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
 
     const submit = useCallback(async () => {
         const formData = getData();
+
+        // The settings of a project save its connection in its place, once its database answers.
+        if (savedProject) {
+            const send = async (trustedKey?: string): Promise<{ message: string } | undefined> => {
+                let hostKey: string | undefined;
+
+                optimistic(() => withTrustedKey(formData, trustedKey));
+
+                const response = await put(`/projects/${savedProject.id}/settings/database`, {
+                    onStart: onStart,
+                    onFinish: onFinish,
+                    onError: (errors) => {
+                        if (errors.hostKey) {
+                            hostKey = errors.hostKey;
+                        } else if (errors.connectionFailed) {
+                            setTestConnectionState({
+                                success: false,
+                                triggered: true,
+                                message: errors.connectionFailed,
+                                willCreateDatabase: false,
+                            });
+                            toast.error(errors.connectionFailed);
+                        }
+                    },
+                }).catch(() => undefined);
+
+                if (hostKey && !trustedKey && (await trustHostKey(hostKey))) {
+                    return send(hostKey);
+                }
+
+                return response as { message: string } | undefined;
+            };
+
+            return send();
+        }
 
         const oldData = {
             database: tempProject?.driver_config?.database,
@@ -382,11 +446,11 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
                 return send(hostKey);
             }
 
-            return response;
+            return response as { driverConfig: DriverConfig } | undefined;
         };
 
         return send();
-    }, [getData, onFinish, onStart, optimistic, post, tempProject?.driver_config, tempProject?.id]);
+    }, [getData, onFinish, onStart, optimistic, post, put, savedProject, tempProject?.driver_config, tempProject?.id]);
 
     const handleTestConnection = useCallback(async () => {
         const run = async (trustedKey?: string): Promise<ConnectionTestResult | undefined> => {
@@ -459,6 +523,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false }: ProjectD
         testErrors,
         resetData,
         defaults,
+        keptSecrets,
     };
 };
 

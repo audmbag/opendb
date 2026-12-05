@@ -50,6 +50,17 @@ pub struct SshSettings {
     pub password: Option<String>,
 }
 
+impl SshSettings {
+    /// Whether both sign in to the same server as the same user, the same way: with the same key file for a key.
+    pub fn is_same_sign_in(&self, other: &SshSettings) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.port.unwrap_or(22) == other.port.unwrap_or(22)
+            && self.user == other.user
+            && self.auth == other.auth
+            && (self.auth != SshAuth::Key || self.id_file == other.id_file)
+    }
+}
+
 /// Why a tunnel could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub enum TunnelError {

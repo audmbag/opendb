@@ -4,7 +4,7 @@ use laravel::db::sqlx::mysql::MySqlConnectOptions;
 use laravel::db::sqlx::postgres::PgConnectOptions;
 use laravel::db::sqlx::sqlite::SqliteConnectOptions;
 use laravel::db::{self, AnyConnection, DatabaseManager};
-use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
+use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model, update};
 use laravel::prelude::*;
 use laravel::str::Ulid;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,22 @@ impl DriverConfig {
             ssh: self.ssh.as_deref().cloned(),
             trusted_host_key: None,
         }
+    }
+
+    /// Save `settings` as the connection, its secrets encrypted.
+    pub async fn save_settings(&mut self, settings: &ConnectionSettings) -> laravel::Result<()> {
+        update!(self {
+            driver_id: settings.driver,
+            host: settings.host.clone(),
+            port: settings.port.clone(),
+            username: settings.username.clone(),
+            password: settings.password.clone(),
+            database: settings.database.clone(),
+            ssh: settings.ssh.clone(),
+        })
+        .await?;
+
+        Ok(())
     }
 
     /// The address of the database, its password masked.
@@ -341,6 +357,32 @@ impl ConnectionSettings {
         database
             .connect(self.connection_config(forwarded))
             .map_err(|error| ConnectionError::Failed(root_cause(&error)))
+    }
+
+    /// Whether both settings sign in to the same server as the same user, through the same SSH server if any: the
+    /// database may differ.
+    pub fn is_same_server(&self, other: &ConnectionSettings) -> bool {
+        let ssh = |settings: &ConnectionSettings| {
+            settings
+                .ssh
+                .as_ref()
+                .map(|ssh| (ssh.host.to_lowercase(), ssh.port.unwrap_or(22), ssh.user.clone()))
+        };
+
+        self.driver != Driver::Sqlite
+            && other.driver != Driver::Sqlite
+            && self.normalized_host() == other.normalized_host()
+            && self.port().unwrap_or(self.default_port()) == other.port().unwrap_or(other.default_port())
+            && self.username.as_deref().map(str::trim) == other.username.as_deref().map(str::trim)
+            && ssh(self) == ssh(other)
+    }
+
+    /// The host, this machine being always 127.0.0.1 and the case ignored.
+    pub fn normalized_host(&self) -> String {
+        match self.host.as_deref().map(str::trim) {
+            Some("localhost") | Some("") | None => "127.0.0.1".to_owned(),
+            Some(host) => host.to_lowercase(),
+        }
     }
 
     pub fn default_port(&self) -> u16 {

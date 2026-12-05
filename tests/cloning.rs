@@ -892,11 +892,12 @@ async fn a_cancelled_cloning_stops_before_its_next_table(_app: Application) -> l
 }
 
 #[laravel::test]
-async fn the_project_works_on_its_clone_once_cloned(app: Application) -> laravel::Result<()> {
+async fn the_draft_works_on_its_clone_once_cloned(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let source = shop(Driver::Sqlite).await?;
     let target = server(Driver::Sqlite, &unique_name("clone"));
     let config = create!(DriverConfig::factory() {
+        project: Project::factory().draft(),
         driver_id: Driver::Sqlite,
         host: None::<String>,
         port: None::<String>,
@@ -930,6 +931,7 @@ async fn the_project_works_on_its_clone_once_cloned(app: Application) -> laravel
         .await
         .assert_ok()
         .assert_json_path("status", "success")
+        .assert_json_path("projectId", config.project_id.to_string())
         .assert_json_path("report.totalRows", 3 + 2500 + 2);
 
     let config = DriverConfig::query().find_or_fail(config.id).await?;
@@ -950,6 +952,81 @@ async fn the_project_works_on_its_clone_once_cloned(app: Application) -> laravel
 
     drop_database(&source).await;
     drop_database(&target).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_open_project_keeps_its_database_and_its_clone_becomes_a_new_project(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let source = shop(Driver::Sqlite).await?;
+    let config = create!(DriverConfig::factory() {
+        driver_id: Driver::Sqlite,
+        host: None::<String>,
+        port: None::<String>,
+        username: None::<String>,
+        password: None::<String>,
+        database: source.database.clone(),
+    })
+    .await?;
+    let project = Project::query().find_or_fail(config.project_id).await?;
+    let mut targets = Vec::new();
+
+    for (round, expected_name) in [
+        (1, format!("{} (clone)", project.name)),
+        (2, format!("{} (clone 2)", project.name)),
+    ] {
+        let target = server(Driver::Sqlite, &unique_name("clone"));
+        let response = app
+            .post(format!("/projects/{}/save-with-cloning", project.id))
+            .acting_as(&user)
+            .json(json!({
+                "cloningId": format!("open-{round}"),
+                "cloningDriverConfig": {
+                    "driver_id": "sqlite",
+                    "database": target.database,
+                    "create_database_if_not_exists": true,
+                    "from_id": project.id.to_string(),
+                },
+                "agentDisabled": ["users"],
+            }))
+            .await;
+
+        response.assert_ok().assert_json_path("status", "success");
+
+        let clone_id = response.json()["projectId"].as_str().unwrap_or_default().to_owned();
+        let clone = Project::query()
+            .find_or_fail(clone_id.parse::<laravel::str::Ulid>()?)
+            .await?;
+        let clone_config = DriverConfig::query()
+            .filter(DriverConfig::project_id.eq(clone.id))
+            .first_or_fail()
+            .await?;
+
+        assert_ne!(clone.id, project.id);
+        assert_eq!(clone.name, expected_name);
+        assert_eq!(clone.path, project.path);
+        assert_eq!(clone.status, ProjectStatus::Active);
+        assert_eq!(clone_config.settings().database, target.database);
+        assert_eq!(
+            clone_config.disabled_tables.as_deref().cloned(),
+            Some(vec!["users".to_owned()])
+        );
+
+        targets.push(target);
+    }
+
+    let config = DriverConfig::query().find_or_fail(config.id).await?;
+
+    assert_eq!(config.settings().database, source.database);
+
+    drop_database(&source).await;
+
+    for target in &targets {
+        drop_database(target).await;
+    }
 
     Ok(())
 }

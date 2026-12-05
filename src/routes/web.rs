@@ -3,7 +3,7 @@ use laravel::http::middleware::{PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, cloning, driver_config, file_tree, home, project, project_home, session, settings,
+    agent_tables, cloning, driver_config, file_tree, home, project, project_home, project_settings, session, settings,
 };
 
 pub fn routes(route: &mut Router) {
@@ -34,6 +34,12 @@ pub fn routes(route: &mut Router) {
             route.post("/{project}/store-driver-config", project::store_driver_config);
             route.post("/{project}/save-table-infos", project::save_table_infos);
             route.get("/{project}/settings/agent-tables", agent_tables::index);
+            route.put(
+                "/{project}/settings/agent-tables",
+                project_settings::update_agent_tables,
+            );
+            route.put("/{project}/settings/info", project_settings::update_info);
+            route.put("/{project}/settings/database", project_settings::update_database);
             route.delete("/{project}", project::destroy);
             route.post("/{project}/test-connection", driver_config::test_saved);
             route.post("/{project}/open-folder", project::open_folder);

@@ -4,7 +4,8 @@ use laravel::container::Inject;
 use laravel::db::DatabaseManager;
 use laravel::http::Json;
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::str::Ulid;
+use laravel::validation::{Rule, Rules, ValidatesRequest, invalid};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -13,8 +14,10 @@ use crate::ssh::{SshAuth, SshSettings, Tunnels};
 
 /// The connection typed in a project's form, the fields of a server left out for a SQLite file. Every user may submit
 /// it until the privileges arrive.
+///
+/// The form of a saved connection names its project in `from_id`: the page never receives the secrets, so a password
+/// left empty keeps the saved one, as long as it still goes to the same server.
 #[laravel::input]
-#[validate(authenticated)]
 pub struct ConnectionInput {
     #[validate(required.message("validation.required"))]
     pub driver_id: Driver,
@@ -27,11 +30,13 @@ pub struct ConnectionInput {
     pub port: Option<String>,
     #[validate(required_unless(driver_id, "sqlite").message("validation.required"))]
     pub username: Option<String>,
-    #[validate(required_unless(driver_id, "sqlite").message("validation.required"))]
+    /// Required by [`ConnectionInput::rules`], unless the saved one may be kept.
     pub password: Option<String>,
     #[validate(required.message("validation.required"))]
     pub database: String,
     pub ssh: Option<SshInput>,
+    /// The project whose saved secrets fill those left empty.
+    pub from_id: Option<String>,
     /// The target of a cloning may not exist yet: it is then created.
     #[serde(default)]
     pub create_database_if_not_exists: Option<bool>,
@@ -51,16 +56,49 @@ pub struct SshInput {
     #[validate(required_if(auth, "key").message("validation.required"))]
     pub id_file: Option<String>,
     pub passphrase: Option<String>,
-    #[validate(required_if(auth, "password").message("validation.required"))]
+    /// Required when the server is signed in to with a password, unless the saved one may be kept.
     pub password: Option<String>,
     /// The fingerprint of the server's key, once the user trusted a server met for the first time.
     pub trusted_key: Option<String>,
 }
 
+impl ValidatesRequest for ConnectionInput {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        request.authenticated().await
+    }
+
+    async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        Ok(self.password_rules(rules, "password"))
+    }
+}
+
 impl ConnectionInput {
+    /// The password of a server is required, unless the form keeps a saved one: `field` is where the input puts it.
+    pub fn password_rules(&self, rules: Rules, field: &str) -> Rules {
+        match self.driver_id != Driver::Sqlite && self.from_id.is_none() {
+            true => rules.field(field, [Rule::required().message("validation.required")]),
+            false => rules,
+        }
+    }
+
+    /// The settings to connect with, the secrets left empty taken from the project named by `from_id`.
+    pub async fn settings(&self) -> laravel::Result<ConnectionSettings> {
+        let saved = match self.from_id.as_deref().and_then(|id| id.parse::<Ulid>().ok()) {
+            Some(project_id) => DriverConfig::query()
+                .filter(DriverConfig::project_id.eq(project_id))
+                .first()
+                .await?
+                .map(|config| config.settings()),
+            None => None,
+        };
+
+        self.settings_keeping(saved.as_ref())
+    }
+
     /// The settings to connect with, once a SQLite file is known to exist, or its folder writable when it is to be
-    /// created.
-    pub fn settings(&self) -> laravel::Result<ConnectionSettings> {
+    /// created. A secret left empty is taken from `saved` when the connection still reaches the same server: sent
+    /// elsewhere, it would give the saved password away.
+    pub fn settings_keeping(&self, saved: Option<&ConnectionSettings>) -> laravel::Result<ConnectionSettings> {
         let is_sqlite = self.driver_id == Driver::Sqlite;
         let path = Path::new(&self.database);
         let usable = match self.creates_database() {
@@ -74,24 +112,30 @@ impl ConnectionInput {
 
         let server_field = |value: &Option<String>| if is_sqlite { None } else { value.clone() };
         let ssh = match &self.ssh {
-            Some(ssh) if !is_sqlite => Some(ssh.settings()?),
+            Some(ssh) if !is_sqlite => Some(ssh.settings(saved.and_then(|saved| saved.ssh.as_ref()))?),
             _ => None,
         };
-
-        Ok(ConnectionSettings {
+        let mut settings = ConnectionSettings {
             driver: self.driver_id,
             host: server_field(&self.host),
             port: server_field(&self.port),
             username: server_field(&self.username),
-            password: server_field(&self.password),
+            password: server_field(&self.password).filter(|password| !password.is_empty()),
             database: self.database.clone(),
             ssh,
             trusted_host_key: self.ssh.as_ref().and_then(|ssh| ssh.trusted_key.clone()),
-        })
-    }
-}
+        };
 
-impl ConnectionInput {
+        if !is_sqlite && settings.password.is_none() {
+            match saved.filter(|saved| saved.is_same_server(&settings)) {
+                Some(saved) if saved.password.is_some() => settings.password = saved.password.clone(),
+                _ => invalid!(password => "validation.required"),
+            }
+        }
+
+        Ok(settings)
+    }
+
     pub fn creates_database(&self) -> bool {
         self.create_database_if_not_exists.unwrap_or(false)
     }
@@ -102,8 +146,9 @@ fn is_writable_directory(path: &Path) -> bool {
 }
 
 impl SshInput {
-    /// Only the secrets of the chosen way to sign in are kept. A key file may start with `~`, the home folder.
-    fn settings(&self) -> laravel::Result<SshSettings> {
+    /// Only the secrets of the chosen way to sign in are kept. A key file may start with `~`, the home folder. A secret
+    /// left empty is taken from `saved` when it signs in to the same server the same way.
+    fn settings(&self, saved: Option<&SshSettings>) -> laravel::Result<SshSettings> {
         let port = match self.port.as_deref().map(str::trim).filter(|port| !port.is_empty()) {
             Some(port) => match port.parse::<u16>() {
                 Ok(port) if port > 0 => Some(port),
@@ -120,7 +165,7 @@ impl SshInput {
             invalid!("ssh.id_file" => "requests.file");
         }
 
-        Ok(SshSettings {
+        let mut settings = SshSettings {
             host: self.host.trim().to_owned(),
             port,
             user: self.user.trim().to_owned(),
@@ -131,10 +176,24 @@ impl SshInput {
                 _ => None,
             },
             password: match self.auth {
-                SshAuth::Password => self.password.clone(),
+                SshAuth::Password => self.password.clone().filter(|password| !password.is_empty()),
                 _ => None,
             },
-        })
+        };
+        let same = saved.filter(|saved| saved.is_same_sign_in(&settings));
+
+        if settings.auth == SshAuth::Key && settings.passphrase.is_none() {
+            settings.passphrase = same.and_then(|saved| saved.passphrase.clone());
+        }
+
+        if settings.auth == SshAuth::Password && settings.password.is_none() {
+            match same.and_then(|saved| saved.password.clone()) {
+                Some(password) => settings.password = Some(password),
+                None => invalid!("ssh.password" => "validation.required"),
+            }
+        }
+
+        Ok(settings)
     }
 }
 
@@ -214,7 +273,7 @@ pub async fn test_connection(
     tunnels: Inject<Tunnels>,
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<ConnectionTestResult>> {
-    let settings = input.settings()?;
+    let settings = input.settings().await?;
 
     // A database to create only needs its server to answer.
     let (tested, will_create_database) = match input.creates_database() {

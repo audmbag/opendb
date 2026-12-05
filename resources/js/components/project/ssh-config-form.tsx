@@ -22,6 +22,8 @@ type Props = {
     errors?: Record<string, string | undefined>;
     data: SSHConfigFormData;
     onChange: (values: Partial<SSHConfigFormData>) => void;
+    /** A saved tunnel: its passphrase and password, left empty, stay those saved while the server is the same. */
+    keepsSavedSecrets?: boolean;
 };
 
 const AUTH_METHODS: { id: SSHAuth; icon: LucideIcon }[] = [
@@ -34,7 +36,7 @@ const AUTH_METHODS: { id: SSHAuth; icon: LucideIcon }[] = [
  * The SSH server in front of the database, and how to sign in to it: a key file with its passphrase if it has one, the
  * keys of the user's SSH agent, or a password.
  */
-const SSHConfigForm = ({ data, onChange, errors }: Props) => {
+const SSHConfigForm = ({ data, onChange, errors, keepsSavedSecrets = false }: Props) => {
     const { t } = useLaravelReactI18n();
 
     return (
@@ -108,7 +110,11 @@ const SSHConfigForm = ({ data, onChange, errors }: Props) => {
                     />
                     <Input
                         label={t('projects.form.ssh_passphrase')}
-                        placeholder={t('projects.form.ssh_passphrase_placeholder')}
+                        placeholder={
+                            keepsSavedSecrets
+                                ? t('projects.form.secret_kept_saved')
+                                : t('projects.form.ssh_passphrase_placeholder')
+                        }
                         name="ssh.passphrase"
                         type="password"
                         autoComplete="off"
@@ -124,7 +130,11 @@ const SSHConfigForm = ({ data, onChange, errors }: Props) => {
             {data.auth === 'password' && (
                 <Input
                     label={t('projects.form.ssh_password')}
-                    placeholder={t('projects.form.ssh_password_placeholder')}
+                    placeholder={
+                        keepsSavedSecrets
+                            ? t('projects.form.secret_kept_saved')
+                            : t('projects.form.ssh_password_placeholder')
+                    }
                     name="ssh.password"
                     type="password"
                     autoComplete="off"

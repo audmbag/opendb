@@ -5,7 +5,9 @@ import {
     BookOpenIcon,
     ChevronLeftIcon,
     CopyIcon,
+    DatabaseBackupIcon,
     ExternalLinkIcon,
+    FolderCogIcon,
     FolderOpenIcon,
     FolderPlusIcon,
     FoldersIcon,
@@ -44,8 +46,9 @@ import { useCopyConfig, useSavedConnectionTest } from '@/hooks/use-driver-config
 import { LOCALES, useLocale } from '@/hooks/use-locale';
 import { useOpenProjectFolder } from '@/hooks/use-project';
 import { useProjectDisconnect } from '@/hooks/use-project-disconnect';
-import { useCreateProject } from '@/hooks/use-project-modal';
+import { useCreateProject, useProjectModal } from '@/hooks/use-project-modal';
 import { useProjectNavigation } from '@/hooks/use-project-navigation';
+import { useProjectSettingsDialog, useProjectSettingsNavItems } from '@/hooks/use-project-settings-modal';
 import { useSettingsDialog, useSettingsNavItems } from '@/hooks/use-settings-modal';
 import { trans } from '@/lib/i18n';
 import { documentationUrl, REPOSITORY_URL } from '@/lib/links';
@@ -142,8 +145,8 @@ const PaletteGroup = ({
 );
 
 /**
- * The commands of the open project, needing its connection: only rendered on its pages. The conversations and the
- * settings of the project join them with their pages.
+ * The commands of the open project, needing its connection: only rendered on its pages. The conversations join them
+ * with their pages.
  */
 const ProjectGroup = ({
     project,
@@ -160,6 +163,8 @@ const ProjectGroup = ({
     const { testSavedConnection } = useSavedConnectionTest(project.id);
     const { handleCopy } = useCopyConfig(driverConfig);
     const { disconnect } = useProjectDisconnect(project);
+    const { open: openProjectSettings } = useProjectSettingsDialog();
+    const { cloneProject } = useProjectModal();
 
     const commands: PaletteCommand[] = [
         ...projectPages.map((page) => ({
@@ -169,6 +174,18 @@ const ProjectGroup = ({
             checked: page.isActive,
             action: () => router.visit(page.href),
         })),
+        {
+            id: 'project-settings',
+            label: t('commands.project_settings'),
+            icon: FolderCogIcon,
+            action: () => openProjectSettings(),
+        },
+        {
+            id: 'project-clone',
+            label: t('projects.menu.clone'),
+            icon: DatabaseBackupIcon,
+            action: () => cloneProject(project),
+        },
         {
             id: 'project-open-folder',
             label: t('commands.open_folder'),
@@ -274,6 +291,8 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
 
     const { open: openSettings } = useSettingsDialog();
     const settingsSections = useSettingsNavItems();
+    const { open: openProjectSettings } = useProjectSettingsDialog();
+    const projectSettingsSections = useProjectSettingsNavItems();
     const createProject = useCreateProject();
     const { appearance, updateAppearance } = useAppearance();
     const { colorTheme, updateColorTheme } = useColorTheme();
@@ -292,7 +311,6 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
         command.action();
     };
 
-    // The settings of the project join the sections of the settings with their dialog.
     const rootGroups: PaletteGroupType[] = [
         {
             heading: t('commands.groups.projects'),
@@ -363,6 +381,19 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
                 icon: section.icon,
                 action: () => openSettings(section.value),
             })),
+        },
+        {
+            heading: t('commands.groups.project_settings'),
+            searchOnly: true,
+            commands: project
+                ? projectSettingsSections.map((section) => ({
+                      id: `project-settings-${section.value}`,
+                      value: `${section.name} ${t('commands.groups.project_settings')}`,
+                      label: section.name,
+                      icon: section.icon,
+                      action: () => openProjectSettings(section.value),
+                  }))
+                : [],
         },
         {
             heading: t('commands.groups.help'),

@@ -5,18 +5,23 @@ import AlertDialog from '@/components/alert-dialog';
 import { AppSidebar } from '@/components/app-sidebar';
 import { DatabaseStatusBar } from '@/components/database-status-bar';
 import DefaultPasswordNotice from '@/components/default-password-notice';
+import CloningDatabaseModal from '@/components/modals/cloning-database-modal';
 import CommandModal from '@/components/modals/command-modal';
+import ProjectSettingsDialog from '@/components/modals/project-settings-modal';
+import SelectFileModal from '@/components/modals/select-file-modal';
 import SettingsDialog from '@/components/modals/settings-modal';
 import Toaster from '@/components/toaster';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { CommandModalProvider } from '@/hooks/use-command-modal';
 import { useProjectDisconnect } from '@/hooks/use-project-disconnect';
+import { ProjectModalProvider } from '@/hooks/use-project-modal';
+import { ProjectSettingsProvider } from '@/hooks/use-project-settings-modal';
 import { SettingsProvider } from '@/hooks/use-settings-modal';
 import type { Project } from '@/types/models/project';
 
 /**
- * The frame of the pages of a project: its sidebar, the bar of its database above the page and the command palette.
- * The settings of the project come back with their dialog.
+ * The frame of the pages of a project: its sidebar, the bar of its database above the page, the command palette, the
+ * settings of the project and the cloning of its database.
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
     const { t } = useLaravelReactI18n();
@@ -27,33 +32,43 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     return (
         <SettingsProvider>
-            <CommandModalProvider>
-                <SidebarProvider defaultOpen={false}>
-                    <AppSidebar />
-                    <SidebarInset className="h-screen gap-2 overflow-hidden py-2 pr-2 pl-2 md:pl-0">
-                        <div className="flex items-center gap-2">
-                            <SidebarTrigger className="flex md:hidden" aria-label={t('common.toggle_sidebar')} />
-                            {project.driver_config && (
-                                <DatabaseStatusBar
-                                    driver_config={project.driver_config}
-                                    path={project.path}
-                                    projectId={project.id}
-                                    buttons={['open-folder', 'reconnect', 'copy', 'disconnect']}
-                                    onDisconnect={disconnect}
-                                    disconnecting={disconnecting}
-                                    className="ml-0.5"
-                                />
-                            )}
-                        </div>
-                        <main className="flex flex-1 flex-col overflow-auto">{children}</main>
-                    </SidebarInset>
-                </SidebarProvider>
-                <AlertDialog />
-                <Toaster duration={5000} />
-                <CommandModal />
-                <SettingsDialog />
-                <DefaultPasswordNotice />
-            </CommandModalProvider>
+            <ProjectSettingsProvider>
+                <ProjectModalProvider>
+                    <CommandModalProvider>
+                        <SidebarProvider defaultOpen={false}>
+                            <AppSidebar />
+                            <SidebarInset className="h-screen gap-2 overflow-hidden py-2 pr-2 pl-2 md:pl-0">
+                                <div className="flex items-center gap-2">
+                                    <SidebarTrigger
+                                        className="flex md:hidden"
+                                        aria-label={t('common.toggle_sidebar')}
+                                    />
+                                    {project.driver_config && (
+                                        <DatabaseStatusBar
+                                            driver_config={project.driver_config}
+                                            path={project.path}
+                                            projectId={project.id}
+                                            buttons={['open-folder', 'reconnect', 'copy', 'disconnect']}
+                                            onDisconnect={disconnect}
+                                            disconnecting={disconnecting}
+                                            className="ml-0.5"
+                                        />
+                                    )}
+                                </div>
+                                <main className="flex flex-1 flex-col overflow-auto">{children}</main>
+                            </SidebarInset>
+                        </SidebarProvider>
+                        <AlertDialog />
+                        <Toaster duration={5000} />
+                        <CommandModal />
+                        <SettingsDialog />
+                        <ProjectSettingsDialog />
+                        <CloningDatabaseModal />
+                        <SelectFileModal />
+                        <DefaultPasswordNotice />
+                    </CommandModalProvider>
+                </ProjectModalProvider>
+            </ProjectSettingsProvider>
         </SettingsProvider>
     );
 }

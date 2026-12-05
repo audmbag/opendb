@@ -14,8 +14,11 @@ import type { ProjectPartFromRef } from '@/hooks/use-project';
 import { useProjectDriverConfig } from '@/hooks/use-project';
 import type { DriverConfig } from '@/types/databases';
 import { DefaultDrivers } from '@/types/databases';
+import type { Project } from '@/types/models/project';
 
-export type DriverConfigFormProps = ProjectPartFromRef<Promise<{ driverConfig: DriverConfig } | undefined>> & {
+export type DriverConfigFormProps = ProjectPartFromRef<
+    Promise<{ driverConfig?: DriverConfig; message?: string } | undefined>
+> & {
     testConnection: () => Promise<ConnectionTestResult | undefined>;
     getCloningData: () => CloningDriverConfig;
 };
@@ -26,13 +29,15 @@ type Props = {
     onFinish?: () => void;
     /** The target of a cloning: no SSH tunnel, and a database that may be created. */
     cloning?: boolean;
+    /** The project whose saved connection the form changes, from its settings. */
+    savedProject?: Pick<Project, 'id' | 'driver_config'>;
 };
 
 /**
  * The connection of a project, through an SSH tunnel when the database is only reachable from its server; or the
  * database a project's database is cloned into.
  */
-const DriverConfigForm = ({ ref, onStart, onFinish, cloning = false }: Props) => {
+const DriverConfigForm = ({ ref, onStart, onFinish, cloning = false, savedProject }: Props) => {
     const { t } = useLaravelReactI18n();
     const {
         data,
@@ -45,7 +50,8 @@ const DriverConfigForm = ({ ref, onStart, onFinish, cloning = false }: Props) =>
         submit,
         processingTest,
         errors,
-    } = useProjectDriverConfig({ onStart, onFinish, cloning });
+        keptSecrets,
+    } = useProjectDriverConfig({ onStart, onFinish, cloning, savedProject });
 
     useImperativeHandle(ref, () => ({
         submit,
@@ -92,7 +98,11 @@ const DriverConfigForm = ({ ref, onStart, onFinish, cloning = false }: Props) =>
                     />
                     <Input
                         label={t('projects.form.password')}
-                        placeholder={t('projects.form.password_placeholder')}
+                        placeholder={
+                            keptSecrets
+                                ? t(`projects.form.password_kept_${keptSecrets}`)
+                                : t('projects.form.password_placeholder')
+                        }
                         type="password"
                         name="password"
                         value={data.password}
@@ -120,7 +130,12 @@ const DriverConfigForm = ({ ref, onStart, onFinish, cloning = false }: Props) =>
                                 onOpenChange={(sshOpen) => setData({ sshOpen })}
                                 className="rounded-md pt-2.5 data-[state=open]:bg-muted"
                             >
-                                <SSHConfigForm data={data.ssh} onChange={setSshData} errors={errors} />
+                                <SSHConfigForm
+                                    data={data.ssh}
+                                    onChange={setSshData}
+                                    errors={errors}
+                                    keepsSavedSecrets={keptSecrets === 'saved'}
+                                />
                             </Collapsible>
                         </div>
                     )}

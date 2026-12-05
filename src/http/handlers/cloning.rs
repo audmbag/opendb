@@ -1,10 +1,11 @@
+use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::db;
 use laravel::http::{Json, NoContent};
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::routing::Params;
-use laravel::validation::invalid;
+use laravel::validation::{Rules, ValidatesRequest, invalid};
 use serde_json::{Value, json};
 
 use std::collections::HashMap;
@@ -16,12 +17,12 @@ use crate::cloning::progress::Clonings;
 use crate::cloning::schema::DatabaseSchema;
 use crate::cloning::{CloningError, CloningOptions, CloningRequest, clone_database};
 use crate::http::handlers::driver_config::ConnectionInput;
-use crate::models::{ConnectionSettings, DriverConfig, Project, ProjectStatus};
+use crate::models::{ConnectionSettings, DriverConfig, Project, ProjectStatus, User};
 use crate::ssh::Tunnels;
 
-/// A clone of the project's database, chosen in the cloning wizard: the project then works on the clone.
+/// A clone of the project's database, chosen in the cloning wizard. A draft then works on the clone; a project already
+/// open keeps its database, and the clone becomes a new project.
 #[laravel::input]
-#[validate(authenticated)]
 pub struct CloningInput {
     /// Chosen by the page, to follow the cloning while it runs.
     #[serde(rename = "cloningId")]
@@ -37,6 +38,16 @@ pub struct CloningInput {
     #[serde(rename = "cloningDisabled", default)]
     pub cloning_disabled: Vec<String>,
     pub anonymisation: Option<AnonymisationInput>,
+}
+
+impl ValidatesRequest for CloningInput {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        request.authenticated().await
+    }
+
+    async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        Ok(self.target.password_rules(rules, "cloningDriverConfig.password"))
+    }
 }
 
 /// The anonymisation chosen in the wizard: without it, or until its automatic proposal is loaded, every value is
@@ -85,9 +96,10 @@ impl OptionsInput {
     }
 }
 
-/// Clone the database of the project, then switch the project to the clone. A failed table is in the report; a
-/// cloning that can't start is a validation error.
+/// Clone the database of the project: a draft then works on the clone, a project already open opens it as a new
+/// project, named after it. A failed table is in the report; a cloning that can't start is a validation error.
 pub async fn store(
+    user: Authenticated<User>,
     mut project: Project,
     tunnels: Inject<Tunnels>,
     clonings: Inject<Clonings>,
@@ -98,7 +110,7 @@ pub async fn store(
         .first_or_fail()
         .await?;
     let source = config.settings();
-    let target = input.target.settings()?;
+    let target = input.target.settings().await?;
 
     if is_same_database(&source, &target) {
         invalid!(cloningFailed => "requests.cloning.same_database");
@@ -134,32 +146,76 @@ pub async fn store(
     };
 
     let target = request.target;
+    let project_id = match project.status {
+        ProjectStatus::Draft => {
+            db::transaction(async |_| {
+                config.save_settings(&target).await?;
+                update!(config {
+                    disabled_tables: agent_disabled
+                })
+                .await?;
 
-    db::transaction(async |_| {
-        update!(config {
-            driver_id: target.driver,
-            host: target.host.clone(),
-            port: target.port.clone(),
-            username: target.username.clone(),
-            password: target.password.clone(),
-            database: target.database.clone(),
-            ssh: None::<crate::ssh::SshSettings>,
-            disabled_tables: agent_disabled,
-        })
-        .await?;
+                update!(project {
+                    status: ProjectStatus::Active
+                })
+                .await
+            })
+            .await?;
 
-        update!(project {
-            status: ProjectStatus::Active
-        })
-        .await
-    })
-    .await?;
+            project.id
+        }
+        _ => {
+            let name = clone_name(&project.name).await?;
+
+            db::transaction(async |_| {
+                let clone = create!(Project {
+                    user_id: user.id,
+                    name,
+                    description: project.description.clone(),
+                    path: project.path.clone(),
+                    status: ProjectStatus::Active,
+                })
+                .await?;
+                create!(DriverConfig {
+                    project_id: clone.id,
+                    driver_id: target.driver,
+                    host: target.host.clone(),
+                    port: target.port.clone(),
+                    username: target.username.clone(),
+                    password: target.password.clone(),
+                    database: target.database.clone(),
+                    disabled_tables: agent_disabled,
+                })
+                .await?;
+
+                Ok::<_, laravel::Error>(clone.id)
+            })
+            .await?
+        }
+    };
 
     Ok(Json(json!({
         "status": report.status,
         "successful": report.successful,
         "report": report,
+        "projectId": project_id,
     })))
+}
+
+/// The name of a project cloned from `name`, free among the projects: « name (clone) », then « name (clone 2) »…
+async fn clone_name(name: &str) -> laravel::Result<String> {
+    for number in 1.. {
+        let candidate = match number {
+            1 => format!("{name} (clone)"),
+            _ => format!("{name} (clone {number})"),
+        };
+
+        if Project::query().filter(Project::name.eq(&candidate)).count().await? == 0 {
+            return Ok(candidate);
+        }
+    }
+
+    unreachable!("the names of the projects are finite")
 }
 
 /// The automatic anonymisation proposed for the project's database: the personal data recognized by the names of its
@@ -213,10 +269,6 @@ fn is_same_database(source: &ConnectionSettings, target: &ConnectionSettings) ->
         return false;
     }
 
-    let host = |settings: &ConnectionSettings| match settings.host.as_deref().map(str::trim) {
-        Some("localhost") | Some("") | None => "127.0.0.1".to_owned(),
-        Some(host) => host.to_lowercase(),
-    };
     let same_file = || match (
         std::fs::canonicalize(&source.database),
         std::fs::canonicalize(&target.database),
@@ -228,7 +280,7 @@ fn is_same_database(source: &ConnectionSettings, target: &ConnectionSettings) ->
     match source.driver {
         crate::models::Driver::Sqlite => same_file(),
         _ => {
-            host(source) == host(target)
+            source.normalized_host() == target.normalized_host()
                 && source.port() == target.port()
                 && source.database == target.database
                 && source.ssh.as_ref().map(|ssh| &ssh.host) == target.ssh.as_ref().map(|ssh| &ssh.host)

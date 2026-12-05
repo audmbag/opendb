@@ -34,7 +34,7 @@ import { useTempProjectStore } from '@/store/use-project-store';
 const CloningConnectionForm = () => {
     const { t } = useLaravelReactI18n();
 
-    const { setCloningOpen, setOpen } = useProjectModal();
+    const { setCloningOpen, setOpen, cloningFromProject, closeCloning } = useProjectModal();
     const [currentStep, setCurrentStep] = useState(1);
     const source = useTempProjectStore((state) => state.tmpProject?.driver_config);
 
@@ -168,6 +168,13 @@ const CloningConnectionForm = () => {
                         variant="outline"
                         disabled={processing}
                         onClick={() => {
+                            // Back to the creation keeps the target typed; an open project has nothing to go back to.
+                            if (cloningFromProject) {
+                                closeCloning();
+
+                                return;
+                            }
+
                             setCloningOpen(false);
                             setOpen(true, 2);
                         }}

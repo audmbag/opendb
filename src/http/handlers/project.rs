@@ -98,24 +98,7 @@ pub async fn store_infos(user: Authenticated<User>, input: Valid<ProjectInfo>) -
         None => None,
     };
 
-    let mut errors = InvalidInput::new();
-    let mut same_name = Project::query().filter(Project::name.eq(&input.name));
-
-    if let Some(draft) = &draft {
-        same_name = same_name.filter(Project::id.ne(draft.id));
-    }
-
-    if same_name.count().await? > 0 {
-        errors.add("name", "validation.unique");
-    }
-
-    if !is_writable_directory(&input.path) {
-        errors.add("path", "requests.writable_directory");
-    }
-
-    if !errors.is_empty() {
-        return Err(errors.into());
-    }
+    check_info(&input, draft.as_ref().map(|draft| draft.id)).await?;
 
     let ProjectInfo {
         name,
@@ -156,7 +139,7 @@ pub async fn store_driver_config(
     tunnels: Inject<Tunnels>,
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<Value>> {
-    let settings = input.settings()?;
+    let settings = input.settings().await?;
 
     match settings.test(&database, &tunnels).await {
         Ok(()) => {}
@@ -170,16 +153,7 @@ pub async fn store_driver_config(
         .await?;
     let config = match existing {
         Some(mut config) => {
-            update!(config {
-                driver_id: settings.driver,
-                host: settings.host.clone(),
-                port: settings.port.clone(),
-                username: settings.username.clone(),
-                password: settings.password.clone(),
-                database: settings.database.clone(),
-                ssh: settings.ssh.clone(),
-            })
-            .await?;
+            config.save_settings(&settings).await?;
 
             config
         }
@@ -234,9 +208,32 @@ pub async fn save_table_infos(mut project: Project, input: Valid<TableInfos>) ->
     Ok(Json(project))
 }
 
-/// The folder of a project must exist, and the application must be able to write in it.
-/// Delete the project and its connection, once its name is typed again: its folder stays on the disk. Every user may,
-/// until the privileges arrive.
+/// The name of a project is its own among the projects, `except` the one being changed; its folder must exist, and the
+/// application must be able to write in it. Every error is given at once.
+pub async fn check_info(input: &ProjectInfo, except: Option<Ulid>) -> laravel::Result<()> {
+    let mut errors = InvalidInput::new();
+    let mut same_name = Project::query().filter(Project::name.eq(&input.name));
+
+    if let Some(except) = except {
+        same_name = same_name.filter(Project::id.ne(except));
+    }
+
+    if same_name.count().await? > 0 {
+        errors.add("name", "validation.unique");
+    }
+
+    if !is_writable_directory(&input.path) {
+        errors.add("path", "requests.writable_directory");
+    }
+
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(errors.into()),
+    }
+}
+
+/// Delete the project and its connection, once its name is typed again: its folder stays on the disk. The list of the
+/// projects opens, from it or from the settings of the deleted project. Every user may, until the privileges arrive.
 pub async fn destroy(project: Project, input: Valid<ProjectDeletion>) -> laravel::Result<Redirect> {
     if input.name != project.name {
         invalid!(name => "requests.project_deletion.in");
@@ -244,7 +241,7 @@ pub async fn destroy(project: Project, input: Valid<ProjectDeletion>) -> laravel
 
     project.delete().await?;
 
-    Ok(Redirect::back())
+    Ok(redirect!(crate::http::handlers::home::show))
 }
 
 /// Open the folder of the project in the file explorer of the system, on the machine opendb runs on.
@@ -280,6 +277,7 @@ pub async fn open_folder(project: Project) -> laravel::Result<NoContent> {
     }
 }
 
+/// The folder of a project must exist, and the application must be able to write in it.
 fn is_writable_directory(path: &str) -> bool {
     std::fs::metadata(Path::new(path)).is_ok_and(|metadata| metadata.is_dir() && !metadata.permissions().readonly())
 }

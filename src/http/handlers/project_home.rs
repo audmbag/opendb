@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::http::handlers::home::{self, ConnectionSummary};
 use crate::models::{DriverConfig, Project, ProjectStatus};
+use crate::ssh::SshAuth;
 
 /// A project as its pages show it: its connection without its password nor the secrets of its SSH tunnel.
 #[derive(Serialize)]
@@ -19,7 +20,8 @@ struct ProjectPage {
     driver_config: Option<ProjectConnection>,
 }
 
-/// The connection of the project, with where its database is for the status bar.
+/// The connection of the project, with where its database is for the status bar, and what its settings show to
+/// change it.
 #[derive(Serialize)]
 struct ProjectConnection {
     #[serde(flatten)]
@@ -28,6 +30,18 @@ struct ProjectConnection {
     port: Option<String>,
     username: Option<String>,
     database: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssh: Option<SshSummary>,
+}
+
+/// The SSH tunnel of the connection, without its passphrase nor its password: the path of a key file is no secret.
+#[derive(Serialize)]
+struct SshSummary {
+    host: String,
+    port: Option<u16>,
+    user: String,
+    auth: SshAuth,
+    id_file: Option<String>,
 }
 
 impl From<&DriverConfig> for ProjectConnection {
@@ -40,6 +54,13 @@ impl From<&DriverConfig> for ProjectConnection {
             port: settings.port,
             username: settings.username,
             database: settings.database,
+            ssh: settings.ssh.map(|ssh| SshSummary {
+                host: ssh.host,
+                port: ssh.port,
+                user: ssh.user,
+                auth: ssh.auth,
+                id_file: ssh.id_file,
+            }),
         }
     }
 }

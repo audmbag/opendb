@@ -160,5 +160,11 @@ export type CloningReport = {
 };
 
 export type CloningResponse =
-    | { status: 'success' | 'warning'; successful: boolean; report: CloningReport }
+    | {
+          status: 'success' | 'warning';
+          successful: boolean;
+          report: CloningReport;
+          /** The project now working on the clone: the draft, or a new project cloned from an open one. */
+          projectId: string;
+      }
     | { status: 'cancelled'; successful: false; report?: undefined };

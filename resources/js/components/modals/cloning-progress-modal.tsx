@@ -61,7 +61,8 @@ export default function CloningProgressModal({ source, payload, onCancel }: Prop
     const { t } = useLaravelReactI18n();
     const projectId = useTempProjectStore((state) => state.tmpProject?.id);
     const clearTempProject = useTempProjectStore((state) => state.clear);
-    const { setCloningOpen } = useProjectModal();
+    const { setCloningOpen, cloningFromProject, closeCloning } = useProjectModal();
+    const [clonedProjectId, setClonedProjectId] = useState<string | null>(null);
 
     const { post } = useHttp<CloningPayload, CloningResponse>(payload);
 
@@ -89,6 +90,7 @@ export default function CloningProgressModal({ source, payload, onCancel }: Prop
             onSuccess: (response) => {
                 setReport(response.report ?? null);
                 setStatus(response.status);
+                setClonedProjectId(response.status === 'cancelled' ? null : response.projectId);
             },
             onError: (errors) => {
                 const error = Object.values(errors).map(String)[0];
@@ -111,13 +113,21 @@ export default function CloningProgressModal({ source, payload, onCancel }: Prop
         }).catch(() => null);
     }, [post, projectId]);
 
-    // The project now works on its clone: the wizard is done, and the project opens.
+    // The draft now works on its clone, or the clone of an open project is a new project: the wizard is done, and
+    // that project opens.
     const openProject = useCallback(() => {
-        setCloningOpen(false);
-        clearTempProject();
+        const openedId = clonedProjectId ?? projectId;
+
+        if (cloningFromProject) {
+            closeCloning();
+        } else {
+            setCloningOpen(false);
+            clearTempProject();
+        }
+
         toast.success(t('projects.created'));
-        router.visit(`/${projectId}`);
-    }, [clearTempProject, projectId, setCloningOpen, t]);
+        router.visit(`/${openedId}`);
+    }, [clearTempProject, cloningFromProject, closeCloning, clonedProjectId, projectId, setCloningOpen, t]);
 
     return (
         <>

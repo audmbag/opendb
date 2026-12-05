@@ -55,6 +55,8 @@ export interface DriverConfig extends BaseModel<number> {
     connection_location?: ConnectionLocation;
     create_database_if_not_exists?: boolean;
     tables_info?: Table[];
+    /** The project whose saved secrets fill those left empty, on the same server. */
+    from_id?: string;
 }
 
 export type RecordFormFieldType =

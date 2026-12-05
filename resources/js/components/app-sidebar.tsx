@@ -1,6 +1,6 @@
 import { usePage } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { CommandIcon, FileTextIcon, FolderPlusIcon } from 'lucide-react';
+import { CommandIcon, FileTextIcon, FolderCogIcon, FolderPlusIcon } from 'lucide-react';
 import * as React from 'react';
 import type { SidebarMenuItemType } from '@/components/sidebar-menu-item';
 import { SidebarMenuItem } from '@/components/sidebar-menu-item';
@@ -21,6 +21,7 @@ import {
 import { useCommandModal } from '@/hooks/use-command-modal';
 import { useLocale } from '@/hooks/use-locale';
 import { useCreateProject } from '@/hooks/use-project-modal';
+import { useProjectSettingsDialog } from '@/hooks/use-project-settings-modal';
 import { useProjectNavigation } from '@/hooks/use-project-navigation';
 import type { Locale } from '@/hooks/use-locale';
 import { documentationUrl } from '@/lib/links';
@@ -94,6 +95,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     const createProject = useCreateProject();
     const projectPages = useProjectNavigation();
     const { toggle: toggleCommands } = useCommandModal();
+    const { open: openProjectSettings } = useProjectSettingsDialog();
     const { locale } = useLocale();
     const { t } = useLaravelReactI18n();
 
@@ -105,9 +107,14 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 separator: true,
                 onClick: createProject,
             },
-            ...projectPages,
+            ...projectPages.map((page, index) => ({ ...page, separator: index === projectPages.length - 1 })),
+            {
+                label: t('projects.menu.settings'),
+                icon: FolderCogIcon,
+                onClick: () => openProjectSettings(),
+            },
         ],
-        [createProject, projectPages, t],
+        [createProject, openProjectSettings, projectPages, t],
     );
 
     return (

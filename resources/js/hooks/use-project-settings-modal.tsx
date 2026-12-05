@@ -1,0 +1,104 @@
+import { useLaravelReactI18n } from 'laravel-react-i18n';
+import { BrainCircuitIcon, DatabaseIcon, FolderIcon, TriangleAlertIcon } from 'lucide-react';
+import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
+import type React from 'react';
+import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components/sm-side-bar/types';
+
+const GeneralProjectSettings = lazy(() => import('../components/project-settings/general-project-settings'));
+const DatabaseProjectSettings = lazy(() => import('../components/project-settings/database-project-settings'));
+const AgentTablesProjectSettings = lazy(() => import('../components/project-settings/agent-tables-project-settings'));
+const DangerZoneProjectSettings = lazy(() => import('../components/project-settings/danger-zone-project-settings'));
+
+const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
+
+/**
+ * The sections of the project settings, their name and group being keys of lang/{locale}.json. The memory of the
+ * agent, the archived conversations and the access come with the agent and the privileges.
+ */
+const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
+    {
+        value: 'general',
+        name: 'projects.settings.nav.general',
+        icon: FolderIcon,
+        component: lazyPage(<GeneralProjectSettings />),
+        group: 'projects.settings.nav.groups.project',
+    },
+    {
+        value: 'database',
+        name: 'projects.settings.nav.database',
+        icon: DatabaseIcon,
+        component: lazyPage(<DatabaseProjectSettings />),
+        group: 'projects.settings.nav.groups.project',
+    },
+    {
+        value: 'agent-tables',
+        name: 'projects.settings.nav.agent_tables',
+        icon: BrainCircuitIcon,
+        component: lazyPage(<AgentTablesProjectSettings />),
+        group: 'projects.settings.nav.groups.agent',
+    },
+    {
+        value: 'danger-zone',
+        name: 'projects.settings.nav.danger_zone',
+        icon: TriangleAlertIcon,
+        component: lazyPage(<DangerZoneProjectSettings />),
+        group: 'projects.settings.nav.groups.advanced',
+    },
+];
+
+/**
+ * The sections of the project settings, named in the language of the interface. Every user sees them all until the
+ * privileges arrive.
+ */
+export function useProjectSettingsNavItems(): SmallSidebarNavItem[] {
+    const { t } = useLaravelReactI18n();
+
+    return useMemo(
+        () =>
+            PROJECT_SETTINGS_NAV_ITEMS.map((item) => ({
+                value: item.value,
+                icon: item.icon,
+                component: item.component,
+                name: t(item.name),
+                group: item.group && t(item.group),
+            })),
+        [t],
+    );
+}
+
+type ProjectSettingsContextType = {
+    isOpen: boolean;
+    targetTab: SmallSidebarNavItemValue | undefined;
+    open: (targetTab?: SmallSidebarNavItemValue) => void;
+    close: () => void;
+};
+
+const ProjectSettingsContext = createContext<ProjectSettingsContextType>({
+    isOpen: false,
+    targetTab: undefined,
+    open: () => {},
+    close: () => {},
+});
+
+/**
+ * Opens the settings of the current project from anywhere in its pages, on a given section if needed.
+ */
+const ProjectSettingsProvider = ({ children }: { children: React.ReactNode }) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const [targetTab, setTargetTab] = useState<SmallSidebarNavItemValue | undefined>(undefined);
+
+    const open = useCallback((tab?: SmallSidebarNavItemValue) => {
+        setTargetTab(tab);
+        setIsOpen(true);
+    }, []);
+
+    const close = useCallback(() => setIsOpen(false), []);
+
+    const value = useMemo(() => ({ isOpen, targetTab, open, close }), [isOpen, targetTab, open, close]);
+
+    return <ProjectSettingsContext value={value}>{children}</ProjectSettingsContext>;
+};
+
+const useProjectSettingsDialog = () => useContext(ProjectSettingsContext);
+
+export { ProjectSettingsProvider, useProjectSettingsDialog };

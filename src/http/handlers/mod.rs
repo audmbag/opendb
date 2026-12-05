@@ -5,5 +5,6 @@ pub mod file_tree;
 pub mod home;
 pub mod project;
 pub mod project_home;
+pub mod project_settings;
 pub mod session;
 pub mod settings;

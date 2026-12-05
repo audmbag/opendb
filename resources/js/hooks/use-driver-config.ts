@@ -27,6 +27,7 @@ const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { i
             driver_id: driverConfig.driver_id,
             id: driverConfig.id,
             create_database_if_not_exists: driverConfig.create_database_if_not_exists,
+            from_id: driverConfig.from_id,
         };
     }
 
@@ -40,6 +41,7 @@ const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { i
         ssh: driverConfig.ssh,
         id: driverConfig.id,
         create_database_if_not_exists: driverConfig.create_database_if_not_exists,
+        from_id: driverConfig.from_id,
     };
 };
 
