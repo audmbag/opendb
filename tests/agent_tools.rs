@@ -337,9 +337,10 @@ fn items_statements(driver: Driver) -> [&'static str; 2] {
         ],
         _ => [
             "create table items (id int primary key, label varchar(40), price decimal(8,2), added_on date, \
-             added_at datetime, active boolean, data json, big bigint unsigned)",
+             added_at datetime, active boolean, data json, big bigint unsigned, created_at timestamp(6) null)",
             "insert into items values (1, 'Thé', 12.50, '2026-02-03', '2026-02-03 10:20:30', true, '{\"a\": 1}', \
-             18446744073709551615), (2, 'Café', 3.00, '2025-12-31', '2025-12-31 23:59:59', false, '[]', 0)",
+             18446744073709551615, '2026-02-03 10:20:30.123456'), \
+             (2, 'Café', 3.00, '2025-12-31', '2025-12-31 23:59:59', false, '[]', 0, null)",
         ],
     }
 }
@@ -401,6 +402,7 @@ async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> lara
             }
             _ => {
                 assert_eq!(row["added_at"], "2026-02-03 10:20:30", "{driver:?}");
+                assert_eq!(row["created_at"], "2026-02-03 10:20:30.123456", "{driver:?}: {answer}");
                 assert_eq!(row["big"], "18446744073709551615", "{driver:?}");
                 assert_eq!(row["active"], 1, "{driver:?}");
                 assert!(

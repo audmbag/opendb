@@ -352,7 +352,8 @@ fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
         }
         "FLOAT" | "DOUBLE" => json_value(Value::Float(row.try_get_unchecked::<f64, _>(index)?)),
         "DATE" => Json::String(date_text(row.try_get::<Date, _>(index)?)),
-        "DATETIME" | "TIMESTAMP" => Json::String(date_time_text(row.try_get::<PrimitiveDateTime, _>(index)?)),
+        // Unchecked: sqlx refuses to read a TIMESTAMP as a date and time without a zone, though it is sent as one.
+        "DATETIME" | "TIMESTAMP" => Json::String(date_time_text(row.try_get_unchecked::<PrimitiveDateTime, _>(index)?)),
         "TIME" => Json::String(row.try_get::<MySqlTime, _>(index)?.to_string()),
         "GEOMETRY" | "BIT" | "VECTOR" => json_value(Value::Bytes(row.try_get_unchecked::<Vec<u8>, _>(index)?)),
         // A binary column holding readable text, such as the JSON of MariaDB, shows it; other bytes in hexadecimal.
