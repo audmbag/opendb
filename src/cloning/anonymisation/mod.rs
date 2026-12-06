@@ -427,7 +427,8 @@ pub struct Anonymiser {
     /// The remapped keys alone in their table, by table: those a polymorphic column may name.
     sole_keys: HashMap<String, String>,
     /// The columns of the unique indexes whose values a transformation may repeat, by table.
-    unique_indexes: HashMap<String, Vec<Vec<String>>>,
+    /// The columns of each unique index, each with whether it holds decimals.
+    unique_indexes: HashMap<String, Vec<Vec<(String, bool)>>>,
     generator: Generator,
     /// The salt of the hashes: one value hashes the same throughout the cloning, but not from one cloning to another.
     salt: String,
@@ -521,7 +522,7 @@ impl Anonymiser {
             }
         }
 
-        let mut unique_indexes: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+        let mut unique_indexes: HashMap<String, Vec<Vec<(String, bool)>>> = HashMap::new();
 
         for (table_name, rules) in &tables {
             let Some(table) = schema.table(table_name) else {
@@ -533,12 +534,19 @@ impl Anonymiser {
                     .any(|(name, rule): &(String, Rule)| name == column && !rule.keeps_distinct())
             };
 
+            let decimal = |name: &String| {
+                table
+                    .stored_columns()
+                    .find(|column| &column.name == name)
+                    .is_some_and(|column| ColumnInfo::of(schema, table, column).category() == Category::Decimal)
+            };
+
             for index in table.indexes.iter().filter(|index| index.unique) {
                 if index.columns.iter().any(repeats) {
                     unique_indexes
                         .entry(table_name.clone())
                         .or_default()
-                        .push(index.columns.clone());
+                        .push(index.columns.iter().map(|name| (name.clone(), decimal(name))).collect());
                 }
             }
         }
@@ -616,11 +624,14 @@ impl Anonymiser {
             .get(table)
             .into_iter()
             .flatten()
-            .filter_map(|names| {
-                let positions = names.iter().map(|name| position(name)).collect::<Option<Vec<_>>>()?;
+            .filter_map(|columns| {
+                let positions = columns
+                    .iter()
+                    .map(|(name, decimal)| position(name).map(|index| (index, *decimal)))
+                    .collect::<Option<Vec<_>>>()?;
 
                 Some(UniqueValues {
-                    names: names.clone(),
+                    names: columns.iter().map(|(name, _)| name.clone()).collect(),
                     positions,
                     seen: HashSet::new(),
                     hasher: hasher.clone(),
@@ -649,7 +660,8 @@ impl Anonymiser {
 /// only draw again.
 struct UniqueValues {
     names: Vec<String>,
-    positions: Vec<usize>,
+    /// The position of each column in the row, and whether it holds decimals.
+    positions: Vec<(usize, bool)>,
     seen: HashSet<u64>,
     hasher: RandomState,
 }
@@ -659,9 +671,14 @@ impl UniqueValues {
     fn key(&self, values: &[Value]) -> Option<u64> {
         let mut hasher = self.hasher.build_hasher();
 
-        for position in &self.positions {
+        for (position, decimal) in &self.positions {
             match &values[*position] {
                 Value::Null => return None,
+                Value::Text(text) if *decimal => {
+                    let text = text.trim();
+                    decimal_key(text).as_deref().unwrap_or(text).hash(&mut hasher);
+                }
+                Value::Float(value) if *decimal => decimal_key(&value.to_string()).hash(&mut hasher),
                 Value::Text(text) => text.trim_end().ascii().to_lowercase().hash(&mut hasher),
                 Value::Bytes(bytes) => bytes.hash(&mut hasher),
                 Value::Bool(value) => i64::from(*value).to_string().hash(&mut hasher),
@@ -672,6 +689,33 @@ impl UniqueValues {
 
         Some(hasher.finish())
     }
+}
+
+/// The number a decimal written as text holds, written one way only: `1.50`, `01.5` and `+1.5` give `1.5`, and `-0.0`
+/// gives `0`. None if the text isn't a plain decimal.
+fn decimal_key(text: &str) -> Option<String> {
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let (integer, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let is_digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+
+    if integer.is_empty() && fraction.is_empty() || !is_digits(integer) || !is_digits(fraction) {
+        return None;
+    }
+
+    let integer = integer.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    let number = match (integer.is_empty(), fraction.is_empty()) {
+        (true, true) => return Some("0".to_owned()),
+        (_, true) => integer.to_owned(),
+        (true, false) => format!("0.{fraction}"),
+        (false, false) => format!("{integer}.{fraction}"),
+    };
+
+    Some(if negative { format!("-{number}") } else { number })
 }
 
 /// A polymorphic column of the rows, and the new values of the keys its type column names.
@@ -773,10 +817,12 @@ impl RowAnonymiser<'_> {
             let mut changed = false;
 
             for (position, &(index, rule)) in self.rules.iter().enumerate() {
-                if !repeated
-                    .iter()
-                    .any(|&unique| self.uniques[unique].positions.contains(&index))
-                {
+                if !repeated.iter().any(|&unique| {
+                    self.uniques[unique]
+                        .positions
+                        .iter()
+                        .any(|(position, _)| *position == index)
+                }) {
                     continue;
                 }
 
@@ -821,6 +867,29 @@ impl RowAnonymiser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_decimal_is_written_one_way_only() {
+        for (text, key) in [
+            ("1.50", "1.5"),
+            ("01.5", "1.5"),
+            ("+1.5", "1.5"),
+            ("1.", "1"),
+            ("10.000", "10"),
+            (".25", "0.25"),
+            ("-0.00", "0"),
+            ("-007.10", "-7.1"),
+        ] {
+            assert_eq!(decimal_key(text).as_deref(), Some(key), "{text}");
+        }
+
+        assert_eq!(decimal_key(&1.5_f64.to_string()).as_deref(), Some("1.5"));
+        assert_eq!(decimal_key(&3_f64.to_string()).as_deref(), Some("3"));
+
+        for text in ["", ".", "-", "1e3", "1.2.3", "NaN", "abc"] {
+            assert_eq!(decimal_key(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn a_mask_keeps_the_format_and_the_characters_of_any_alphabet() {
