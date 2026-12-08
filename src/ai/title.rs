@@ -16,8 +16,9 @@ const MAX_LENGTH: usize = 100;
 
 /// Title the conversation. It always ends up with one, so the pages waiting for it stop waiting: its first message
 /// stands for it when the provider fails or answers nothing, as a model spending its whole answer on reasoning does.
+/// A title the user wrote in the meantime is kept.
 pub async fn generate(
-    mut conversation: Conversation,
+    conversation: Conversation,
     message: String,
     provider: Provider,
     model: String,
@@ -29,7 +30,11 @@ pub async fn generate(
     };
     let title = title.unwrap_or_else(|| from_message(&message));
 
-    update!(conversation { title: Some(title) }).await?;
+    let untitled = Conversation::query()
+        .filter(Conversation::id.eq(conversation.id))
+        .filter(Conversation::title.is_null());
+
+    update!(untitled { title: Some(title) }).await?;
 
     Ok(())
 }

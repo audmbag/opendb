@@ -4,6 +4,11 @@ import type { PromptInputMessage } from '@/components/ai-elements/prompt-input';
 import { createSelectors } from '@/lib/utils';
 import type { Conversation } from '@/types/models/conversation';
 
+/**
+ * When the conversation started: the list shows the last started first, as the server sends it, a restored one included.
+ */
+const startedAt = (conversation: Conversation): number => Date.parse(conversation.created_at ?? '') || 0;
+
 interface ConversationStore {
     conversations: Conversation[];
     pendingMessage: PromptInputMessage | null;
@@ -30,7 +35,9 @@ const useConversationStore = createSelectors(
                 fill: (conversations) => set({ conversations: conversations }),
                 add: (conversation: Conversation) =>
                     set((state) => ({
-                        conversations: [conversation, ...state.conversations],
+                        conversations: [conversation, ...state.conversations].sort(
+                            (first, second) => startedAt(second) - startedAt(first),
+                        ),
                     })),
                 remove: (conversation: Conversation) =>
                     set((state) => ({

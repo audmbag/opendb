@@ -1,9 +1,19 @@
 import { router, usePage } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { Loader, MessageSquareTextIcon, PlusCircleIcon } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import {
+    ArchiveIcon,
+    Loader,
+    MessageSquareTextIcon,
+    PencilIcon,
+    PlusCircleIcon,
+    SearchIcon,
+    TrashIcon,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { EmptyState } from '@/components/empty-state';
+import Button from '@/components/form/button';
+import SearchConversationModal from '@/components/modals/search-conversation-modal';
 import type { SidebarMenuItemType } from '@/components/sidebar-menu-item';
 import SidebarMenuItem from '@/components/sidebar-menu-item';
 import {
@@ -37,17 +47,27 @@ const ConversationMenuItem = ({
 };
 
 /**
- * The conversations of the user in the project. Renaming, archiving and deleting them come with the next steps.
+ * The conversations of the user in the project, each one renamed, archived or deleted from its menu.
  */
 const Conversations = () => {
     const { t } = useLaravelReactI18n();
     const { open } = useSidebar();
-    const { loadConversations, loadConversationsRequest } = useConversation();
+    const { loadConversations, loadConversationsRequest, archive, remove, update } = useConversation();
     const conversations = useConversationStore((state) => state.conversations);
+
+    const [editingConversation, setEditingConversation] = useState<Conversation | null>(null);
 
     useEffect(() => {
         loadConversations();
     }, [loadConversations]);
+
+    const handleUpdateTitle = useCallback(
+        (conversation: Conversation, value: string) => {
+            setEditingConversation(null);
+            update(conversation, { title: value });
+        },
+        [update],
+    );
 
     if (loadConversationsRequest.processing) {
         return (
@@ -71,7 +91,30 @@ const Conversations = () => {
                                 conversation={conversation}
                                 hiddenOnSidebarClosed
                                 viewTransition
+                                editing={editingConversation?.id === conversation.id}
+                                onSubmitEditing={(value) => handleUpdateTitle(conversation, value)}
+                                onCancelEditing={() => setEditingConversation(null)}
                                 href={conversationUrl(conversation.project_id, conversation.id)}
+                                options={[
+                                    {
+                                        label: t('common.edit'),
+                                        icon: PencilIcon,
+                                        separator: true,
+                                        onClick: () => setEditingConversation(conversation),
+                                    },
+                                    {
+                                        label: t('conversations.archive'),
+                                        icon: ArchiveIcon,
+                                        destructive: true,
+                                        onClick: () => archive(conversation),
+                                    },
+                                    {
+                                        label: t('common.delete'),
+                                        icon: TrashIcon,
+                                        destructive: true,
+                                        onClick: () => void remove(conversation),
+                                    },
+                                ]}
                             />
                         ))}
                     </SidebarMenu>
@@ -90,6 +133,8 @@ const Conversations = () => {
 export default function ChatSideBar() {
     const { t } = useLaravelReactI18n();
     const projectId = usePage<{ project: Project }>().props.project.id;
+
+    const [searchOpen, setSearchOpen] = useState(false);
 
     const items = useMemo<SidebarMenuItemType[]>(
         () => [
@@ -116,25 +161,41 @@ export default function ChatSideBar() {
         [projectId],
     );
 
+    useHotkeys('alt+k', () => setSearchOpen((open) => !open), {
+        enableOnFormTags: true,
+        preventDefault: true,
+    });
+
     return (
-        <Sidebar className="absolute hidden h-full flex-1 overflow-hidden md:flex" collapsible="icon">
-            <SidebarHeader className="flex flex-row flex-wrap justify-end gap-2">
-                <SidebarTrigger aria-label={t('common.toggle_sidebar')} />
-            </SidebarHeader>
-            <SidebarContent className="overflow-hidden">
-                <SidebarGroup className="shrink-0">
-                    <SidebarGroupContent>
-                        <SidebarMenu>
-                            {items.map((item) => (
-                                <SidebarMenuItem key={item.label} {...item} />
-                            ))}
-                        </SidebarMenu>
-                    </SidebarGroupContent>
-                </SidebarGroup>
-                <SidebarGroup className="min-h-0 flex-1">
-                    <Conversations />
-                </SidebarGroup>
-            </SidebarContent>
-        </Sidebar>
+        <>
+            <Sidebar className="absolute hidden h-full flex-1 overflow-hidden md:flex" collapsible="icon">
+                <SidebarHeader className="flex flex-row flex-wrap justify-between gap-2">
+                    <Button
+                        icon={SearchIcon}
+                        variant="secondary"
+                        size="icon-sm"
+                        tooltip={[t('conversations.search'), ['Alt', 'K']]}
+                        aria-label={t('conversations.search')}
+                        onClick={() => setSearchOpen(true)}
+                    />
+                    <SidebarTrigger aria-label={t('common.toggle_sidebar')} />
+                </SidebarHeader>
+                <SidebarContent className="overflow-hidden">
+                    <SidebarGroup className="shrink-0">
+                        <SidebarGroupContent>
+                            <SidebarMenu>
+                                {items.map((item) => (
+                                    <SidebarMenuItem key={item.label} {...item} />
+                                ))}
+                            </SidebarMenu>
+                        </SidebarGroupContent>
+                    </SidebarGroup>
+                    <SidebarGroup className="min-h-0 flex-1">
+                        <Conversations />
+                    </SidebarGroup>
+                </SidebarContent>
+            </Sidebar>
+            <SearchConversationModal open={searchOpen} onOpenChange={setSearchOpen} />
+        </>
     );
 }

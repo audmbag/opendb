@@ -2,11 +2,14 @@ import { useChat } from '@ai-sdk/react';
 import { router, useHttp, usePage } from '@inertiajs/react';
 import type { ToolUIPart, UIMessage } from 'ai';
 import { DefaultChatTransport } from 'ai';
+import { Trash2Icon } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { PromptInputMessage } from '@/components/ai-elements/prompt-input';
+import AlertDialog from '@/components/alert-dialog';
 import { getLocale } from '@/hooks/use-locale';
-import { trans, translateMessage } from '@/lib/i18n';
+import { useProjectSettingsDialog } from '@/hooks/use-project-settings-modal';
+import { trans, translateError, translateMessage } from '@/lib/i18n';
 import type { ServerMessage } from '@/lib/i18n';
 import { xsrfToken } from '@/lib/xsrf';
 import { useAgentSettingsStore } from '@/store/use-agent-settings-store';
@@ -191,6 +194,8 @@ const useConversation = () => {
     const conversations = useConversationStore((state) => state.conversations);
     const fillConversations = useConversationStore((state) => state.fill);
     const addConversation = useConversationStore((state) => state.add);
+    const removeConversation = useConversationStore((state) => state.remove);
+    const renameConversation = useConversationStore((state) => state.rename);
     const setPendingMessage = useConversationStore((state) => state.setPendingMessage);
 
     const loadConversationsRequest = useHttp<null, { data: Conversation[] }>();
@@ -203,9 +208,18 @@ const useConversation = () => {
         model: null,
     });
 
+    const archiveConversationsRequest = useHttp<null, null>();
+    const updateConversationsRequest = useHttp<{ title: string }, SingleConversationResponse>({
+        title: '',
+    });
+
     // The request methods of useHttp keep their identity between renders, unlike the object holding them.
     const { get: getConversations } = loadConversationsRequest;
     const { setData: setStartData, post: postStart } = startConversationRequest;
+    const { patch: patchConversation, delete: deleteConversation } = archiveConversationsRequest;
+    const { setData: setUpdateData, post: postUpdate } = updateConversationsRequest;
+
+    const { open: openProjectSettings } = useProjectSettingsDialog();
 
     const projectId = project.id;
 
@@ -254,6 +268,82 @@ const useConversation = () => {
         [addConversation, postStart, projectId, setPendingMessage, setStartData],
     );
 
+    /**
+     * Leave the conversation once it is put away or deleted, when it is the one open: another one stays where it is.
+     */
+    const leave = useCallback(
+        (left: Conversation) => {
+            if (left.id === conversation?.id) {
+                router.visit(`/${projectId}`, { viewTransition: true });
+            }
+        },
+        [conversation?.id, projectId],
+    );
+
+    const archive = useCallback(
+        (archived: Conversation) => {
+            void patchConversation(`/conversations/${archived.id}/archive`, {
+                onSuccess: () => {
+                    removeConversation(archived);
+                    toast.success(trans('conversations.archived'), {
+                        description: trans('conversations.archived_description'),
+                        action: {
+                            label: trans('conversations.see_archives'),
+                            onClick: () => openProjectSettings('archives'),
+                        },
+                    });
+                    leave(archived);
+                },
+            });
+        },
+        [leave, openProjectSettings, patchConversation, removeConversation],
+    );
+
+    const remove = useCallback(
+        async (deleted: Conversation) => {
+            const confirmation = await AlertDialog.call({
+                title: trans('conversations.delete_title'),
+                icon: Trash2Icon,
+                variant: 'destructive',
+                description: trans('conversations.delete_description'),
+            });
+
+            if (!confirmation) {
+                return;
+            }
+
+            await deleteConversation(`/conversations/${deleted.id}`, {
+                onSuccess: () => {
+                    removeConversation(deleted);
+                    toast.success(trans('conversations.deleted'));
+                    leave(deleted);
+                },
+            });
+        },
+        [deleteConversation, leave, removeConversation],
+    );
+
+    const update = useCallback(
+        (renamed: Conversation, data: { title: string }) => {
+            setUpdateData('title', data.title);
+
+            void postUpdate(`/conversations/${renamed.id}`, {
+                onSuccess: (response) => {
+                    renameConversation(response.conversation.id, response.conversation.title ?? '');
+                    toast.success(trans('conversations.title_updated'));
+                },
+                onError: (errors) => {
+                    toast.error(
+                        trans('common.error_with_message', {
+                            message: translateError(trans, 'title', errors.title) ?? '',
+                        }),
+                    );
+                },
+            });
+        },
+        [postUpdate, renameConversation, setUpdateData],
+    );
+
     return {
         project,
         conversation,
@@ -264,6 +354,10 @@ const useConversation = () => {
         loadConversations,
         startConversationRequest,
         loadConversationsRequest,
+        updateConversationsRequest,
+        archive,
+        remove,
+        update,
     };
 };
 

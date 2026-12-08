@@ -1,7 +1,8 @@
 mod support;
 
 use app::models::{
-    AiModel, Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, Role, User,
+    AiModel, Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, Role, ToolPart,
+    ToolState, User,
 };
 use laravel::db::Json;
 use laravel::model::{create, update};
@@ -408,4 +409,170 @@ async fn the_agent_is_told_the_access_mode_the_user_chose(app: Application) -> l
     assert!(system(1).is_some_and(|system| system.contains("- Active mode: Read-write")));
 
     Ok(())
+}
+
+#[laravel::test]
+async fn the_user_renames_a_conversation(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+    let url = format!("/conversations/{}", conversation.id);
+
+    app.post(&url)
+        .acting_as(&user)
+        .json(json!({ "title": "  Ventes de mars  " }))
+        .await
+        .assert_ok()
+        .assert_json_path("conversation.title", "Ventes de mars");
+    app.post(&url)
+        .acting_as(&user)
+        .json(json!({ "title": "ab" }))
+        .await
+        .assert_invalid(&["title"]);
+    app.post(&url)
+        .acting_as(&other)
+        .json(json!({ "title": "Les miennes" }))
+        .await
+        .assert_not_found();
+
+    let conversation = Conversation::find_or_fail(conversation.id).await?;
+    assert_eq!(conversation.title.as_deref(), Some("Ventes de mars"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_title_the_user_wrote_is_kept_when_the_model_writes_its_own(_app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        title: "Ventes du mois",
+        ..Script::default()
+    })
+    .await;
+    let provider = fake.provider().await?;
+    let user = User::factory().create().await?;
+    let (_, mut conversation) = conversation_of(&user).await?;
+    update!(conversation { title: None::<String> }).await?;
+    let started = conversation.clone();
+    update!(conversation {
+        title: Some("Mon titre".to_string())
+    })
+    .await?;
+
+    app::ai::title::generate(
+        started,
+        "Quelles sont les ventes ?".to_string(),
+        provider,
+        MODEL.to_string(),
+    )
+    .await?;
+
+    let conversation = Conversation::find_or_fail(conversation.id).await?;
+    assert_eq!(conversation.title.as_deref(), Some("Mon titre"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deleted_conversation_leaves_with_its_messages(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+    say(&conversation, Role::User, "Bonjour").await?;
+    say(&conversation, Role::Assistant, "Bonjour !").await?;
+    let url = format!("/conversations/{}", conversation.id);
+
+    app.delete(&url).acting_as(&other).await.assert_not_found();
+    app.delete(&url).acting_as(&user).await.assert_no_content();
+
+    assert!(Conversation::find(conversation.id).await?.is_none());
+    assert_eq!(
+        ConversationMessage::query()
+            .filter(ConversationMessage::conversation_id.eq(conversation.id))
+            .count()
+            .await?,
+        0
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_search_reads_the_titles_and_the_text_of_the_messages(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let (project, sales) = conversation_of(&user).await?;
+    say(&sales, Role::User, "Combien de clients ont commandé en mars ?").await?;
+    let discount = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+        title: Some("Remises".to_string()),
+    })
+    .await?;
+    say(&discount, Role::User, "Quels produits ont \"50%\" de remise ?").await?;
+    let mut archived = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+        title: Some("Clients archivés".to_string()),
+    })
+    .await?;
+    update!(archived { is_archived: true }).await?;
+    create!(Conversation {
+        user_id: other.id,
+        project_id: project.id,
+        title: Some("Clients d'un autre".to_string()),
+    })
+    .await?;
+    let tool = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+        title: Some("Lecture".to_string()),
+    })
+    .await?;
+    let mut read = ToolPart::new("ReadQuery", "call-1");
+    read.state = ToolState::OutputAvailable;
+    read.output = Some("[{\"name\": \"clients\"}]".to_string());
+    create!(ConversationMessage {
+        conversation_id: tool.id,
+        role: Role::Assistant,
+        parts: Json(vec![MessagePart::Tool(read)]),
+    })
+    .await?;
+    let search = |text: &str| {
+        app.get(format!(
+            "/{}/conversations/search?search={}",
+            project.id,
+            urlencoding(text)
+        ))
+    };
+
+    search("CLIENTS")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.title", "Ventes")
+        .assert_json_path("data.0.excerpt", "Combien de clients ont commandé en mars ?");
+    search("\"50%\"")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.title", "Remises");
+    search("5%")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+    search("remises")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.excerpt", Value::Null);
+
+    Ok(())
+}
+
+fn urlencoding(text: &str) -> String {
+    text.bytes().map(|byte| format!("%{byte:02X}")).collect()
 }

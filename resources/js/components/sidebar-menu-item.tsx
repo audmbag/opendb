@@ -2,12 +2,14 @@ import { Link, usePage } from '@inertiajs/react';
 import { ExternalLinkIcon, MoreHorizontalIcon } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import * as React from 'react';
-import { Fragment } from 'react';
+import { useLaravelReactI18n } from 'laravel-react-i18n';
+import { Fragment, useCallback } from 'react';
 import DropdownMenu from '@/components/dropdown-menu';
 import type { DropdownMenuItemType } from '@/components/dropdown-menu';
 import Button from '@/components/form/button';
 import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { Separator } from '@/components/ui/separator';
+import { Editable, EditableArea, EditableInput, EditablePreview } from '@/components/ui/editable';
 import { SidebarMenuButton, SidebarMenuItem as UISidebarMenuItem, useSidebar } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
@@ -29,6 +31,12 @@ export type SidebarMenuItemType = {
      * Shows a placeholder instead of the label while it is not known yet, like the title being generated.
      */
     loading?: boolean;
+    /**
+     * Shows a field to rename the entry in place of its label.
+     */
+    editing?: boolean;
+    onSubmitEditing?: (value: string) => void;
+    onCancelEditing?: () => void;
 };
 
 /**
@@ -40,8 +48,7 @@ const preventLinkNavigation = (event: React.MouseEvent) => {
 };
 
 /**
- * An entry of a sidebar: a link, a button, or a link with a menu of its own. Renaming an entry in place comes back
- * with the conversations.
+ * An entry of a sidebar: a link, a button, or a link with a menu of its own, renamed in place when it is edited.
  */
 export const SidebarMenuItem = ({
     label,
@@ -56,13 +63,30 @@ export const SidebarMenuItem = ({
     isActive,
     viewTransition,
     loading = false,
+    editing,
+    onSubmitEditing,
+    onCancelEditing,
     onClick,
     ...props
 }: SidebarMenuItemType & React.ComponentProps<typeof Fragment>) => {
+    const { t } = useLaravelReactI18n();
     const { open } = useSidebar();
     const { url } = usePage();
 
     const isCurrentPage = isActive ?? (!!href && !external && url.split('?')[0] === href);
+
+    const handleEditing = useCallback(
+        (value: string) => {
+            if (value === label) {
+                onCancelEditing?.();
+
+                return;
+            }
+
+            onSubmitEditing?.(value);
+        },
+        [label, onCancelEditing, onSubmitEditing],
+    );
 
     const content = (
         <>
@@ -99,16 +123,33 @@ export const SidebarMenuItem = ({
                     <UISidebarMenuItem>
                         <SidebarMenuButton
                             asChild
-                            tooltip={label}
+                            // The tooltip would take the first Escape, meant to cancel the renaming.
+                            tooltip={editing ? undefined : label}
                             variant={variant}
                             isActive={isCurrentPage}
                             title={hiddenOnSidebarClosed ? label : undefined}
                             className={cn(
                                 'text-nowrap data-active:bg-zinc-200 data-active:text-sidebar-foreground data-active:hover:bg-zinc-200 dark:data-active:bg-zinc-800',
-                                { relative: options.length > 0 },
+                                {
+                                    relative: options.length > 0,
+                                    'p-0': editing,
+                                },
                             )}
                         >
-                            {onClick && !href ? (
+                            {editing ? (
+                                <Editable
+                                    defaultValue={label}
+                                    onSubmit={handleEditing}
+                                    onCancel={onCancelEditing}
+                                    placeholder={t('conversations.title_placeholder')}
+                                    editing={editing}
+                                >
+                                    <EditableArea>
+                                        <EditablePreview />
+                                        <EditableInput className="px-1" autoComplete="off" />
+                                    </EditableArea>
+                                </Editable>
+                            ) : onClick && !href ? (
                                 <button type="button" onClick={onClick}>
                                     {content}
                                 </button>

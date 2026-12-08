@@ -1,5 +1,5 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { BrainCircuitIcon, DatabaseIcon, FolderIcon, TriangleAlertIcon } from 'lucide-react';
+import { ArchiveIcon, BrainCircuitIcon, DatabaseIcon, FolderIcon, TriangleAlertIcon } from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components/sm-side-bar/types';
@@ -7,13 +7,14 @@ import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components
 const GeneralProjectSettings = lazy(() => import('../components/project-settings/general-project-settings'));
 const DatabaseProjectSettings = lazy(() => import('../components/project-settings/database-project-settings'));
 const AgentTablesProjectSettings = lazy(() => import('../components/project-settings/agent-tables-project-settings'));
+const ArchivesProjectSettings = lazy(() => import('../components/project-settings/archives-project-settings'));
 const DangerZoneProjectSettings = lazy(() => import('../components/project-settings/danger-zone-project-settings'));
 
 const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
  * The sections of the project settings, their name and group being keys of lang/{locale}.json. The memory of the
- * agent, the archived conversations and the access come with the agent and the privileges.
+ * agent and the access come with the agent and the privileges.
  */
 const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
     {
@@ -35,6 +36,13 @@ const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         name: 'projects.settings.nav.agent_tables',
         icon: BrainCircuitIcon,
         component: lazyPage(<AgentTablesProjectSettings />),
+        group: 'projects.settings.nav.groups.agent',
+    },
+    {
+        value: 'archives',
+        name: 'projects.settings.nav.archives',
+        icon: ArchiveIcon,
+        component: lazyPage(<ArchivesProjectSettings />),
         group: 'projects.settings.nav.groups.agent',
     },
     {

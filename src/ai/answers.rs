@@ -54,12 +54,7 @@ impl Answers {
     /// Follow a new answer of the conversation. An answer still being written there is stopped first, and waited for
     /// until it is saved, so the messages stay in the order they were written.
     pub async fn start(self: &Arc<Self>, conversation_id: Uuid, project_id: Ulid, user_id: u64) -> Running {
-        if let Some(previous) = self.find(conversation_id) {
-            previous.stop();
-
-            let mut finished = previous.finished.subscribe();
-            let _ = tokio::time::timeout(STOP_TIMEOUT, finished.wait_for(|finished| *finished)).await;
-        }
+        self.stop(conversation_id).await;
 
         let answer = Arc::new(Answer {
             project_id,
@@ -84,6 +79,17 @@ impl Answers {
     pub fn cancel(&self, conversation_id: Uuid) {
         if let Some(answer) = self.find(conversation_id) {
             answer.stop();
+        }
+    }
+
+    /// Stop the answer being written in the conversation and wait until it is saved, before the conversation is put
+    /// away or deleted.
+    pub async fn stop(&self, conversation_id: Uuid) {
+        if let Some(answer) = self.find(conversation_id) {
+            answer.stop();
+
+            let mut finished = answer.finished.subscribe();
+            let _ = tokio::time::timeout(STOP_TIMEOUT, finished.wait_for(|finished| *finished)).await;
         }
     }
 

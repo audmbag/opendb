@@ -1,6 +1,8 @@
 pub mod agent_tables;
+pub mod archived_conversations;
 pub mod artifacts;
 pub mod cloning;
+pub mod conversation_search;
 pub mod conversations;
 pub mod driver_config;
 pub mod file_tree;

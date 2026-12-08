@@ -3,8 +3,9 @@ use laravel::http::middleware::{LimitBody, PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, artifacts, cloning, conversations, driver_config, file_tree, home, project, project_files,
-    project_home, project_settings, providers, session, settings, tables, tool_forms,
+    agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
+    file_tree, home, project, project_files, project_home, project_settings, providers, session, settings, tables,
+    tool_forms,
 };
 
 pub fn routes(route: &mut Router) {
@@ -57,6 +58,15 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/{project}/save-with-cloning", cloning::store)
                 .middleware(Timeout::none());
+            // Everyone who reaches the project keeps their own archived conversations.
+            route
+                .prefix("/{project}/settings/archived-conversations")
+                .group(|route| {
+                    route.get("/", archived_conversations::index);
+                    route.delete("/", archived_conversations::destroy_all);
+                    route.patch("/{conversation}/restore", archived_conversations::restore);
+                    route.delete("/{conversation}", archived_conversations::destroy);
+                });
             route.get("/{project}/cloning/anonymisation", cloning::anonymisation);
             route.get("/{project}/cloning/{cloning}/progress", cloning::progress);
             route.post("/{project}/cloning/{cloning}/cancel", cloning::cancel);
@@ -64,6 +74,9 @@ pub fn routes(route: &mut Router) {
 
         route.prefix("/conversations/{conversation}").group(|route| {
             route.get("/", conversations::show);
+            route.post("/", conversations::update);
+            route.delete("/", conversations::destroy);
+            route.patch("/archive", archived_conversations::store);
             // An answer lasts as long as the model writes: it goes on once the page stops reading it. A message may join
             // 3 files of 10 MB, sent in Base64.
             route
@@ -87,6 +100,7 @@ pub fn routes(route: &mut Router) {
         route.prefix("/{project}").group(|route| {
             route.get("/", project_home::show);
             route.get("/conversations", conversations::index);
+            route.get("/conversations/search", conversation_search::index);
             route.post("/conversations", conversations::store);
             route.get("/chat/{conversation}", conversations::page);
             route.get("/files", project_files::index);

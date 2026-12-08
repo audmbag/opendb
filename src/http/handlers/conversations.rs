@@ -6,7 +6,7 @@ use laravel::container::Inject;
 use laravel::db::Json as JsonColumn;
 use laravel::http::{Json, NoContent, Streamed};
 use laravel::inertia::{self, Page, props};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::task;
 use laravel::validation::invalid;
@@ -173,6 +173,44 @@ pub async fn show(
     let conversation = owned(conversation, &user)?;
 
     Ok(Json(json!({ "conversation": conversation })))
+}
+
+#[laravel::input(fills = Conversation)]
+#[validate(authenticated)]
+pub struct RenameInput {
+    #[validate(
+        required.message("validation.required"),
+        min_length(3).message(r#"{"key":"validation.min.string","params":{"min":":min"}}"#),
+        max_length(255).message(r#"{"key":"validation.max.string","params":{"max":":max"}}"#),
+    )]
+    pub title: String,
+}
+
+/// Rename the conversation, a title the model is still writing included: the one of the user is kept.
+pub async fn update(
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<RenameInput>,
+) -> laravel::Result<Json<Value>> {
+    let mut conversation = owned(conversation, &user)?;
+
+    update!(conversation { ..input }).await?;
+
+    Ok(Json(json!({ "conversation": conversation })))
+}
+
+/// Delete the conversation with its messages, once the answer being written there, if any, is stopped and saved.
+pub async fn destroy(
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+    answers: Inject<Answers>,
+) -> laravel::Result<NoContent> {
+    let conversation = owned(conversation, &user)?;
+
+    answers.stop(conversation.id).await;
+    conversation.delete().await?;
+
+    Ok(NoContent)
 }
 
 /// A message of the chat of the page: only its role, its text and the files joined to it are read.

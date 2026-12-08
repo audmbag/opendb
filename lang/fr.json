@@ -858,7 +858,7 @@
     "conversations.archived_description": "Retrouvez-la dans les paramètres du projet.",
     "conversations.archives_description": "Restaurez une conversation pour la retrouver dans la barre latérale.",
     "conversations.delete_all": "Tout supprimer",
-    "conversations.delete_all_description": "Les :count conversations archivées et leurs messages seront supprimés définitivement.",
+    "conversations.delete_all_description": "{1} La conversation archivée et ses messages seront supprimés définitivement.|[2,*] Les :count conversations archivées et leurs messages seront supprimés définitivement.",
     "conversations.delete_all_title": "Supprimer toutes les archives ?",
     "conversations.delete_archived_description": "« :title » et tous ses messages seront supprimés définitivement.",
     "conversations.delete_description": "Êtes-vous sûr de vouloir supprimer définitivement cette conversation ?",
