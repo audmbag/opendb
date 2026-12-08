@@ -4,6 +4,7 @@
 pub mod bindings;
 pub mod create_record;
 pub mod english;
+pub mod files;
 pub mod guards;
 pub mod statement;
 
@@ -21,6 +22,7 @@ use crate::ai::settings::AgentSettings;
 use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::create_record::{Submission, submission_key};
 use crate::ai::tools::english::message;
+use crate::ai::tools::files::ProjectFiles;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
 use crate::models::{Driver, DriverConfig, MemoryEntry, MemoryFailure};
 use crate::query_plan;
@@ -44,12 +46,19 @@ pub enum AgentTool {
     ShowRecord,
     ExplainQuery,
     UpdateProjectMemory,
+    ListFiles,
+    ReadFile,
+    FileExists,
+    GetFileMetadata,
     WriteQuery,
     CreateRecord,
+    WriteFile,
+    CopyFile,
+    DeleteFile,
 }
 
 impl AgentTool {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 20] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -61,8 +70,15 @@ impl AgentTool {
         Self::ShowRecord,
         Self::ExplainQuery,
         Self::UpdateProjectMemory,
+        Self::ListFiles,
+        Self::ReadFile,
+        Self::FileExists,
+        Self::GetFileMetadata,
         Self::WriteQuery,
         Self::CreateRecord,
+        Self::WriteFile,
+        Self::CopyFile,
+        Self::DeleteFile,
     ];
 
     /// The tools of the mode: those that change the database only in the read-write mode.
@@ -74,7 +90,10 @@ impl AgentTool {
     }
 
     fn writes(self) -> bool {
-        matches!(self, Self::WriteQuery | Self::CreateRecord)
+        matches!(
+            self,
+            Self::WriteQuery | Self::CreateRecord | Self::WriteFile | Self::CopyFile | Self::DeleteFile
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -90,6 +109,13 @@ impl AgentTool {
             Self::ShowRecord => "ShowRecord",
             Self::ExplainQuery => "ExplainQuery",
             Self::UpdateProjectMemory => "UpdateProjectMemory",
+            Self::ListFiles => "ListFiles",
+            Self::ReadFile => "ReadFile",
+            Self::FileExists => "FileExists",
+            Self::GetFileMetadata => "GetFileMetadata",
+            Self::WriteFile => "WriteFile",
+            Self::CopyFile => "CopyFile",
+            Self::DeleteFile => "DeleteFile",
             Self::WriteQuery => "WriteQuery",
             Self::CreateRecord => "CreateRecord",
         }
@@ -188,6 +214,27 @@ impl AgentTool {
                 (replace the entry containing `match` with `note`) or `remove` (remove the entry containing `match`). \
                 `match` is an extract of the text of an existing entry, which must point to a single one."
                 .to_owned(),
+            Self::ListFiles => "List the files and directories directly within a path of the working folder of the \
+                project. Returns a JSON object with separate \"directories\" and \"files\" arrays of paths."
+                .to_owned(),
+            Self::ReadFile => "Read and return the UTF-8 text contents of a file of the working folder of the project. \
+                Files larger than 256 KB or that are not valid UTF-8 text (such as images or other binary files) are \
+                rejected."
+                .to_owned(),
+            Self::FileExists => "Determine whether a file exists in the working folder of the project.".to_owned(),
+            Self::GetFileMetadata => "Get metadata for a file of the working folder of the project (size in bytes, last \
+                modified time as a Unix timestamp, MIME type) without reading its contents. Use ReadFile to read the \
+                contents."
+                .to_owned(),
+            Self::WriteFile => "Write UTF-8 text contents to a file of the working folder of the project, creating it \
+                (and any parent directories) or overwriting it if it already exists."
+                .to_owned(),
+            Self::CopyFile => "Copy a file to a new path of the working folder of the project. The source file is left \
+                unchanged."
+                .to_owned(),
+            Self::DeleteFile => "Permanently delete a file from the working folder of the project. This cannot be \
+                undone: the user approves it first."
+                .to_owned(),
             Self::CreateRecord => "Prepares the creation of a record in a table. NEVER write an INSERT query yourself to \
                 create a record: always use this tool with the name of the target table. An interactive form, generated \
                 from the structure of the table, will be shown to the user; do not make up values for the fields the \
@@ -201,6 +248,12 @@ impl AgentTool {
 
     /// The parameters of the tool, as a JSON schema.
     fn parameters(self) -> Value {
+        if self.is_file_tool() {
+            let (properties, required) = files::parameters(self.name());
+
+            return json!({ "type": "object", "properties": properties, "required": required });
+        }
+
         let properties = match self {
             Self::ReadQuery => json!({
                 "query": {
@@ -329,6 +382,7 @@ impl AgentTool {
                 },
             }),
             Self::DatabaseSchema | Self::ListTables => json!({}),
+            _ => json!({}),
         };
         let required: &[&str] = match self {
             Self::ReadQuery => &["query", "bindings"],
@@ -341,10 +395,23 @@ impl AgentTool {
             Self::ExplainQuery | Self::WriteQuery => &["query", "bindings"],
             Self::CreateRecord => &["table"],
             Self::UpdateProjectMemory => &["action"],
-            Self::DatabaseSchema | Self::ListTables => &[],
+            _ => &[],
         };
 
         json!({ "type": "object", "properties": properties, "required": required })
+    }
+
+    fn is_file_tool(self) -> bool {
+        matches!(
+            self,
+            Self::ListFiles
+                | Self::ReadFile
+                | Self::FileExists
+                | Self::GetFileMetadata
+                | Self::WriteFile
+                | Self::CopyFile
+                | Self::DeleteFile
+        )
     }
 
     pub fn definition(self, max_rows: usize) -> Tool {
@@ -381,6 +448,8 @@ pub struct Toolbox {
     conversation_id: Option<Uuid>,
     /// The project whose memory the agent changes.
     project_id: Option<Ulid>,
+    /// The files of the working folder of the project, with the folder as the approval of a deletion names it.
+    files: Option<(ProjectFiles, String)>,
     /// The rows a query may give the model, as the user chose in their settings.
     max_rows: usize,
 }
@@ -395,6 +464,7 @@ impl Toolbox {
             browser: None,
             conversation_id: None,
             project_id: None,
+            files: None,
             max_rows: AgentSettings::default().max_rows,
         }
     }
@@ -416,6 +486,15 @@ impl Toolbox {
     /// The tools of an answer in the project, whose memory the agent changes.
     pub fn in_project(mut self, project_id: Ulid) -> Self {
         self.project_id = Some(project_id);
+
+        self
+    }
+
+    /// The tools reading and changing the files of the working folder, as the given user reaches them.
+    pub fn with_files(mut self, root: &str, user_id: u64) -> Self {
+        self.files = ProjectFiles::new(root, user_id)
+            .ok()
+            .map(|files| (files, root.to_owned()));
 
         self
     }
@@ -449,6 +528,15 @@ impl Toolbox {
                 self.schema().await.ok()?.table(table)?;
 
                 Some(json!({ "key": "ai.approvals.form_input", "params": {} }).to_string())
+            }
+            AgentTool::DeleteFile => {
+                let path = arguments["path"].as_str().unwrap_or_default();
+                let directory = self.files.as_ref().map_or("", |(_, root)| root.as_str());
+
+                Some(
+                    json!({ "key": "ai.approvals.delete_file", "params": { "path": path, "directory": directory } })
+                        .to_string(),
+                )
             }
             _ => None,
         }
@@ -489,6 +577,15 @@ impl Toolbox {
             Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
             Some(AgentTool::CreateRecord) => self.create_record(call_id, &arguments).await,
             Some(AgentTool::UpdateProjectMemory) => self.update_project_memory(&arguments).await,
+            Some(
+                tool @ (AgentTool::ListFiles
+                | AgentTool::ReadFile
+                | AgentTool::FileExists
+                | AgentTool::GetFileMetadata
+                | AgentTool::WriteFile
+                | AgentTool::CopyFile
+                | AgentTool::DeleteFile),
+            ) => self.file_tool(tool, &arguments).await,
             None => Err(format!(
                 "There is no `{name}` tool. Call one of the tools you were given."
             )),
@@ -514,6 +611,25 @@ impl Toolbox {
 
     async fn schema(&mut self) -> Result<Arc<DatabaseSchema>, String> {
         Ok(self.browser().await?.schema.clone())
+    }
+
+    async fn file_tool(&self, tool: AgentTool, arguments: &Value) -> Result<String, String> {
+        let (files, _) = self.files.as_ref().ok_or("The project has no working folder.")?;
+        let text = |name: &str| arguments[name].as_str().unwrap_or_default().to_owned();
+
+        match tool {
+            AgentTool::ListFiles => {
+                files
+                    .list(&text("path"), arguments["recursive"].as_bool().unwrap_or(false))
+                    .await
+            }
+            AgentTool::ReadFile => files.read(&text("path")).await,
+            AgentTool::FileExists => Ok(files.exists(&text("path")).await),
+            AgentTool::GetFileMetadata => files.metadata(&text("path")).await,
+            AgentTool::WriteFile => files.write(&text("path"), &text("contents")).await,
+            AgentTool::CopyFile => files.copy(&text("from"), &text("to")).await,
+            _ => files.delete(&text("path")).await,
+        }
     }
 
     async fn update_project_memory(&self, arguments: &Value) -> Result<String, String> {

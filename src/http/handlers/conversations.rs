@@ -337,6 +337,7 @@ pub async fn chat(
         toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into())
             .in_conversation(conversation.id)
             .in_project(project.id)
+            .with_files(&project.path, user.id)
             .with_max_rows(settings.max_rows),
         conversation,
         provider,
