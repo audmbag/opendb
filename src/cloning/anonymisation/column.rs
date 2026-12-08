@@ -85,7 +85,7 @@ impl<'a> ColumnInfo<'a> {
             // Only their own bytes, or NULL, fit a spatial or bit column.
             Kind::Binary | Kind::Geometry | Kind::Bits(_) => Category::Binary,
             Kind::Date => Category::Date,
-            Kind::Time => Category::Time,
+            Kind::Time | Kind::Duration => Category::Time,
             Kind::DateTime | Kind::TimestampTz => Category::DateTime,
             Kind::Json => Category::Json,
             Kind::Other => Category::Other,

@@ -45,6 +45,8 @@ pub enum Kind {
     Binary,
     Date,
     Time,
+    /// A MySQL time that holds durations, negative or of a day or more: an interval in PostgreSQL.
+    Duration,
     DateTime,
     TimestampTz,
     Json,
@@ -186,17 +188,36 @@ impl TableSchema {
     }
 }
 
-/// A PostgreSQL enum type, recreated in another PostgreSQL database.
+/// A type a PostgreSQL database defines, recreated in another PostgreSQL database before its tables.
 #[derive(Clone, Debug)]
-pub struct EnumType {
+pub struct UserType {
     pub name: String,
-    pub labels: Vec<String>,
+    pub definition: TypeDefinition,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeDefinition {
+    Enum {
+        labels: Vec<String>,
+    },
+    /// Its attributes, as `name type` in PostgreSQL's SQL.
+    Composite {
+        attributes: Vec<String>,
+    },
+    Domain {
+        base: String,
+        default: Option<String>,
+        not_null: bool,
+        /// The name and the definition of each of its constraints.
+        constraints: Vec<(String, String)>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DatabaseSchema {
     pub tables: Vec<TableSchema>,
-    pub enum_types: Vec<EnumType>,
+    /// The types of a PostgreSQL database, in the order they were made: each after those it uses.
+    pub types: Vec<UserType>,
     pub views: Vec<ViewSchema>,
     pub triggers: Vec<TriggerSchema>,
 }
@@ -229,7 +250,7 @@ impl Tables {
         self.0.get_mut(name)
     }
 
-    fn into_schema(self, enum_types: Vec<EnumType>) -> DatabaseSchema {
+    fn into_schema(self, types: Vec<UserType>) -> DatabaseSchema {
         let mut tables: Vec<TableSchema> = self.0.into_values().collect();
 
         for column in tables.iter_mut().flat_map(|table| table.columns.iter_mut()) {
@@ -238,7 +259,7 @@ impl Tables {
 
         DatabaseSchema {
             tables,
-            enum_types,
+            types,
             views: Vec::new(),
             triggers: Vec::new(),
         }
@@ -518,7 +539,7 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
     let columns = sqlx::query(
         "select c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod), t.typname::text, \
          t.typtype::text, not a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity <> '', \
-         a.attgenerated::text \
+         a.attgenerated::text, format_type(t.typbasetype, t.typtypmod) \
          from pg_attribute a join pg_class c on c.oid = a.attrelid \
          join pg_namespace n on n.oid = c.relnamespace join pg_type t on t.oid = a.atttypid \
          left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum \
@@ -531,8 +552,14 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
     for row in columns {
         let table: String = row.try_get(0)?;
         let native: String = row.try_get(2)?;
-        let is_enum = row.try_get::<String, _>(4)? == "e";
-        let kind = if is_enum { Kind::Other } else { postgres_kind(&native) };
+        let type_kind: String = row.try_get(4)?;
+        let is_enum = type_kind == "e";
+        // A domain holds the values of its base type.
+        let kind = match type_kind.as_str() {
+            "e" => Kind::Other,
+            "d" => postgres_kind(&row.try_get::<String, _>(9)?),
+            _ => postgres_kind(&native),
+        };
         let expression: Option<String> = row.try_get(6)?;
         let serial = expression.as_deref().is_some_and(|value| value.starts_with("nextval("));
         let generation: String = row.try_get(8)?;
@@ -633,28 +660,53 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
         }
     }
 
-    let enum_types = sqlx::query(
-        "select t.typname::text, array(select e.enumlabel::text from pg_enum e where e.enumtypid = t.oid \
-         order by e.enumsortorder) from pg_type t join pg_namespace n on n.oid = t.typnamespace \
-         where t.typtype = 'e' and n.nspname = any(current_schemas(false)) order by t.typname",
+    let types = sqlx::query(
+        "select t.typname::text, t.typtype::text, \
+         array(select e.enumlabel::text from pg_enum e where e.enumtypid = t.oid order by e.enumsortorder), \
+         array(select quote_ident(a.attname) || ' ' || format_type(a.atttypid, a.atttypmod) from pg_attribute a \
+         where a.attrelid = t.typrelid and a.attnum > 0 and not a.attisdropped order by a.attnum), \
+         format_type(t.typbasetype, t.typtypmod), t.typdefault, t.typnotnull, \
+         array(select k.conname::text from pg_constraint k where k.contypid = t.oid and k.contype = 'c' order by k.conname), \
+         array(select pg_get_constraintdef(k.oid) from pg_constraint k where k.contypid = t.oid and k.contype = 'c' order by k.conname) \
+         from pg_type t join pg_namespace n on n.oid = t.typnamespace left join pg_class c on c.oid = t.typrelid \
+         where n.nspname = any(current_schemas(false)) \
+         and (t.typtype in ('e', 'd') or (t.typtype = 'c' and c.relkind = 'c')) order by t.oid",
     )
     .fetch_all(&mut *connection)
     .await?
     .into_iter()
     .map(|row| {
-        Ok(EnumType {
+        let names: Vec<String> = row.try_get(7)?;
+        let definitions: Vec<String> = row.try_get(8)?;
+
+        Ok(UserType {
             name: row.try_get(0)?,
-            labels: row.try_get(1)?,
+            definition: match row.try_get::<String, _>(1)?.as_str() {
+                "e" => TypeDefinition::Enum {
+                    labels: row.try_get(2)?,
+                },
+                "c" => TypeDefinition::Composite {
+                    attributes: row.try_get(3)?,
+                },
+                _ => TypeDefinition::Domain {
+                    base: row.try_get(4)?,
+                    default: row.try_get(5)?,
+                    not_null: row.try_get(6)?,
+                    constraints: names.into_iter().zip(definitions).collect(),
+                },
+            },
         })
     })
-    .collect::<Result<Vec<EnumType>, sqlx::Error>>()?;
+    .collect::<Result<Vec<UserType>, sqlx::Error>>()?;
 
     for column in tables.0.values_mut().flat_map(|table| table.columns.iter_mut()) {
         if let [type_name] = column.labels.as_slice() {
-            column.labels = enum_types
+            column.labels = types
                 .iter()
-                .find(|enum_type| &enum_type.name == type_name)
-                .map(|enum_type| enum_type.labels.clone())
+                .find_map(|user_type| match &user_type.definition {
+                    TypeDefinition::Enum { labels } if &user_type.name == type_name => Some(labels.clone()),
+                    _ => None,
+                })
                 .unwrap_or_default();
         }
     }
@@ -719,7 +771,7 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
     })
     .collect::<Result<_, sqlx::Error>>()?;
 
-    let mut schema = tables.into_schema(enum_types);
+    let mut schema = tables.into_schema(types);
 
     schema.views = views;
     schema.triggers = triggers;
@@ -1137,6 +1189,8 @@ pub fn mysql_kind(native: &str) -> Kind {
         "datetime" => Kind::DateTime,
         "timestamp" => Kind::TimestampTz,
         "json" => Kind::Json,
+        // MariaDB's own.
+        "uuid" => Kind::Uuid,
         "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring" | "multipolygon"
         | "geometrycollection" | "geomcollection" => Kind::Geometry,
         _ => Kind::Other,
@@ -1364,6 +1418,7 @@ mod tests {
         assert_eq!(mysql_kind("bit(1)"), Kind::Boolean);
         assert_eq!(mysql_kind("bit(64)"), Kind::Bits(64));
         assert_eq!(mysql_kind("point"), Kind::Geometry);
+        assert_eq!(mysql_kind("uuid"), Kind::Uuid);
         assert_eq!(postgres_kind("character varying(255)"), Kind::Varchar(Some(255)));
         assert_eq!(postgres_kind("timestamp(3) with time zone"), Kind::TimestampTz);
         assert_eq!(postgres_kind("time without time zone"), Kind::Time);

@@ -9,7 +9,9 @@ use sea_query::{
 };
 
 use crate::cloning::connection::quote;
-use crate::cloning::schema::{ColumnDefault, ColumnSchema, EnumType, Family, ForeignKeySchema, Kind, TableSchema};
+use crate::cloning::schema::{
+    ColumnDefault, ColumnSchema, Family, ForeignKeySchema, Kind, TableSchema, TypeDefinition, UserType,
+};
 
 /// What a table of the target holds beyond its columns and keys, written in the target's SQL.
 #[derive(Clone, Debug, Default)]
@@ -25,6 +27,8 @@ pub struct TableExtras {
 pub struct Dialects {
     pub source: Family,
     pub target: Family,
+    /// MariaDB takes the types of its own a MySQL target hasn't.
+    pub target_is_mariadb: bool,
 }
 
 impl Dialects {
@@ -42,7 +46,10 @@ impl Dialects {
 
     /// The type of the column in the target: its own when both engines are of one family, else the closest one.
     pub fn column_type(self, column: &ColumnSchema, keyed: bool) -> String {
-        if self.same_family() && !column.native.is_empty() {
+        if self.same_family()
+            && !column.native.is_empty()
+            && (self.target_is_mariadb || !is_mariadb_own(&column.native))
+        {
             return column.native.clone();
         }
 
@@ -58,6 +65,8 @@ impl Dialects {
             (Family::Mysql, Kind::UnsignedBigInt) => "bigint unsigned".into(),
             // Its keys and the foreign keys to them must share one type: a value past 2^63 is rare enough.
             (_, Kind::UnsignedBigInt) => "bigint".into(),
+            // SQLite keeps 15 digits of a number: more stay exact only as a text.
+            (Family::Sqlite, Kind::Decimal(Some((precision, _)))) if *precision > 15 => "text".into(),
             (Family::Mysql, Kind::Decimal(None)) => "decimal(65,30)".into(),
             (_, Kind::Decimal(None)) => "numeric".into(),
             (Family::Mysql, Kind::Decimal(Some((precision, scale)))) => format!("decimal({precision},{scale})"),
@@ -81,7 +90,8 @@ impl Dialects {
             (Family::Postgres, Kind::Binary) => "bytea".into(),
             (Family::Sqlite, Kind::Binary) => "blob".into(),
             (_, Kind::Date) => "date".into(),
-            (_, Kind::Time) => "time".into(),
+            (Family::Postgres, Kind::Duration) => "interval".into(),
+            (_, Kind::Time | Kind::Duration) => "time".into(),
             (Family::Mysql, Kind::DateTime | Kind::TimestampTz) => "datetime(6)".into(),
             (Family::Postgres, Kind::DateTime) => "timestamp without time zone".into(),
             (Family::Postgres, Kind::TimestampTz) => "timestamp with time zone".into(),
@@ -414,19 +424,48 @@ impl Dialects {
     }
 }
 
-/// A PostgreSQL enum type, unless the target has one by this name.
-pub fn create_enum_type(enum_type: &EnumType) -> String {
-    let labels: Vec<_> = enum_type
-        .labels
-        .iter()
-        .map(|label| literal(Family::Postgres, label))
-        .collect();
+/// A type MariaDB has and MySQL hasn't: a clone from one into the other writes the closest type instead.
+fn is_mariadb_own(native: &str) -> bool {
+    ["uuid", "inet4", "inet6"].contains(&native.to_lowercase().as_str())
+}
 
-    format!(
-        "create type {} as enum ({})",
-        quote(Family::Postgres, &enum_type.name),
-        labels.join(", ")
-    )
+/// A type of a PostgreSQL database, made in another one.
+pub fn create_type(user_type: &UserType) -> String {
+    let name = quote(Family::Postgres, &user_type.name);
+
+    match &user_type.definition {
+        TypeDefinition::Enum { labels } => {
+            let labels: Vec<_> = labels.iter().map(|label| literal(Family::Postgres, label)).collect();
+
+            format!("create type {name} as enum ({})", labels.join(", "))
+        }
+        TypeDefinition::Composite { attributes } => format!("create type {name} as ({})", attributes.join(", ")),
+        TypeDefinition::Domain {
+            base,
+            default,
+            not_null,
+            constraints,
+        } => {
+            let mut sql = format!("create domain {name} as {base}");
+
+            if let Some(default) = default {
+                sql.push_str(&format!(" default {default}"));
+            }
+
+            if *not_null {
+                sql.push_str(" not null");
+            }
+
+            for (constraint, definition) in constraints {
+                sql.push_str(&format!(
+                    " constraint {} {definition}",
+                    quote(Family::Postgres, constraint)
+                ));
+            }
+
+            sql
+        }
+    }
 }
 
 /// The columns of a key or an index: MySQL can't index a text without a length, so they become varchar.
@@ -559,6 +598,7 @@ mod tests {
         let dialects = Dialects {
             source: Family::Postgres,
             target: Family::Mysql,
+            target_is_mariadb: false,
         };
 
         assert_eq!(
@@ -578,6 +618,7 @@ mod tests {
         let dialects = Dialects {
             source: Family::Postgres,
             target: Family::Sqlite,
+            target_is_mariadb: false,
         };
         let key = ForeignKeySchema {
             name: "posts_user_id_fkey".into(),
@@ -614,6 +655,7 @@ mod tests {
         let dialects = Dialects {
             source: Family::Mysql,
             target: Family::Sqlite,
+            target_is_mariadb: false,
         };
         let table = TableSchema {
             name: "orders".into(),
@@ -655,6 +697,7 @@ mod tests {
         let dialects = Dialects {
             source: Family::Mysql,
             target: Family::Postgres,
+            target_is_mariadb: false,
         };
         let table = TableSchema {
             name: "tags".into(),

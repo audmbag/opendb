@@ -214,13 +214,80 @@ async fn postgres_rows(
 
             let text: String = row.try_get(0)?;
 
-            read.rows.push(serde_json::from_str(&text).unwrap_or_default());
+            read.rows
+                .push(serde_json::from_str(&exact_numbers(&text)).unwrap_or_default());
         }
 
         return Ok(read);
     }
 
     limited_rows!(statement.fetch(connection), limit, postgres_value)
+}
+
+/// The JSON of a row with each number a 64-bit float or integer wouldn't keep exactly written as a text, as the other
+/// engines give a decimal: PostgreSQL writes a numeric with all its digits.
+fn exact_numbers(json: &str) -> std::borrow::Cow<'_, str> {
+    let inexact = |number: &str| {
+        let is_integer = !number.contains(['.', 'e', 'E']);
+
+        if is_integer {
+            return number.parse::<i64>().is_err() && number.parse::<u64>().is_err();
+        }
+
+        let mantissa = number.split(['e', 'E']).next().unwrap_or(number);
+        let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+
+        digits.trim_start_matches('0').trim_end_matches('0').len() > 15
+    };
+
+    let bytes = json.as_bytes();
+    let mut rewritten: Option<String> = None;
+    let mut copied = 0;
+    let mut in_string = false;
+    let mut index = 0;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+
+        if in_string {
+            match byte {
+                b'\\' => index += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else if byte == b'"' {
+            in_string = true;
+        } else if byte == b'-' || byte.is_ascii_digit() {
+            let end = bytes[index..]
+                .iter()
+                .position(|byte| !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+                .map_or(bytes.len(), |length| index + length);
+            let number = &json[index..end];
+
+            if inexact(number) {
+                let text = rewritten.get_or_insert_with(|| String::with_capacity(json.len() + 16));
+
+                text.push_str(&json[copied..index]);
+                text.push('"');
+                text.push_str(number);
+                text.push('"');
+                copied = end;
+            }
+
+            index = end;
+            continue;
+        }
+
+        index += 1;
+    }
+
+    match rewritten {
+        Some(mut text) => {
+            text.push_str(&json[copied..]);
+            text.into()
+        }
+        None => json.into(),
+    }
 }
 
 /// The query with each value cast to the type the server infers for its place, so that a value sent as text compares
@@ -434,6 +501,17 @@ fn date_time_text(moment: PrimitiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_numbers_a_float_would_round_are_kept_as_texts() {
+        let row = r#"{"big":123456789012345678901234567890.123456789,"price":12.50,"id":9223372036854775807,"huge":99999999999999999999,"note":"1.23456789012345678 \"x\"","list":[1.5,-0.000000000000000012345678901234567]}"#;
+
+        assert_eq!(
+            exact_numbers(row),
+            r#"{"big":"123456789012345678901234567890.123456789","price":12.50,"id":9223372036854775807,"huge":"99999999999999999999","note":"1.23456789012345678 \"x\"","list":[1.5,"-0.000000000000000012345678901234567"]}"#
+        );
+        assert!(matches!(exact_numbers(r#"{"a":1.5}"#), std::borrow::Cow::Borrowed(_)));
+    }
 
     #[test]
     fn only_a_type_postgres_inferred_and_written_plainly_is_cast_to() {

@@ -48,6 +48,7 @@ fn postgres(table: &TableSchema) -> String {
     let dialects = Dialects {
         source: Family::Postgres,
         target: Family::Postgres,
+        target_is_mariadb: false,
     };
     let extras = TableExtras {
         generated: table

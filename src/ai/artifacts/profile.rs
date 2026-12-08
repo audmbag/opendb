@@ -90,7 +90,7 @@ impl ProfileKind {
             | Kind::Decimal(_)
             | Kind::Float
             | Kind::Double => Self::Numeric,
-            Kind::Date | Kind::Time | Kind::DateTime | Kind::TimestampTz => Self::Temporal,
+            Kind::Date | Kind::Time | Kind::Duration | Kind::DateTime | Kind::TimestampTz => Self::Temporal,
             Kind::Char(_) | Kind::Varchar(_) | Kind::Text => Self::Text,
             Kind::Json | Kind::Binary | Kind::Geometry => Self::Other,
             Kind::Uuid | Kind::Bits(_) | Kind::Other => Self::Categorical,

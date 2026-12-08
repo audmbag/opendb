@@ -214,7 +214,7 @@ fn kind(column: &ColumnSchema) -> &'static str {
         Kind::Text => "text",
         Kind::Binary | Kind::Geometry | Kind::Bits(_) => "binary",
         Kind::Date => "date",
-        Kind::Time => "time",
+        Kind::Time | Kind::Duration => "time",
         Kind::DateTime | Kind::TimestampTz => "datetime",
         Kind::Json => "json",
         Kind::Uuid => "uuid",

@@ -22,8 +22,8 @@ use crate::cloning::copy::CopyError;
 use crate::cloning::ddl::{Dialects, TableExtras, literal};
 use crate::cloning::expression::Translator;
 use crate::cloning::progress::{CloningProgress, Phase};
-use crate::cloning::schema::{DatabaseSchema, Family, ForeignKeySchema, TableSchema, TriggerSchema, ViewSchema};
-use crate::models::{ConnectionError, ConnectionSettings};
+use crate::cloning::schema::{DatabaseSchema, Family, ForeignKeySchema, Kind, TableSchema, TriggerSchema, ViewSchema};
+use crate::models::{ConnectionError, ConnectionSettings, Driver};
 use crate::ssh::Tunnels;
 
 /// The switches of the cloning, as the page sends them.
@@ -246,6 +246,7 @@ impl<'a> Cloning<'a> {
         let dialects = Dialects {
             source: source.family(),
             target: target.family(),
+            target_is_mariadb: target.driver() == Driver::Mariadb,
         };
 
         Self {
@@ -290,9 +291,11 @@ impl<'a> Cloning<'a> {
         });
     }
 
-    async fn run(mut self, source_schema: DatabaseSchema) -> Result<(Vec<TableReport>, Vec<String>), CloningError> {
+    async fn run(mut self, mut source_schema: DatabaseSchema) -> Result<(Vec<TableReport>, Vec<String>), CloningError> {
         self.prepare_sessions().await;
         self.check_cancelled()?;
+
+        self.fit_kinds_to_values(&mut source_schema).await?;
 
         let excluded: HashSet<&str> = self.request.excluded.iter().map(String::as_str).collect();
         let cascade = cascade_exclusions(&source_schema, &excluded);
@@ -366,6 +369,72 @@ impl<'a> Cloning<'a> {
         Ok((reports, self.warnings))
     }
 
+    /// Give the columns whose values another engine wouldn't take in the type they declare the kind that holds them:
+    /// an interval for the MySQL times that hold durations, bytes for the SQLite texts that hold blobs, and a text for the
+    /// PostgreSQL numbers SQLite would round.
+    async fn fit_kinds_to_values(&mut self, schema: &mut DatabaseSchema) -> Result<(), CloningError> {
+        let request = self.request;
+        let tables = schema
+            .tables
+            .iter_mut()
+            .filter(|table| !request.excluded.contains(&table.name));
+
+        match (self.dialects.source, self.dialects.target) {
+            (Family::Mysql, Family::Postgres) => {
+                for table in tables {
+                    for column in table.columns.iter_mut().filter(|column| column.kind == Kind::Time) {
+                        if self.source.holds_durations(&table.name, &column.name).await? {
+                            column.kind = Kind::Duration;
+                        }
+                    }
+                }
+            }
+            (Family::Postgres, Family::Sqlite) => {
+                for table in tables {
+                    for column in table
+                        .columns
+                        .iter_mut()
+                        .filter(|column| column.kind == Kind::Decimal(None))
+                    {
+                        if self.source.holds_long_numbers(&table.name, &column.name).await? {
+                            column.kind = Kind::Text;
+                        }
+                    }
+                }
+            }
+            (Family::Sqlite, Family::Mysql | Family::Postgres) => {
+                for table in tables {
+                    let textual: Vec<usize> = table
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, column)| {
+                            matches!(
+                                column.kind,
+                                Kind::Char(_) | Kind::Varchar(_) | Kind::Text | Kind::Json | Kind::Other
+                            )
+                        })
+                        .map(|(index, _)| index)
+                        .collect();
+                    let names: Vec<&str> = textual
+                        .iter()
+                        .map(|index| table.columns[*index].name.as_str())
+                        .collect();
+                    let blobs = self.source.hold_blobs(&table.name, &names).await?;
+
+                    for (index, holds_blobs) in textual.into_iter().zip(blobs) {
+                        if holds_blobs {
+                            table.columns[index].kind = Kind::Binary;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
     /// The settings of both sessions: dates in UTC, and on the target, faster writes and the foreign keys unchecked
     /// when the options say so. A setting the server refuses, such as one that needs a superuser, is skipped.
     async fn prepare_sessions(&mut self) {
@@ -425,13 +494,13 @@ impl<'a> Cloning<'a> {
         }
 
         if dialects.source == Family::Postgres && dialects.target == Family::Postgres {
-            for enum_type in &source_schema.enum_types {
+            for user_type in &source_schema.types {
                 if !target_schema
-                    .enum_types
+                    .types
                     .iter()
-                    .any(|existing| existing.name == enum_type.name)
+                    .any(|existing| existing.name == user_type.name)
                 {
-                    self.statement(&ddl::create_enum_type(enum_type)).await;
+                    self.statement(&ddl::create_type(user_type)).await;
                 }
             }
         }

@@ -957,7 +957,182 @@ async fn the_spatial_and_bit_values_of_mysql_are_cloned_into_each_engine(_app: A
         }
     }
 
-    clone_shapes_and_check(Driver::Mariadb, Driver::Mysql).await
+    clone_shapes_and_check(Driver::Mariadb, Driver::Mysql).await?;
+    clone_shapes_and_check(Driver::Mysql, Driver::Mariadb).await
+}
+
+/// Make a database of `source` from the statements, clone it into `target`, and read the clone with `sql`, each value
+/// as text.
+async fn clone_and_read(
+    source: Driver,
+    statements: &[&str],
+    target: Driver,
+    sql: &str,
+) -> laravel::Result<Vec<Vec<Option<String>>>> {
+    let source_settings = database_of(source, "uncommon", statements).await?;
+    let read = async {
+        let target_settings = clone_into(&source_settings, target).await?;
+        let mut clone = open(&target_settings, false).await?;
+        let rows = texts(&mut clone, sql).await;
+
+        clone.close().await;
+        drop_database(&target_settings).await;
+
+        rows
+    }
+    .await;
+
+    drop_database(&source_settings).await;
+
+    read
+}
+
+fn rows(rows: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
+    rows.iter()
+        .map(|row| row.iter().map(|value| value.map(str::to_owned)).collect())
+        .collect()
+}
+
+#[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
+async fn the_types_of_one_engine_reach_another_without_losing_a_value(_app: Application) -> laravel::Result<()> {
+    // The composite types, domains and enums of PostgreSQL are made again before the tables that use them.
+    let postgres_types = [
+        "create type mood as enum ('happy', 'sad')",
+        "create domain positive as int not null check (value > 0)",
+        "create type pair as (a positive, b text, feeling mood)",
+        "create table things (id int primary key, couple pair, amount positive, feeling mood, ip inet)",
+        "insert into things values (1, row(1, 'x', 'sad'), 5, 'happy', '192.168.1.1')",
+    ];
+
+    assert_eq!(
+        clone_and_read(
+            Driver::Pgsql,
+            &postgres_types,
+            Driver::Pgsql,
+            "select couple::text, amount::text, feeling::text, ip::text from things"
+        )
+        .await?,
+        rows(&[&[Some("(1,x,sad)"), Some("5"), Some("happy"), Some("192.168.1.1/32")]])
+    );
+    // A domain is its base type elsewhere, and an address is written as PostgreSQL shows it.
+    assert_eq!(
+        clone_and_read(
+            Driver::Pgsql,
+            &postgres_types,
+            Driver::Sqlite,
+            "select typeof(amount), ip from things"
+        )
+        .await?,
+        rows(&[&[Some("integer"), Some("192.168.1.1")]])
+    );
+
+    // The uuid and inet6 of MariaDB become types MySQL has.
+    assert_eq!(
+        clone_and_read(
+            Driver::Mariadb,
+            &[
+                "create table hosts (id uuid primary key, ip inet6 not null)",
+                "insert into hosts values ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '2001:db8::1')",
+            ],
+            Driver::Mysql,
+            "select id, ip from hosts"
+        )
+        .await?,
+        rows(&[&[Some("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"), Some("2001:db8::1")]])
+    );
+
+    // A MySQL time holding durations is an interval in PostgreSQL; one holding times of day stays a time.
+    assert_eq!(
+        clone_and_read(
+            Driver::Mysql,
+            &[
+                "create table shifts (id int primary key, length time, starts time)",
+                "insert into shifts values (1, '-838:59:59', '08:30:00'), (2, '30:00:00', '23:59:59')",
+            ],
+            Driver::Pgsql,
+            "select length::text, pg_typeof(length)::text, starts::text, pg_typeof(starts)::text from shifts order by id"
+        )
+        .await?,
+        rows(&[
+            &[Some("-838:59:59"), Some("interval"), Some("08:30:00"), Some("time without time zone")],
+            &[Some("30:00:00"), Some("interval"), Some("23:59:59"), Some("time without time zone")],
+        ])
+    );
+    // A PostgreSQL time with its time zone is in UTC elsewhere.
+    assert_eq!(
+        clone_and_read(
+            Driver::Pgsql,
+            &[
+                "create table meetings (id int primary key, at_time timetz)",
+                "insert into meetings values (1, '10:20:30+02')",
+            ],
+            Driver::Mysql,
+            "select cast(at_time as char) from meetings"
+        )
+        .await?,
+        rows(&[&[Some("08:20:30")]])
+    );
+
+    // SQLite keeps 15 digits of a number: a longer one stays a text.
+    assert_eq!(
+        clone_and_read(
+            Driver::Mysql,
+            &[
+                "create table amounts (id int primary key, huge decimal(65,30), small decimal(10,2))",
+                "insert into amounts values (1, 12345678901234567890123456789012345.123456789012345678901234567890, 12.50)",
+            ],
+            Driver::Sqlite,
+            "select huge, typeof(small) from amounts"
+        )
+        .await?,
+        rows(&[&[
+            Some("12345678901234567890123456789012345.123456789012345678901234567890"),
+            Some("real")
+        ]])
+    );
+    assert_eq!(
+        clone_and_read(
+            Driver::Pgsql,
+            &[
+                "create table amounts (id int primary key, big numeric, plain numeric)",
+                "insert into amounts values (1, 123456789012345678901234567890.123456789, 1.5)",
+            ],
+            Driver::Sqlite,
+            "select big, typeof(plain) from amounts"
+        )
+        .await?,
+        rows(&[&[Some("123456789012345678901234567890.123456789"), Some("real")]])
+    );
+
+    // A SQLite column that holds blobs keeps their bytes in a binary column.
+    let loose = [
+        "create table loose (id integer primary key, anything)",
+        "insert into loose values (1, x'89504e47'), (2, 'text'), (3, 3.25)",
+    ];
+
+    assert_eq!(
+        clone_and_read(
+            Driver::Sqlite,
+            &loose,
+            Driver::Pgsql,
+            "select encode(anything, 'hex') from loose order by id"
+        )
+        .await?,
+        rows(&[&[Some("89504e47")], &[Some("74657874")], &[Some("332e3235")]])
+    );
+    assert_eq!(
+        clone_and_read(
+            Driver::Sqlite,
+            &loose,
+            Driver::Mysql,
+            "select lower(hex(anything)) from loose order by id"
+        )
+        .await?,
+        rows(&[&[Some("89504e47")], &[Some("74657874")], &[Some("332e3235")]])
+    );
+
+    Ok(())
 }
 
 #[laravel::test]

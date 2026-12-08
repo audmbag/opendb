@@ -76,16 +76,24 @@ pub(crate) fn select_expression(family: Family, column: &ColumnSchema) -> String
         (Family::Postgres, Read::Text) if column.kind == Kind::TimestampTz => {
             format!("({name} at time zone 'UTC')::text")
         }
+        // As PostgreSQL shows it, without the `/32` of a single address its cast to text adds.
+        (Family::Postgres, Read::Text) if column.native == "inet" => format!("abbrev({name})"),
         (Family::Postgres, Read::Text) => format!("{name}::text"),
         _ => name,
     }
 }
 
 /// How the copy reads a column: as the grid shows it, but a MySQL spatial or bit value as its own bytes into MySQL, which
-/// takes them back as they are, with the spatial reference of a geometry.
+/// takes them back as they are, with the spatial reference of a geometry, and a PostgreSQL time with its time zone in
+/// UTC into another engine.
 fn copy_read(source: Family, target: Family, column: &ColumnSchema) -> (String, Read) {
     match column.kind {
         Kind::Geometry | Kind::Bits(_) if source == target => (quote(source, &column.name), Read::Bytes),
+        // In UTC, without its offset, as for a time stamp: the other engines have no time with a time zone.
+        Kind::Time if source == Family::Postgres && target != source && column.native.contains("with time zone") => (
+            format!("({} at time zone 'UTC')::time::text", quote(source, &column.name)),
+            Read::Text,
+        ),
         _ => (select_expression(source, column), read_as(source, &column.kind)),
     }
 }
@@ -197,7 +205,7 @@ async fn copy_rows(
                         .map_err(|error| CopyError::Failed(error.message()))?;
                 }
 
-                batch.push(writer.convert(values, source_family));
+                batch.push(writer.convert(values, source_family)?);
 
                 if batch.len() == writer.batch_rows {
                     if progress.is_cancelled() {
@@ -274,6 +282,7 @@ struct Writer {
     /// The placeholder of each column: PostgreSQL casts each value to the type of its column.
     casts: Vec<Option<String>>,
     kinds: Vec<Kind>,
+    names: Vec<String>,
     batch_rows: usize,
 }
 
@@ -295,21 +304,28 @@ impl Writer {
                 .map(|(_, column)| (family == Family::Postgres).then(|| column.native.clone()))
                 .collect(),
             kinds: columns.iter().map(|(_, column)| column.kind.clone()).collect(),
+            names: columns.iter().map(|(_, column)| column.name.clone()).collect(),
             batch_rows: (BATCH_PARAMETERS / columns.len().max(1)).clamp(1, BATCH_ROWS),
         }
     }
 
     /// The values of a row as the columns of the target take them. SQLite keeps each value with its own type, whatever
     /// its column declares: a copy from SQLite into SQLite keeps it too.
-    fn convert(&self, values: Vec<Value>, source: Family) -> Vec<Value> {
+    fn convert(&self, values: Vec<Value>, source: Family) -> Result<Vec<Value>, CopyError> {
         if source == Family::Sqlite && self.family == Family::Sqlite {
-            return values;
+            return Ok(values);
         }
 
         values
             .into_iter()
-            .zip(&self.kinds)
-            .map(|(value, kind)| convert(value, kind, source, self.family))
+            .zip(self.kinds.iter().zip(&self.names))
+            .map(|(value, (kind, name))| {
+                convert(value, kind, source, self.family).ok_or_else(|| {
+                    CopyError::Failed(format!(
+                        "The column {name} holds bytes that are not text, which its type in the target can't take"
+                    ))
+                })
+            })
             .collect()
     }
 
@@ -375,8 +391,8 @@ impl Writer {
     }
 }
 
-/// A value of the source as the target column takes it.
-fn convert(value: Value, kind: &Kind, source: Family, target: Family) -> Value {
+/// A value of the source as the target column takes it; `None` for bytes that are not text, in a column of another kind.
+fn convert(value: Value, kind: &Kind, source: Family, target: Family) -> Option<Value> {
     let truthy = |text: &str| match text.trim().to_lowercase().as_str() {
         "1" | "t" | "true" | "y" | "yes" | "on" => Some(true),
         "0" | "f" | "false" | "n" | "no" | "off" => Some(false),
@@ -384,13 +400,16 @@ fn convert(value: Value, kind: &Kind, source: Family, target: Family) -> Value {
     };
 
     let value = match (value, kind) {
-        (Value::Null, _) => return Value::Null,
+        (Value::Null, _) => return Some(Value::Null),
         (Value::Int(number), Kind::Boolean) => Value::Bool(number != 0),
         (Value::Text(text), Kind::Boolean) => truthy(&text).map_or(Value::Text(text), Value::Bool),
         (Value::Bool(value), kind) if *kind != Kind::Boolean => Value::Int(i64::from(value)),
         (Value::Text(text), Kind::Binary) => Value::Bytes(text.into_bytes()),
+        // A SQLite column that holds blobs may hold numbers too.
+        (Value::Int(number), Kind::Binary) => Value::Bytes(number.to_string().into_bytes()),
+        (Value::Float(number), Kind::Binary) => Value::Bytes(number.to_string().into_bytes()),
         (Value::Bytes(bytes), kind) if !matches!(kind, Kind::Binary | Kind::Geometry | Kind::Bits(_) | Kind::Other) => {
-            Value::Text(String::from_utf8_lossy(&bytes).into_owned())
+            Value::Text(String::from_utf8(bytes).ok()?)
         }
         // MySQL's zero dates exist nowhere else.
         (Value::Text(text), Kind::Date | Kind::DateTime | Kind::TimestampTz)
@@ -404,10 +423,10 @@ fn convert(value: Value, kind: &Kind, source: Family, target: Family) -> Value {
     };
 
     // Only PostgreSQL has booleans: the others store 1 and 0.
-    match value {
+    Some(match value {
         Value::Bool(value) if target != Family::Postgres => Value::Int(i64::from(value)),
         value => value,
-    }
+    })
 }
 
 fn is_textual(kind: &Kind) -> bool {
@@ -457,7 +476,7 @@ mod tests {
 
     #[test]
     fn values_take_the_type_of_the_target_column() {
-        let mysql_to_postgres = |value, kind| convert(value, &kind, Family::Mysql, Family::Postgres);
+        let mysql_to_postgres = |value, kind| convert(value, &kind, Family::Mysql, Family::Postgres).unwrap();
 
         assert_eq!(mysql_to_postgres(Value::Int(1), Kind::Boolean), Value::Bool(true));
         assert_eq!(
@@ -467,7 +486,7 @@ mod tests {
         assert_eq!(mysql_to_postgres(Value::Int(5), Kind::Json), Value::Text("5".into()));
         assert_eq!(
             convert(Value::Bool(true), &Kind::Boolean, Family::Postgres, Family::Sqlite),
-            Value::Int(1)
+            Some(Value::Int(1))
         );
         assert_eq!(
             convert(
@@ -476,7 +495,16 @@ mod tests {
                 Family::Sqlite,
                 Family::Postgres
             ),
-            Value::Text("abc".into())
+            Some(Value::Text("abc".into()))
+        );
+        assert_eq!(
+            convert(
+                Value::Bytes(vec![0x89, 0x50]),
+                &Kind::Text,
+                Family::Sqlite,
+                Family::Postgres
+            ),
+            None
         );
     }
 }

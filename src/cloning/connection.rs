@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use laravel::db::sqlx::{self, ConnectOptions, Connection};
+use laravel::db::sqlx::{self, ConnectOptions, Connection, Row};
 
 use crate::cloning::schema::Family;
 use crate::models::{ConnectionError, ConnectionSettings, Driver};
@@ -88,6 +88,60 @@ impl Database {
             Self::Postgres(connection) => sqlx::query_scalar(sql).fetch_one(connection).await,
             Self::Sqlite(connection) => sqlx::query_scalar(sql).fetch_one(connection).await,
         }
+    }
+
+    /// Which of the given columns of a SQLite table hold a blob, whatever they declare.
+    pub async fn hold_blobs(&mut self, table: &str, columns: &[&str]) -> Result<Vec<bool>, sqlx::Error> {
+        let Self::Sqlite(connection) = self else {
+            return Ok(vec![false; columns.len()]);
+        };
+
+        if columns.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tests: Vec<String> = columns
+            .iter()
+            .map(|column| format!("max(typeof({}) = 'blob')", quote(Family::Sqlite, column)))
+            .collect();
+        let sql = sqlx::AssertSqlSafe(format!(
+            "select {} from {}",
+            tests.join(", "),
+            quote(Family::Sqlite, table)
+        ));
+        let row = sqlx::query(sql).fetch_one(connection).await?;
+
+        (0..columns.len())
+            .map(|index| Ok(row.try_get::<Option<i64>, _>(index)? == Some(1)))
+            .collect()
+    }
+
+    /// Whether a PostgreSQL numeric column holds a number of more than 15 digits, which SQLite would round.
+    pub async fn holds_long_numbers(&mut self, table: &str, column: &str) -> Result<bool, sqlx::Error> {
+        let Self::Postgres(connection) = self else {
+            return Ok(false);
+        };
+        let column = quote(Family::Postgres, column);
+        let sql = sqlx::AssertSqlSafe(format!(
+            "select exists(select 1 from {} where length(trim(both '0' from translate(abs({column})::text, '.', ''))) > 15)",
+            quote(Family::Postgres, table)
+        ));
+
+        sqlx::query_scalar(sql).fetch_one(connection).await
+    }
+
+    /// Whether a MySQL time column holds a duration: negative, or of a day or more.
+    pub async fn holds_durations(&mut self, table: &str, column: &str) -> Result<bool, sqlx::Error> {
+        let Self::Mysql { connection, .. } = self else {
+            return Ok(false);
+        };
+        let column = quote(Family::Mysql, column);
+        let sql = sqlx::AssertSqlSafe(format!(
+            "select cast(exists(select 1 from {} where {column} < '00:00:00' or {column} >= '24:00:00') as signed)",
+            quote(Family::Mysql, table)
+        ));
+
+        Ok(sqlx::query_scalar::<_, i64>(sql).fetch_one(connection).await? == 1)
     }
 
     /// The largest value of an integer column, if the table has a row: past `i64::MAX`, that one.
