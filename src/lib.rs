@@ -7,6 +7,7 @@ pub mod events;
 pub mod exports;
 pub mod http;
 pub mod listeners;
+pub mod mail;
 pub mod models;
 pub mod query_plan;
 pub mod routes;

@@ -158,6 +158,7 @@ pub fn select<'a>(
 /// The exports folder of a user in a working folder.
 #[derive(Clone, Debug)]
 pub struct Destination {
+    root: PathBuf,
     directory: PathBuf,
     /// The folder relative to the working folder, as the agent and the page name its files.
     relative: String,
@@ -168,6 +169,7 @@ impl Destination {
         let relative = format!("{WORKSPACE_DIRECTORY}/users/{user_id}/{EXPORTS_DIRECTORY}");
 
         Self {
+            root: PathBuf::from(root),
             directory: Path::new(root).join(&relative),
             relative,
         }
@@ -175,6 +177,23 @@ impl Destination {
 
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    /// The folder relative to the working folder of the project.
+    pub fn relative(&self) -> &str {
+        &self.relative
+    }
+
+    /// The file at this path of the working folder, if it is one of the folder, links resolved.
+    pub fn locate(&self, path: &str) -> Option<PathBuf> {
+        let directory = self.directory.canonicalize().ok()?;
+        let file = self
+            .root
+            .join(path.trim_start_matches(['/', '\\']))
+            .canonicalize()
+            .ok()?;
+
+        (file.starts_with(&directory) && file != directory && file.is_file()).then_some(file)
     }
 
     /// The archive of the folder with this name, none for a name that would lead out of it.

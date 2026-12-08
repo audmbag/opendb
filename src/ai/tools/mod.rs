@@ -27,7 +27,11 @@ use crate::cloning::connection::Database;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
 use crate::exports::settings::ExportSettings;
 use crate::exports::{self, Compression, Destination, EXPORTS_DIRECTORY, ExportFormat, Parts};
-use crate::models::{Driver, DriverConfig, MemoryEntry, MemoryFailure};
+use crate::mail::{self, MAX_RECIPIENTS, OutgoingMail};
+use crate::models::{
+    Driver, DriverConfig, MailRecipient, MailSetting, MemoryEntry, MemoryFailure, RecipientFailure, is_valid_address,
+    normalized,
+};
 use crate::query_plan;
 use crate::ssh::Tunnels;
 use crate::tables::record_form::RecordForm;
@@ -35,6 +39,7 @@ use crate::tables::structure::{self, TableOutline};
 use crate::tables::{Browser, Schemas};
 
 const NO_DATABASE: &str = "The project has no database to connect to.";
+const NO_WORKING_FOLDER: &str = "The project has no working folder.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentTool {
@@ -49,6 +54,8 @@ pub enum AgentTool {
     ShowRecord,
     ExplainQuery,
     ExportDatabase,
+    SendMail,
+    ManageMailRecipients,
     UpdateProjectMemory,
     ListFiles,
     ReadFile,
@@ -62,7 +69,7 @@ pub enum AgentTool {
 }
 
 impl AgentTool {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 23] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -74,6 +81,8 @@ impl AgentTool {
         Self::ShowRecord,
         Self::ExplainQuery,
         Self::ExportDatabase,
+        Self::SendMail,
+        Self::ManageMailRecipients,
         Self::UpdateProjectMemory,
         Self::ListFiles,
         Self::ReadFile,
@@ -100,6 +109,8 @@ impl AgentTool {
             Self::WriteQuery
                 | Self::CreateRecord
                 | Self::ExportDatabase
+                | Self::SendMail
+                | Self::ManageMailRecipients
                 | Self::WriteFile
                 | Self::CopyFile
                 | Self::DeleteFile
@@ -119,6 +130,8 @@ impl AgentTool {
             Self::ShowRecord => "ShowRecord",
             Self::ExplainQuery => "ExplainQuery",
             Self::ExportDatabase => "ExportDatabase",
+            Self::SendMail => "SendMail",
+            Self::ManageMailRecipients => "ManageMailRecipients",
             Self::UpdateProjectMemory => "UpdateProjectMemory",
             Self::ListFiles => "ListFiles",
             Self::ReadFile => "ReadFile",
@@ -255,6 +268,19 @@ impl AgentTool {
                 last 40 orders\"), pass `query` and `bindings`: the result of the query is exported to a single CSV file \
                 and the tool returns the number of exported rows to you."
             ),
+            Self::SendMail => format!(
+                "Prepares a mail sent with the SMTP configuration of the user. The attachments must be files of the \
+                `{WORKSPACE_DIRECTORY}/users/{{id}}/{EXPORTS_DIRECTORY}` folder of the project, for example an archive \
+                created by `ExportDatabase`. Only use this tool when the user asks for a mail in the current \
+                conversation. After the call, report what was really sent (as returned by this tool), or that the user \
+                cancelled."
+            ),
+            Self::ManageMailRecipients => "Manages the list of the recipients allowed to receive a mail through \
+                `SendMail`. The `action` parameter is `list` (list the recipients), `add` (add `email`, with an optional \
+                `name`) or `remove` (remove `email`). Adding and removing ask for the permission of the user, unless the \
+                address is already allowed (add) or missing from the list (remove): the tool then answers you directly, \
+                simply pass its answer on to the user."
+                .to_owned(),
             Self::CreateRecord => "Prepares the creation of a record in a table. NEVER write an INSERT query yourself to \
                 create a record: always use this tool with the name of the target table. An interactive form, generated \
                 from the structure of the table, will be shown to the user; do not make up values for the fields the \
@@ -387,6 +413,41 @@ impl AgentTool {
                 },
             }),
             Self::ExportDatabase => export_parameters(export),
+            Self::SendMail => json!({
+                "to": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": format!("Addresses of the recipients, all allowed (at most {MAX_RECIPIENTS})."),
+                },
+                "subject": {
+                    "type": "string",
+                    "description": "Subject of the mail.",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Body of the mail in plain text: a short message, the data goes in an attachment. Separate the paragraphs with real line breaks, never with the literal sequences `\\n` or `\\n\\n`.",
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": format!("Paths of the attachments, relative to the folder of the project (e.g. `{WORKSPACE_DIRECTORY}/users/{{id}}/{EXPORTS_DIRECTORY}/export.zip`)."),
+                },
+            }),
+            Self::ManageMailRecipients => json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "add", "remove"],
+                    "description": "The operation to run: list, add or remove.",
+                },
+                "email": {
+                    "type": "string",
+                    "description": "Address of the recipient (required for add and remove).",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Name of the recipient (optional, for add).",
+                },
+            }),
             Self::UpdateProjectMemory => json!({
                 "action": {
                     "type": "string",
@@ -415,7 +476,8 @@ impl AgentTool {
             Self::ShowRecord => &["tableName", "key"],
             Self::ExplainQuery | Self::WriteQuery => &["query", "bindings"],
             Self::CreateRecord => &["table"],
-            Self::UpdateProjectMemory => &["action"],
+            Self::UpdateProjectMemory | Self::ManageMailRecipients => &["action"],
+            Self::SendMail => &["to", "subject", "body"],
             _ => &[],
         };
 
@@ -526,6 +588,8 @@ pub struct Toolbox {
     exports: Option<Destination>,
     /// The format and the compression of an export the user asks for neither.
     export_settings: ExportSettings,
+    /// The user the agent answers, whose SMTP server and allowed recipients the mail tools use.
+    user_id: Option<u64>,
     /// The rows a query may give the model, as the user chose in their settings.
     max_rows: usize,
 }
@@ -543,6 +607,7 @@ impl Toolbox {
             files: None,
             exports: None,
             export_settings: ExportSettings::default(),
+            user_id: None,
             max_rows: AgentSettings::default().max_rows,
         }
     }
@@ -574,6 +639,7 @@ impl Toolbox {
             .ok()
             .map(|files| (files, root.to_owned()));
         self.exports = (!root.is_empty()).then(|| Destination::of(root, user_id));
+        self.user_id = Some(user_id);
 
         self
     }
@@ -627,6 +693,8 @@ impl Toolbox {
                         .to_string(),
                 )
             }
+            AgentTool::SendMail => Some(json!({ "key": "ai.approvals.form_input", "params": {} }).to_string()),
+            AgentTool::ManageMailRecipients => self.recipient_approval(&arguments).await,
             _ => None,
         }
     }
@@ -664,6 +732,8 @@ impl Toolbox {
             Some(AgentTool::ShowRecord) => Ok(artifact_output(self.show_record(&arguments).await)),
             Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
             Some(AgentTool::ExportDatabase) => Ok(artifact_output(self.export_database(&arguments).await)),
+            Some(AgentTool::SendMail) => self.send_mail(call_id, &arguments).await,
+            Some(AgentTool::ManageMailRecipients) => self.manage_mail_recipients(&arguments).await,
             Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
             Some(AgentTool::CreateRecord) => self.create_record(call_id, &arguments).await,
             Some(AgentTool::UpdateProjectMemory) => self.update_project_memory(&arguments).await,
@@ -852,6 +922,131 @@ impl Toolbox {
             "Record created in `{name}`: {}",
             serde_json::to_string(&record).unwrap_or_default()
         ))
+    }
+
+    /// Send the mail the user submitted in the form of the call, and tell the model what was really sent.
+    async fn send_mail(&mut self, call_id: &str, arguments: &Value) -> Result<String, String> {
+        let (Some(user_id), Some(exports)) = (self.user_id, self.exports.as_ref()) else {
+            return Err(NO_WORKING_FOLDER.to_owned());
+        };
+        let submission = match self.conversation_id {
+            Some(conversation_id) => cache::pull::<OutgoingMail>(&mail::submission_key(conversation_id, call_id))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let Some(submission) = submission else {
+            return Ok("The user did not submit the form: the mail was not sent.".to_owned());
+        };
+
+        let sent = mail::send(user_id, &submission, exports)
+            .await
+            .map_err(|error| error.english())?;
+        let changes = mail::changes(&OutgoingMail::from_value(arguments), &submission);
+        let attachments = if sent.attachments.is_empty() {
+            "none".to_owned()
+        } else {
+            sent.attachments.join(", ")
+        };
+        let review = if changes.is_empty() {
+            "The user sent your proposal without changing it.".to_owned()
+        } else {
+            format!(
+                "The user changed your proposal in the form before sending it:\n{}\nOnly report the mail really sent \
+                above: do not mention the values of your proposal anymore.",
+                changes.join("\n")
+            )
+        };
+
+        Ok([
+            "Mail sent. Here is what was really sent:".to_owned(),
+            format!("- Recipients: {}", sent.to.join(", ")),
+            format!("- Subject: \"{}\"", submission.subject),
+            format!("- Attachments: {attachments}"),
+            review,
+        ]
+        .join("\n"))
+    }
+
+    /// List, add or remove the recipients allowed to receive a mail.
+    async fn manage_mail_recipients(&mut self, arguments: &Value) -> Result<String, String> {
+        let user_id = self.user_id.ok_or(NO_WORKING_FOLDER)?;
+        let action = arguments["action"].as_str().unwrap_or_default();
+        let email = arguments["email"].as_str().unwrap_or_default().trim();
+
+        if !matches!(action, "list" | "add" | "remove") {
+            return Err("Unknown action: use `list`, `add` or `remove`.".to_owned());
+        }
+
+        if action != "list" && email.is_empty() {
+            return Err(format!("The `email` parameter is required for the `{action}` action."));
+        }
+
+        let refused = |failure: RecipientFailure| match failure {
+            RecipientFailure::Refused(error) => message(error.key(), &[("email", error.email())]),
+            RecipientFailure::Database(error) => error.to_string(),
+        };
+
+        match action {
+            "add" => {
+                let recipient = MailRecipient::add(user_id, email, arguments["name"].as_str())
+                    .await
+                    .map_err(refused)?;
+
+                Ok(format!("\"{}\" is now one of the allowed recipients.", recipient.email))
+            }
+            "remove" => {
+                MailRecipient::remove(user_id, email).await.map_err(refused)?;
+
+                Ok(format!(
+                    "\"{}\" is no longer one of the allowed recipients.",
+                    normalized(email)
+                ))
+            }
+            _ => {
+                let recipients = MailRecipient::of_user(user_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let sender = MailSetting::of(user_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map(|settings| settings.from_address);
+                let lines: Vec<String> = sender
+                    .map(|sender| format!("- {sender} (sender address of the user, always allowed)"))
+                    .into_iter()
+                    .chain(recipients.iter().map(|recipient| match &recipient.name {
+                        Some(name) => format!("- {} ({name})", recipient.email),
+                        None => format!("- {}", recipient.email),
+                    }))
+                    .collect();
+
+                Ok(if lines.is_empty() {
+                    "No allowed recipient.".to_owned()
+                } else {
+                    format!("Allowed recipients:\n{}", lines.join("\n"))
+                })
+            }
+        }
+    }
+
+    /// Only an addition or a removal that changes the list asks for the permission of the user: otherwise the tool
+    /// answers at once.
+    async fn recipient_approval(&self, arguments: &Value) -> Option<String> {
+        let user_id = self.user_id?;
+        let email = normalized(arguments["email"].as_str().unwrap_or_default());
+
+        if !is_valid_address(&email) {
+            return None;
+        }
+
+        let key = match arguments["action"].as_str()? {
+            "add" if !MailRecipient::is_allowed(user_id, &email).await.ok()? => "ai.approvals.add_recipient",
+            "remove" if MailRecipient::is_listed(user_id, &email).await.ok()? => "ai.approvals.remove_recipient",
+            _ => return None,
+        };
+
+        Some(json!({ "key": key, "params": { "email": email } }).to_string())
     }
 
     /// Export whole tables on a connection of their own, or the rows of a query on that of the answer, into an archive

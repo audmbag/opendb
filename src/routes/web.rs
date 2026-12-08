@@ -4,8 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
-    file_tree, home, project, project_files, project_home, project_memory, project_settings, providers, session,
-    settings, tables, tool_forms,
+    file_tree, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
+    project_memory, project_settings, providers, session, settings, tables, tool_forms,
 };
 
 pub fn routes(route: &mut Router) {
@@ -24,6 +24,18 @@ pub fn routes(route: &mut Router) {
             route.put("/agent", settings::update_agent);
             route.put("/export", settings::update_export);
             route.get("/about", settings::about);
+        });
+
+        route.prefix("/mail-settings").group(|route| {
+            route.get("/", mail_settings::show);
+            route.put("/", mail_settings::update);
+            route.post("/test", mail_connection::store);
+        });
+
+        route.prefix("/mail-recipients").group(|route| {
+            route.get("/", mail_recipients::index);
+            route.post("/", mail_recipients::store);
+            route.delete("/{recipient}", mail_recipients::destroy);
         });
 
         route.prefix("/providers").group(|route| {
@@ -89,6 +101,8 @@ pub fn routes(route: &mut Router) {
             route.post("/cancel", conversations::cancel);
             route.get("/tool-calls/{tool_call}/record", tool_forms::record_form);
             route.post("/tool-calls/{tool_call}/record", tool_forms::submit_record);
+            route.get("/tool-calls/{tool_call}/mail/attachments", tool_forms::mail_attachments);
+            route.post("/tool-calls/{tool_call}/mail", tool_forms::submit_mail);
             route.prefix("/tool-calls/{tool_call}/artifact").group(|route| {
                 route.get("/results", artifacts::results);
                 route.get("/kpis", artifacts::kpis);

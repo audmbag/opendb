@@ -1,5 +1,14 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { BotIcon, BrainIcon, FileDownIcon, InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
+import {
+    BotIcon,
+    BrainIcon,
+    FileDownIcon,
+    InfoIcon,
+    KeyboardIcon,
+    MailIcon,
+    Settings2Icon,
+    UserIcon,
+} from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -10,6 +19,7 @@ const ShortcutsSettings = lazy(() => import('../components/settings/shortcuts-se
 const AccountSettings = lazy(() => import('../components/settings/account-settings'));
 const AgentSettings = lazy(() => import('../components/settings/agent-settings'));
 const ExportSettings = lazy(() => import('../components/settings/export-settings'));
+const MailSettings = lazy(() => import('../components/settings/mail-settings'));
 const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
 const AboutSettings = lazy(() => import('../components/settings/about-settings'));
 
@@ -60,6 +70,13 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         name: 'settings.nav.models',
         icon: BrainIcon,
         component: lazyPage(<ModelsSettings />),
+        group: 'settings.nav.groups.server',
+    },
+    {
+        value: 'mail',
+        name: 'settings.nav.mail',
+        icon: MailIcon,
+        component: lazyPage(<MailSettings />),
         group: 'settings.nav.groups.server',
     },
     {

@@ -21,6 +21,13 @@ laravel-rust = { version = "0.1", features = [
     "redis",
     "sqs",
 ] }
+lettre = { version = "0.11", default-features = false, features = [
+    "builder",
+    "ring",
+    "rustls-platform-verifier",
+    "smtp-transport",
+    "tokio1-rustls",
+] }
 md-5 = "0.11"
 mimalloc = "0.1"
 natord = "1.0.9"
