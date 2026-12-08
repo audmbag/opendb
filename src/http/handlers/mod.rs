@@ -13,3 +13,4 @@ pub mod providers;
 pub mod session;
 pub mod settings;
 pub mod tables;
+pub mod tool_forms;

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, artifacts, cloning, conversations, driver_config, file_tree, home, project, project_files,
-    project_home, project_settings, providers, session, settings, tables,
+    project_home, project_settings, providers, session, settings, tables, tool_forms,
 };
 
 pub fn routes(route: &mut Router) {
@@ -71,6 +71,8 @@ pub fn routes(route: &mut Router) {
                 .middleware(Timeout::none())
                 .middleware(LimitBody::megabytes(48));
             route.post("/cancel", conversations::cancel);
+            route.get("/tool-calls/{tool_call}/record", tool_forms::record_form);
+            route.post("/tool-calls/{tool_call}/record", tool_forms::submit_record);
             route.prefix("/tool-calls/{tool_call}/artifact").group(|route| {
                 route.get("/results", artifacts::results);
                 route.get("/kpis", artifacts::kpis);

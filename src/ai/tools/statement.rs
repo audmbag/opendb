@@ -360,6 +360,60 @@ pub async fn write(database: &mut Database, query: &BoundQuery) -> Result<u64, s
     })
 }
 
+/// What an INSERT wrote: the row it gives back with `RETURNING *` in PostgreSQL and SQLite, or the key MySQL numbered.
+#[derive(Debug, Default)]
+pub struct Inserted {
+    pub row: Option<JsonRow>,
+    pub last_insert_id: Option<u64>,
+}
+
+/// Run an INSERT, committed at once. In PostgreSQL and SQLite, the query ends with `RETURNING *`.
+pub async fn insert(database: &mut Database, query: &BoundQuery) -> Result<Inserted, sqlx::Error> {
+    match database {
+        Database::Mysql { connection, .. } => {
+            let sql = sqlx::AssertSqlSafe(query.sql_with(|_| "?".to_owned()));
+            let result = bind_as_given!(sqlx::query(sql), &query.values)
+                .execute(connection)
+                .await?;
+
+            Ok(Inserted {
+                row: None,
+                last_insert_id: Some(result.last_insert_id()),
+            })
+        }
+        Database::Sqlite(connection) => Ok(Inserted {
+            row: sqlite_rows(connection, query, 1).await?.rows.pop(),
+            last_insert_id: None,
+        }),
+        // The row as the JSON PostgreSQL writes itself, as a SELECT gives it.
+        Database::Postgres(connection) => {
+            let sql = postgres_sql(connection, query).await?;
+            let sql = format!(
+                "with opendb_created as (\n{sql}\n) select row_to_json(opendb_created)::text from opendb_created"
+            );
+            let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
+
+            for value in &query.values {
+                statement = statement.bind(match value {
+                    Json::Null => None,
+                    Json::String(text) => Some(text.clone()),
+                    other => Some(other.to_string()),
+                });
+            }
+
+            let row = match statement.fetch_optional(connection).await? {
+                Some(row) => serde_json::from_str(&exact_numbers(&row.try_get::<String, _>(0)?)).ok(),
+                None => None,
+            };
+
+            Ok(Inserted {
+                row,
+                last_insert_id: None,
+            })
+        }
+    }
+}
+
 /// The number of rows the query would change, run in a transaction always rolled back. The caller makes sure that
 /// everything the query changes can be rolled back.
 pub async fn rows_changed_without_writing(database: &mut Database, query: &BoundQuery) -> Result<u64, sqlx::Error> {

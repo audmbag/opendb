@@ -9,7 +9,8 @@ use app::models::{
     ConnectionSettings, Conversation, Driver, DriverConfig, MessagePart, MessageStatus, Project, ToolState, User,
 };
 use app::ssh::Tunnels;
-use app::tables::Schemas;
+use app::tables::record_form::{RecordError, RecordForm};
+use app::tables::{Browser, Schemas};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -654,7 +655,7 @@ async fn the_agent_writes_only_in_the_read_write_mode(_app: Application) -> lara
         "bindings": { "customer": 2, "total": 12.5 },
     });
 
-    assert_eq!(writing.approval("WriteQuery", &insert), None);
+    assert_eq!(writing.approval("WriteQuery", &insert).await, None);
     assert_eq!(
         writing.call("WriteQuery", &insert).await,
         "Query run successfully: 1 row(s) affected."
@@ -662,6 +663,7 @@ async fn the_agent_writes_only_in_the_read_write_mode(_app: Application) -> lara
     assert!(
         writing
             .approval("WriteQuery", &json!({ "query": "DELETE FROM orders", "bindings": {} }))
+            .await
             .is_some()
     );
 
@@ -753,6 +755,342 @@ async fn the_rows_a_write_would_change_are_counted_only_when_they_can_be_rolled_
 
     database.execute(&format!("drop database {name}")).await?;
     database.close().await;
+
+    Ok(())
+}
+
+/// A conversation of a new user on a shop, with the fake model calling CreateRecord on the given table, then writing its
+/// final text.
+async fn creating_conversation(table: &'static str) -> laravel::Result<(FakeModel, User, DriverConfig, Conversation)> {
+    let arguments: &'static str = match table {
+        "customers" => r#"{"table":"customers","known_values":{"name":"Grace"}}"#,
+        _ => r#"{"table":"orders"}"#,
+    };
+    let fake = FakeModel::start(Script {
+        tool_call: Some(("CreateRecord", arguments)),
+        text: vec!["Le client est créé."],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().create().await?;
+    let config = shop_config(false).await?;
+    let conversation = create!(Conversation {
+        user_id: user.id,
+        project_id: config.project_id,
+        title: Some("Clients".to_string()),
+    })
+    .await?;
+
+    Ok((fake, user, config, conversation))
+}
+
+#[laravel::test]
+async fn a_record_is_written_with_the_values_the_user_submits_in_its_form(app: Application) -> laravel::Result<()> {
+    let (fake, user, config, conversation) = creating_conversation("customers").await?;
+    let chat_url = format!("/conversations/{}/chat", conversation.id);
+    let form_url = format!("/conversations/{}/tool-calls/call_1/record", conversation.id);
+
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([user_asks("Ajoute la cliente Grace")])))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[r#""type":"tool-approval-request""#, "ai.approvals.form_input"]);
+
+    // The numbered key has no field: the database fills it.
+    let form = app.get(&form_url).acting_as(&user).await.assert_ok().json();
+    let fields = &form["data"]["fields"];
+    assert_eq!(form["data"]["table"], "customers");
+    assert_eq!(fields.as_array().map(Vec::len), Some(2), "{fields}");
+    assert_eq!(fields[0]["name"], "email");
+    assert_eq!(fields[0]["type"], "string");
+    assert_eq!(fields[0]["required"], true);
+    assert_eq!(fields[0]["unique"], true);
+    assert_eq!(fields[0]["max_length"], 80);
+    assert_eq!(fields[1]["name"], "name");
+    assert_eq!(fields[1]["type"], "text");
+    assert_eq!(fields[1]["required"], false);
+
+    app.post(&form_url)
+        .acting_as(&user)
+        .json(json!({ "email": "  ", "name": "Grace" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.email.0", "validation.required");
+    app.post(&form_url)
+        .acting_as(&user)
+        .json(json!({ "email": "ada@example.com", "name": "Grace" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.email.0", "validation.unique");
+    app.post(&form_url)
+        .acting_as(&user)
+        .json(json!({ "email": "grace@example.com", "name": "Grace" }))
+        .await
+        .assert_ok();
+
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let mut shop = Database::open(&config.settings(), &tunnels, false).await?;
+    assert_eq!(
+        shop.count("customers").await?,
+        2,
+        "nothing is written before the approval"
+    );
+    shop.close().await;
+
+    app.post(&chat_url)
+        .acting_as(&user)
+        .json(read_write_chat(json!([
+            user_asks("Ajoute la cliente Grace"),
+            decided(true)
+        ])))
+        .await
+        .assert_ok()
+        .assert_see_in_order(&[
+            r#""type":"tool-output-available""#,
+            "Record created in `customers`",
+            r#""delta":"Le client est créé.""#,
+        ]);
+
+    let sent = &fake.streamed_requests()[1]["messages"];
+    let created = sent[3]["content"].as_str().unwrap_or_default();
+    assert!(
+        created.contains(r#""id":3"#) && created.contains(r#""email":"grace@example.com""#),
+        "{created}"
+    );
+
+    let mut shop = Database::open(&config.settings(), &tunnels, false).await?;
+    assert_eq!(shop.count("customers").await?, 3);
+    shop.close().await;
+
+    // The call no longer waits: its form is gone.
+    app.get(&form_url).acting_as(&user).await.assert_status(404);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_record_is_written_only_with_values_submitted_for_a_table_the_agent_may_see(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_fake, user, config, conversation) = creating_conversation("orders").await?;
+    let form_url = format!("/conversations/{}/tool-calls/call_1/record", conversation.id);
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(read_write_chat(json!([user_asks("Ajoute une commande")])))
+        .await
+        .assert_ok();
+
+    // A customer that doesn't exist is refused, as a total that is no number.
+    app.post(&form_url)
+        .acting_as(&user)
+        .json(json!({ "customer_id": "9", "total": "beaucoup" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.total.0", "validation.numeric");
+    app.post(&form_url)
+        .acting_as(&user)
+        .json(json!({ "customer_id": "9", "total": "12.5" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.customer_id.0", "validation.exists");
+
+    // Another user never reaches the form.
+    let stranger = User::factory().create().await?;
+    app.get(&form_url).acting_as(&stranger).await.assert_status(404);
+
+    let mut writing = Toolbox::new(
+        AccessMode::ReadWrite,
+        Some(config.clone()),
+        laravel::resolve::<Tunnels>().await?.into(),
+        laravel::resolve::<Schemas>().await?.into(),
+    )
+    .in_conversation(conversation.id);
+
+    assert!(
+        writing
+            .approval("CreateRecord", &json!({ "table": "orders" }))
+            .await
+            .is_some()
+    );
+    // A table that doesn't exist runs at once, and tells the agent so: no form that can't load.
+    assert_eq!(
+        writing.approval("CreateRecord", &json!({ "table": "invoices" })).await,
+        None
+    );
+    assert!(
+        writing
+            .call_with_id("call_1", "CreateRecord", &json!({ "table": "invoices" }))
+            .await
+            .contains("invoices")
+    );
+    // Approved without values submitted, the call writes nothing.
+    assert!(
+        writing
+            .call_with_id("call_2", "CreateRecord", &json!({ "table": "orders" }))
+            .await
+            .contains("No form data was submitted")
+    );
+    writing.close().await;
+
+    assert_eq!(orders_left(&config).await?, 3);
+
+    let hidden = shop_config(true).await?;
+    let mut hiding = Toolbox::new(
+        AccessMode::ReadWrite,
+        Some(hidden),
+        laravel::resolve::<Tunnels>().await?.into(),
+        laravel::resolve::<Schemas>().await?.into(),
+    );
+    assert_eq!(
+        hiding.approval("CreateRecord", &json!({ "table": "customers" })).await,
+        None
+    );
+    assert!(
+        hiding
+            .call("CreateRecord", &json!({ "table": "customers" }))
+            .await
+            .contains("customers")
+    );
+    hiding.close().await;
+
+    Ok(())
+}
+
+/// A table of each engine whose columns take values of every kind of field, with defaults and a numbered key.
+fn tickets_statements(driver: Driver) -> Vec<&'static str> {
+    match driver {
+        Driver::Pgsql => vec![
+            "create type mood as enum ('calm', 'busy')",
+            "create table tickets (id serial primary key, code varchar(10) not null unique, \
+             mood mood not null default 'calm', price numeric(8,2), opened_on date, \
+             opened_at timestamp not null default now(), done boolean not null default false, data jsonb)",
+        ],
+        _ => vec![
+            "create table tickets (id int auto_increment primary key, code varchar(10) not null unique, \
+             mood enum('calm', 'busy') not null default 'calm', price decimal(8,2), opened_on date, \
+             opened_at datetime not null default current_timestamp, done boolean not null default false, data json)",
+        ],
+    }
+}
+
+#[laravel::test]
+async fn a_record_is_written_in_every_engine(_app: Application) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let schemas = laravel::resolve::<Schemas>().await?;
+
+    for driver in [Driver::Mysql, Driver::Mariadb, Driver::Pgsql] {
+        let name = format!("opendb_record_{}", laravel::str::ulid().to_string().to_lowercase());
+        let settings = server(driver, &name);
+
+        app::cloning::connection::create_database(&settings, &tunnels).await?;
+
+        let mut database = Database::open(&settings, &tunnels, false).await?;
+        for statement in tickets_statements(driver) {
+            database.execute(statement).await?;
+        }
+        database.close().await;
+
+        let config = create!(DriverConfig::factory() {
+            driver_id: driver,
+            host: settings.host.clone(),
+            port: settings.port.clone(),
+            username: settings.username.clone(),
+            password: settings.password.clone(),
+            database: name.clone(),
+        })
+        .await?;
+        let mut browser = Browser::open(&config, &tunnels, &schemas, true).await?;
+        let form = RecordForm::of(browser.table("tickets")?);
+        let names: Vec<&str> = form.fields.iter().map(|field| field.name.as_str()).collect();
+
+        assert_eq!(
+            names,
+            ["code", "mood", "price", "opened_on", "opened_at", "done", "data"],
+            "{driver:?}"
+        );
+        assert_eq!(
+            form.fields[1].options,
+            Some(vec!["calm".to_owned(), "busy".to_owned()]),
+            "{driver:?}"
+        );
+        assert!(form.fields[0].required && form.fields[0].unique, "{driver:?}");
+        assert!(!form.fields[1].required && !form.fields[4].required, "{driver:?}");
+
+        let values = match form
+            .validate(
+                &mut browser.database,
+                json!({
+                    "code": "A1",
+                    "mood": "busy",
+                    "price": "12.50",
+                    "opened_on": "2026-12-08",
+                    "done": true,
+                    "data": "{\"a\": 1}",
+                })
+                .as_object()
+                .expect("an object"),
+            )
+            .await
+        {
+            Ok(values) => values,
+            Err(error) => panic!("{driver:?}: {error:?}"),
+        };
+        let row = form.insert(&mut browser.database, &values).await?;
+
+        assert_eq!(row["id"], 1, "{driver:?}: {row:?}");
+        assert_eq!(row["code"], "A1", "{driver:?}");
+        assert_eq!(row["mood"], "busy", "{driver:?}");
+        assert_eq!(row["opened_on"], "2026-12-08", "{driver:?}");
+        assert!(!row["opened_at"].is_null(), "{driver:?}: the default applies");
+        assert!(row["done"] == true || row["done"] == 1, "{driver:?}: {row:?}");
+
+        match form
+            .validate(
+                &mut browser.database,
+                json!({ "code": "A1", "mood": "lost" }).as_object().expect("an object"),
+            )
+            .await
+        {
+            Err(RecordError::Invalid(errors)) => {
+                assert_eq!(errors, [("mood".to_owned(), "validation.in".to_owned()),], "{driver:?}")
+            }
+            other => panic!("{driver:?}: {other:?}"),
+        }
+        match form
+            .validate(
+                &mut browser.database,
+                json!({ "code": "A1" }).as_object().expect("an object"),
+            )
+            .await
+        {
+            Err(RecordError::Invalid(errors)) => {
+                assert_eq!(
+                    errors,
+                    [("code".to_owned(), "validation.unique".to_owned())],
+                    "{driver:?}"
+                )
+            }
+            other => panic!("{driver:?}: {other:?}"),
+        }
+
+        browser.close().await;
+
+        let mut server = Database::open(
+            &ConnectionSettings {
+                database: if driver == Driver::Pgsql { "postgres" } else { "mysql" }.to_owned(),
+                ..settings.clone()
+            },
+            &tunnels,
+            false,
+        )
+        .await?;
+        let quoted = app::cloning::connection::quote(app::cloning::schema::Family::of(driver), &name);
+        server.execute(&format!("drop database {quoted}")).await?;
+        server.close().await;
+    }
 
     Ok(())
 }

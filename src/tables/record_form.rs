@@ -1,0 +1,580 @@
+//! The form adding a row to a table, generated from the structure of its columns: the fields the user fills, the checks
+//! of what they typed, and the row written with the values the database expects.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::ai::tools::bindings::BoundQuery;
+use crate::ai::tools::statement;
+use crate::cloning::connection::{Database, quote};
+use crate::cloning::schema::{ColumnDefault, ColumnSchema, Family, Kind, TableSchema};
+use crate::tables::TableError;
+use crate::tables::rows::JsonRow;
+
+/// The kind of value a field takes, and so the input that types it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldType {
+    String,
+    Text,
+    Integer,
+    Decimal,
+    Boolean,
+    Date,
+    Datetime,
+    Time,
+    Json,
+    Uuid,
+    Enum,
+}
+
+impl FieldType {
+    /// The field of a column, or none for one whose values can't be typed, such as bytes or a geometry.
+    fn of(column: &ColumnSchema) -> Option<Self> {
+        Some(match &column.kind {
+            Kind::Boolean => Self::Boolean,
+            kind if kind.is_integer() => Self::Integer,
+            Kind::Decimal(_) | Kind::Float | Kind::Double => Self::Decimal,
+            Kind::Text => Self::Text,
+            Kind::Date => Self::Date,
+            Kind::Time => Self::Time,
+            Kind::DateTime | Kind::TimestampTz => Self::Datetime,
+            Kind::Json => Self::Json,
+            Kind::Uuid => Self::Uuid,
+            Kind::Binary | Kind::Geometry | Kind::Bits(_) => return None,
+            Kind::Other if !column.labels.is_empty() => Self::Enum,
+            _ => Self::String,
+        })
+    }
+}
+
+/// A field of the form, for one column of the table.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub field_type: FieldType,
+    /// The type as the database declares it.
+    pub db_type: String,
+    /// A column that takes no null and has no default must be filled.
+    pub required: bool,
+    pub nullable: bool,
+    /// The default of the column, unquoted, or the expression the database computes, such as CURRENT_TIMESTAMP.
+    pub default: Option<String>,
+    pub max_length: Option<u32>,
+    pub options: Option<Vec<String>>,
+    /// The column alone is a unique key: a value already taken is refused before the row is written.
+    pub unique: bool,
+    /// The row of another table the column alone references: a value naming none is refused.
+    pub references: Option<Reference>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Reference {
+    pub table: String,
+    pub column: String,
+}
+
+/// The form of a table: a field for each column the user may fill. A column the database fills itself, numbered or
+/// generated, has none.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordForm {
+    pub table: String,
+    pub fields: Vec<RecordField>,
+    /// The column the database numbers, whose value the new row reads back.
+    #[serde(skip)]
+    numbered_column: Option<String>,
+    #[serde(skip)]
+    primary_key: Vec<String>,
+}
+
+/// Why the values the user submitted can't be written: a message for each field, the key of its translation or a JSON
+/// `{key, params}`, or the error of the database.
+#[derive(Debug)]
+pub enum RecordError {
+    Invalid(Vec<(String, String)>),
+    Table(TableError),
+}
+
+impl From<TableError> for RecordError {
+    fn from(error: TableError) -> Self {
+        Self::Table(error)
+    }
+}
+
+impl From<laravel::db::sqlx::Error> for RecordError {
+    fn from(error: laravel::db::sqlx::Error) -> Self {
+        Self::Table(error.into())
+    }
+}
+
+static DECIMAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$").expect("the pattern is valid"));
+static DATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").expect("the pattern is valid"));
+static DATE_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?$").expect("the pattern is valid")
+});
+static TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$").expect("the pattern is valid"));
+
+impl RecordForm {
+    pub fn of(table: &TableSchema) -> Self {
+        let single_column = |columns: &[String]| match columns {
+            [column] => Some(column.clone()),
+            _ => None,
+        };
+        // A partial index, or one on an expression, doesn't make its column unique in the whole table.
+        let unique_columns: Vec<String> = table
+            .indexes
+            .iter()
+            .filter(|index| index.unique && index.definition.is_none())
+            .filter_map(|index| single_column(&index.columns))
+            .chain(single_column(&table.primary_key))
+            .collect();
+
+        let mut numbered_column = None;
+        let mut fields = Vec::new();
+
+        for column in &table.columns {
+            if column.auto_increment {
+                numbered_column = Some(column.name.clone());
+
+                continue;
+            }
+
+            if column.generated.is_some() {
+                continue;
+            }
+
+            let Some(field_type) = FieldType::of(column) else {
+                continue;
+            };
+
+            let default = default_text(column.default.as_ref());
+            let references = table
+                .foreign_keys
+                .iter()
+                .find(|key| key.columns == [column.name.clone()])
+                .and_then(|key| {
+                    Some(Reference {
+                        table: key.referenced_table.clone(),
+                        column: key.referenced_columns.first()?.clone(),
+                    })
+                });
+
+            fields.push(RecordField {
+                required: !column.nullable && default.is_none(),
+                nullable: column.nullable,
+                default,
+                max_length: match (&column.kind, field_type) {
+                    (Kind::Char(length) | Kind::Varchar(length), FieldType::String) => *length,
+                    _ => None,
+                },
+                options: (field_type == FieldType::Enum).then(|| column.labels.clone()),
+                unique: unique_columns.contains(&column.name),
+                references,
+                name: column.name.clone(),
+                field_type,
+                db_type: column.native.clone(),
+            });
+        }
+
+        Self {
+            table: table.name.clone(),
+            fields,
+            numbered_column,
+            primary_key: table.primary_key.clone(),
+        }
+    }
+
+    /// Check the values the user submitted, and give them as the database expects them. An optional field left empty
+    /// is left out, so that the default of its column applies; a value for no field is ignored.
+    pub async fn validate(
+        &self,
+        database: &mut Database,
+        input: &Map<String, Value>,
+    ) -> Result<Map<String, Value>, RecordError> {
+        let mut values = Map::new();
+        let mut errors = Vec::new();
+
+        for field in &self.fields {
+            let given = input.get(&field.name).filter(|value| !is_empty(value));
+
+            let Some(given) = given else {
+                if field.required {
+                    errors.push((field.name.clone(), "validation.required".to_owned()));
+                }
+
+                continue;
+            };
+
+            match normalized(field, given) {
+                Ok(value) => {
+                    values.insert(field.name.clone(), value);
+                }
+                Err(message) => errors.push((field.name.clone(), message)),
+            }
+        }
+
+        if !errors.is_empty() {
+            return Err(RecordError::Invalid(errors));
+        }
+
+        for field in &self.fields {
+            let Some(value) = values.get(&field.name) else {
+                continue;
+            };
+
+            if field.unique && self.holds(database, &self.table, &field.name, value).await? {
+                errors.push((field.name.clone(), "validation.unique".to_owned()));
+            }
+
+            if let Some(reference) = &field.references
+                && !self.holds(database, &reference.table, &reference.column, value).await?
+            {
+                errors.push((field.name.clone(), "validation.exists".to_owned()));
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(values)
+        } else {
+            Err(RecordError::Invalid(errors))
+        }
+    }
+
+    /// Whether a row of the table holds the value in the column, as the database compares them.
+    async fn holds(
+        &self,
+        database: &mut Database,
+        table: &str,
+        column: &str,
+        value: &Value,
+    ) -> Result<bool, TableError> {
+        let family = database.family();
+        let sql = format!(
+            "SELECT 1 FROM {} WHERE {} = ?",
+            quote(family, table),
+            quote(family, column)
+        );
+        let query = BoundQuery::new(&sql, Some(&json!([value]))).map_err(TableError::Query)?;
+
+        Ok(!statement::read_only(database, &query, 1)
+            .await
+            .map_err(TableError::Query)?
+            .rows
+            .is_empty())
+    }
+
+    /// Write the row with the checked values, and give it as the database wrote it, its defaults and numbered key
+    /// included. MySQL, which can't give back the row it writes, gives the row read again by its key, or else the
+    /// values written.
+    pub async fn insert(&self, database: &mut Database, values: &Map<String, Value>) -> Result<JsonRow, TableError> {
+        let family = database.family();
+        let filled: Vec<(&String, &Value)> = values
+            .iter()
+            .filter(|(name, _)| self.fields.iter().any(|field| &field.name == *name))
+            .collect();
+        let table = quote(family, &self.table);
+        let mut sql = if filled.is_empty() {
+            match family {
+                Family::Mysql => format!("INSERT INTO {table} () VALUES ()"),
+                Family::Postgres | Family::Sqlite => format!("INSERT INTO {table} DEFAULT VALUES"),
+            }
+        } else {
+            let columns: Vec<String> = filled.iter().map(|(name, _)| quote(family, name)).collect();
+            let placeholders = vec!["?"; filled.len()].join(", ");
+
+            format!("INSERT INTO {table} ({}) VALUES ({placeholders})", columns.join(", "))
+        };
+        let bindings = Value::Array(filled.iter().map(|(_, value)| (*value).clone()).collect());
+
+        if family != Family::Mysql {
+            sql.push_str(" RETURNING *");
+        }
+
+        let query = BoundQuery::new(&sql, Some(&bindings)).map_err(TableError::Query)?;
+        let inserted = statement::insert(database, &query).await?;
+
+        if let Some(row) = inserted.row {
+            return Ok(row);
+        }
+
+        let mut written: JsonRow = filled
+            .into_iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        let key: Option<Vec<(String, Value)>> = match (&self.numbered_column, inserted.last_insert_id) {
+            (Some(column), Some(id)) if id > 0 => Some(vec![(column.clone(), json!(id))]),
+            _ if !self.primary_key.is_empty() => self
+                .primary_key
+                .iter()
+                .map(|column| Some((column.clone(), written.get(column)?.clone())))
+                .collect(),
+            _ => None,
+        };
+
+        if let Some(key) = key {
+            let conditions: Vec<String> = key
+                .iter()
+                .map(|(column, _)| format!("{} = ?", quote(family, column)))
+                .collect();
+            let sql = format!("SELECT * FROM {table} WHERE {}", conditions.join(" AND "));
+            let bindings = Value::Array(key.iter().map(|(_, value)| value.clone()).collect());
+            let query = BoundQuery::new(&sql, Some(&bindings)).map_err(TableError::Query)?;
+
+            if let Some(row) = statement::read_only(database, &query, 1)
+                .await
+                .map_err(TableError::Query)?
+                .rows
+                .pop()
+            {
+                return Ok(row);
+            }
+
+            for (column, value) in key {
+                written.entry(column).or_insert(value);
+            }
+        }
+
+        Ok(written)
+    }
+}
+
+/// The default of a column as the form shows it, none for a column without one or whose default is null.
+fn default_text(default: Option<&ColumnDefault>) -> Option<String> {
+    match default? {
+        ColumnDefault::Null => None,
+        ColumnDefault::Text(text) => Some(text.clone()),
+        ColumnDefault::Number(number) => Some(number.clone()),
+        ColumnDefault::Bool(value) => Some(value.to_string()),
+        ColumnDefault::CurrentTimestamp => Some("CURRENT_TIMESTAMP".to_owned()),
+        ColumnDefault::Expression(expression) => Some(expression.clone()),
+    }
+}
+
+/// A field left empty: no value, or a text of spaces.
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// The value as the database expects it, or the message saying why it isn't one the field takes.
+fn normalized(field: &RecordField, value: &Value) -> Result<Value, String> {
+    let text = match value {
+        Value::String(text) => Some(text.trim()),
+        _ => None,
+    };
+    let number_text = match value {
+        Value::Number(number) => Some(number.to_string()),
+        _ => text.map(str::to_owned),
+    };
+    let invalid = |key: &str| Err(key.to_owned());
+
+    match field.field_type {
+        FieldType::Integer => {
+            let Some(number) = number_text else {
+                return invalid("validation.integer");
+            };
+
+            number
+                .parse::<i64>()
+                .map(Value::from)
+                .or_else(|_| number.parse::<u64>().map(Value::from))
+                .or_else(|_| invalid("validation.integer"))
+        }
+        FieldType::Decimal => match number_text {
+            Some(number) if DECIMAL.is_match(&number) => Ok(Value::String(number)),
+            _ => invalid("validation.numeric"),
+        },
+        FieldType::Boolean => match (value, text.map(str::to_lowercase).as_deref()) {
+            (Value::Bool(value), _) => Ok(Value::Bool(*value)),
+            (_, Some("1" | "true" | "on" | "yes")) => Ok(Value::Bool(true)),
+            (_, Some("0" | "false" | "off" | "no")) => Ok(Value::Bool(false)),
+            (Value::Number(number), _) if number.as_u64() == Some(1) => Ok(Value::Bool(true)),
+            (Value::Number(number), _) if number.as_u64() == Some(0) => Ok(Value::Bool(false)),
+            _ => invalid("validation.boolean"),
+        },
+        FieldType::Date => text
+            .and_then(date)
+            .map(Value::String)
+            .ok_or_else(|| "validation.date".to_owned()),
+        FieldType::Datetime => text
+            .and_then(date_time)
+            .map(Value::String)
+            .ok_or_else(|| "validation.date".to_owned()),
+        FieldType::Time => text
+            .and_then(time)
+            .map(Value::String)
+            .ok_or_else(|| json!({ "key": "validation.date_format", "params": { "format": "HH:MM" } }).to_string()),
+        FieldType::Json => match text {
+            Some(text) if serde_json::from_str::<Value>(text).is_ok() => Ok(Value::String(text.to_owned())),
+            Some(_) => invalid("validation.json"),
+            // A model giving a known value as an object rather than as its text.
+            None => Ok(Value::String(value.to_string())),
+        },
+        FieldType::Uuid => match text {
+            Some(text) if laravel::str::Uuid::parse_str(text).is_ok() => Ok(Value::String(text.to_owned())),
+            _ => invalid("validation.uuid"),
+        },
+        FieldType::Enum => match text {
+            Some(text)
+                if field
+                    .options
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|option| option == text) =>
+            {
+                Ok(Value::String(text.to_owned()))
+            }
+            _ => invalid("validation.in"),
+        },
+        FieldType::String | FieldType::Text => {
+            // The text as the user typed it, its spaces included.
+            let text = match value {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                _ => return invalid("validation.string"),
+            };
+
+            match field.max_length {
+                Some(max) if text.chars().count() > max as usize => {
+                    Err(json!({ "key": "validation.max.string", "params": { "max": max } }).to_string())
+                }
+                _ => Ok(Value::String(text)),
+            }
+        }
+    }
+}
+
+/// A date of the calendar, written `YYYY-MM-DD`.
+fn date(text: &str) -> Option<String> {
+    let parts = DATE.captures(text)?;
+    let number = |index: usize| parts[index].parse::<u32>().ok();
+    let (year, month, day) = (number(1)?, number(2)?, number(3)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+
+    (1..=days).contains(&day).then(|| text.to_owned())
+}
+
+/// A date and a time, the time being midnight when only the date is given, written `YYYY-MM-DD HH:MM:SS`.
+fn date_time(text: &str) -> Option<String> {
+    let parts = DATE_TIME.captures(text)?;
+    let day = date(&parts[1])?;
+    let time = match parts.get(2) {
+        Some(_) => clock(
+            &parts[2],
+            &parts[3],
+            parts.get(4).map_or("00", |seconds| seconds.as_str()),
+        )?,
+        None => "00:00:00".to_owned(),
+    };
+
+    Some(format!("{day} {time}"))
+}
+
+/// A time of the day, written `HH:MM:SS`.
+fn time(text: &str) -> Option<String> {
+    let parts = TIME.captures(text)?;
+
+    clock(
+        &parts[1],
+        &parts[2],
+        parts.get(3).map_or("00", |seconds| seconds.as_str()),
+    )
+}
+
+fn clock(hours: &str, minutes: &str, seconds: &str) -> Option<String> {
+    let (hours, minutes, seconds) = (
+        hours.parse::<u8>().ok()?,
+        minutes.parse::<u8>().ok()?,
+        seconds.parse::<u8>().ok()?,
+    );
+
+    (hours < 24 && minutes < 60 && seconds < 60).then(|| format!("{hours:02}:{minutes:02}:{seconds:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(field_type: FieldType) -> RecordField {
+        RecordField {
+            name: "value".to_owned(),
+            field_type,
+            db_type: String::new(),
+            required: false,
+            nullable: true,
+            default: None,
+            max_length: None,
+            options: Some(vec!["draft".to_owned(), "sent".to_owned()]),
+            unique: false,
+            references: None,
+        }
+    }
+
+    #[test]
+    fn values_are_written_as_the_database_expects_them() {
+        let cases = [
+            (FieldType::Integer, json!(" 42 "), Ok(json!(42))),
+            (
+                FieldType::Integer,
+                json!("18446744073709551615"),
+                Ok(json!(18_446_744_073_709_551_615_u64)),
+            ),
+            (FieldType::Integer, json!("4.2"), Err("validation.integer")),
+            (FieldType::Decimal, json!("12.50"), Ok(json!("12.50"))),
+            (FieldType::Decimal, json!("NaN"), Err("validation.numeric")),
+            (FieldType::Boolean, json!(true), Ok(json!(true))),
+            (FieldType::Boolean, json!("0"), Ok(json!(false))),
+            (FieldType::Boolean, json!("maybe"), Err("validation.boolean")),
+            (FieldType::Date, json!("2026-02-28"), Ok(json!("2026-02-28"))),
+            (FieldType::Date, json!("2026-02-30"), Err("validation.date")),
+            (
+                FieldType::Datetime,
+                json!("2026-12-08T09:05"),
+                Ok(json!("2026-12-08 09:05:00")),
+            ),
+            (FieldType::Datetime, json!("2026-12-08 25:00"), Err("validation.date")),
+            (FieldType::Time, json!("9:30"), Ok(json!("09:30:00"))),
+            (FieldType::Json, json!("{\"a\": 1}"), Ok(json!("{\"a\": 1}"))),
+            (FieldType::Json, json!("{a: 1}"), Err("validation.json")),
+            (FieldType::Uuid, json!("not-a-uuid"), Err("validation.uuid")),
+            (FieldType::Enum, json!("sent"), Ok(json!("sent"))),
+            (FieldType::Enum, json!("lost"), Err("validation.in")),
+            (FieldType::String, json!(" spaced "), Ok(json!(" spaced "))),
+        ];
+
+        for (field_type, given, expected) in cases {
+            assert_eq!(
+                normalized(&field(field_type), &given),
+                expected.map_err(str::to_owned),
+                "{field_type:?} {given}"
+            );
+        }
+
+        let mut short = field(FieldType::String);
+        short.max_length = Some(3);
+
+        assert_eq!(
+            normalized(&short, &json!("abcd")),
+            Err(json!({ "key": "validation.max.string", "params": { "max": 3 } }).to_string())
+        );
+        assert!(normalized(&field(FieldType::Time), &json!("24:00")).is_err());
+    }
+}

@@ -3,6 +3,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CircleStopIcon, RefreshCcwIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import ApprovalFormRenderer from '@/components/ai/approval-form-renderer';
 import ArtifactPreviewButton from '@/components/ai/artifact-preview-button';
 import Confirmation from '@/components/ai/confirmation';
 import ArtifactPanel from '@/components/ai/artifacts/artifact-panel';
@@ -237,7 +238,13 @@ const Conversation = () => {
             </AiElementConversation>
 
             <div className="w-full max-w-4xl">
-                {approvalRequestPart ? (
+                {approvalRequestPart?.type === AgentTools.CreateRecord ? (
+                    <ApprovalFormRenderer
+                        key={approvalRequestPart.toolCallId}
+                        part={approvalRequestPart}
+                        onApprovalResponded={handleApprovalResponse}
+                    />
+                ) : approvalRequestPart ? (
                     <Confirmation
                         key={approvalRequestPart.toolCallId}
                         part={approvalRequestPart}

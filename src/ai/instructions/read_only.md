@@ -31,6 +31,7 @@ mode, which the user chooses themselves (the mode selector of the chat):
 | Capability | Tool of the "Read-write" mode |
 |---|---|
 | Change the data or the structure of the database (INSERT, UPDATE, DELETE, CREATE, ALTER, TRUNCATE) | `WriteQuery` |
+| Create a record through an input form shown to the user | `CreateRecord` |
 
 ### How to react to a request out of scope
 

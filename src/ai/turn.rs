@@ -168,14 +168,14 @@ impl Turn {
             let mut waiting = Vec::new();
 
             for (index, call) in calls.iter().enumerate() {
-                if let Some(reason) = self.toolbox.approval(&call.fn_name, &call.fn_arguments) {
+                if let Some(reason) = self.toolbox.approval(&call.fn_name, &call.fn_arguments).await {
                     waiting.push((call, reason));
 
                     continue;
                 }
 
                 let output = tokio::select! {
-                    output = self.toolbox.call(&call.fn_name, &call.fn_arguments) => output,
+                    output = self.toolbox.call_with_id(&call.call_id, &call.fn_name, &call.fn_arguments) => output,
                     () = running.answer.cancelled() => {
                         for stopped in calls[index..].iter().chain(waiting.iter().map(|(call, _)| *call)) {
                             stream.tool_error(&stopped.call_id, STOPPED_CALL);
@@ -329,7 +329,7 @@ impl Turn {
             stream.tool_approved(id);
 
             let output = tokio::select! {
-                output = self.toolbox.call(call.tool_name(), &call.input) => output,
+                output = self.toolbox.call_with_id(id, call.tool_name(), &call.input) => output,
                 () = running.answer.cancelled() => {
                     for stopped in &waiting[index..] {
                         stream.tool_error(&stopped.tool_call_id, STOPPED_CALL);

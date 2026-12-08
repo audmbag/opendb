@@ -4,6 +4,7 @@
 
 pub mod definition;
 pub mod query;
+pub mod record_form;
 pub mod rows;
 pub mod structure;
 pub mod view;

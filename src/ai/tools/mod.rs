@@ -2,6 +2,7 @@
 //! text the model reads, a failure included, so that the model corrects its call rather than guessing a result.
 
 pub mod bindings;
+pub mod create_record;
 pub mod english;
 pub mod guards;
 pub mod statement;
@@ -9,6 +10,7 @@ pub mod statement;
 use std::sync::Arc;
 
 use genai::chat::Tool;
+use laravel::cache;
 use laravel::str::Uuid;
 use serde_json::{Value, json};
 use sqlparser::ast::Statement;
@@ -17,11 +19,13 @@ use crate::ai::artifacts::{self, ArtifactError, SelectQuery};
 use crate::ai::instructions::AccessMode;
 use crate::ai::settings::AgentSettings;
 use crate::ai::tools::bindings::BoundQuery;
+use crate::ai::tools::create_record::{Submission, submission_key};
 use crate::ai::tools::english::message;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
 use crate::models::{Driver, DriverConfig};
 use crate::query_plan;
 use crate::ssh::Tunnels;
+use crate::tables::record_form::RecordForm;
 use crate::tables::structure::{self, TableOutline};
 use crate::tables::{Browser, Schemas};
 
@@ -40,10 +44,11 @@ pub enum AgentTool {
     ShowRecord,
     ExplainQuery,
     WriteQuery,
+    CreateRecord,
 }
 
 impl AgentTool {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -55,6 +60,7 @@ impl AgentTool {
         Self::ShowRecord,
         Self::ExplainQuery,
         Self::WriteQuery,
+        Self::CreateRecord,
     ];
 
     /// The tools of the mode: those that change the database only in the read-write mode.
@@ -66,7 +72,7 @@ impl AgentTool {
     }
 
     fn writes(self) -> bool {
-        matches!(self, Self::WriteQuery)
+        matches!(self, Self::WriteQuery | Self::CreateRecord)
     }
 
     pub fn name(self) -> &'static str {
@@ -82,6 +88,7 @@ impl AgentTool {
             Self::ShowRecord => "ShowRecord",
             Self::ExplainQuery => "ExplainQuery",
             Self::WriteQuery => "WriteQuery",
+            Self::CreateRecord => "CreateRecord",
         }
     }
 
@@ -172,6 +179,14 @@ impl AgentTool {
                 like a password, first check whether the user gave a clear-text password and, if so, hash it before \
                 inserting it in the database. For deletions (DELETE), always use a WHERE clause on the primary key if \
                 there is one, otherwise on a unique identifier, and never on a field that can hold duplicate values."
+                .to_owned(),
+            Self::CreateRecord => "Prepares the creation of a record in a table. NEVER write an INSERT query yourself to \
+                create a record: always use this tool with the name of the target table. An interactive form, generated \
+                from the structure of the table, will be shown to the user; do not make up values for the fields the \
+                user has not given yet. Once the record is created, always give the user its details: the table, the \
+                generated identifier if there is one, and each filled column with its value, as returned by this tool \
+                (as a list or a table). If the user cancelled the form or if the creation failed, say it clearly with \
+                the reason."
                 .to_owned(),
         }
     }
@@ -280,6 +295,16 @@ impl AgentTool {
                     "description": "Key-value object holding the parameters (e.g. {\"id\": 1, \"status\": \"active\"})",
                 },
             }),
+            Self::CreateRecord => json!({
+                "table": {
+                    "type": "string",
+                    "description": "Exact name of the target table, as found through ListTables.",
+                },
+                "known_values": {
+                    "type": "object",
+                    "description": "Values the user already gave in the conversation, to prefill in the form, keyed by column name.",
+                },
+            }),
             Self::DatabaseSchema | Self::ListTables => json!({}),
         };
         let required: &[&str] = match self {
@@ -291,6 +316,7 @@ impl AgentTool {
             Self::ProfileTable => &["tableName"],
             Self::ShowRecord => &["tableName", "key"],
             Self::ExplainQuery | Self::WriteQuery => &["query", "bindings"],
+            Self::CreateRecord => &["table"],
             Self::DatabaseSchema | Self::ListTables => &[],
         };
 
@@ -365,8 +391,10 @@ impl Toolbox {
     }
 
     /// Why the user must approve the call before it runs, as a `{key, params}` the page translates, or none for a call
-    /// that runs at once. A call the guards refuse runs at once too: it changes nothing and tells the model why.
-    pub fn approval(&self, name: &str, arguments: &Value) -> Option<String> {
+    /// that runs at once. A call the guards refuse runs at once too: it changes nothing and tells the model why. So does
+    /// a CreateRecord call on a table the agent may not see or that doesn't exist: the user never gets a form that
+    /// can't load.
+    pub async fn approval(&mut self, name: &str, arguments: &Value) -> Option<String> {
         let arguments = parsed(arguments);
 
         match AgentTool::named(name).filter(|tool| self.tools.contains(tool))? {
@@ -379,6 +407,14 @@ impl Toolbox {
                 guards::assert_query_allowed(sql, self.hidden_tables()).ok()?;
 
                 guards::approval_reason(&query, driver).map(|reason| reason.to_string())
+            }
+            AgentTool::CreateRecord => {
+                let table = arguments["table"].as_str().unwrap_or_default();
+
+                guards::assert_table_allowed(table, self.hidden_tables()).ok()?;
+                self.schema().await.ok()?.table(table)?;
+
+                Some(json!({ "key": "ai.approvals.form_input", "params": {} }).to_string())
             }
             _ => None,
         }
@@ -398,6 +434,11 @@ impl Toolbox {
 
     /// Run the tool the model called, and give the text it answers, or the reason it failed.
     pub async fn call(&mut self, name: &str, arguments: &Value) -> String {
+        self.call_with_id("", name, arguments).await
+    }
+
+    /// [`Self::call`], for the call of the given id: a CreateRecord call reads the values the user submitted for it.
+    pub async fn call_with_id(&mut self, call_id: &str, name: &str, arguments: &Value) -> String {
         let arguments = parsed(arguments);
 
         let answer = match AgentTool::named(name).filter(|tool| self.tools.contains(tool)) {
@@ -412,6 +453,7 @@ impl Toolbox {
             Some(AgentTool::ShowRecord) => Ok(artifact_output(self.show_record(&arguments).await)),
             Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
             Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
+            Some(AgentTool::CreateRecord) => self.create_record(call_id, &arguments).await,
             None => Err(format!(
                 "There is no `{name}` tool. Call one of the tools you were given."
             )),
@@ -501,6 +543,40 @@ impl Toolbox {
         }
 
         Ok("Query run successfully.".to_owned())
+    }
+
+    /// Write the row with the values the user submitted in the form of the call, and give it as the database wrote it.
+    async fn create_record(&mut self, call_id: &str, arguments: &Value) -> Result<String, String> {
+        let name = arguments["table"].as_str().unwrap_or_default();
+
+        guards::assert_table_allowed(name, self.hidden_tables())?;
+
+        let schema = self.schema().await?;
+        let table = schema
+            .table(name)
+            .ok_or_else(|| message("database.errors.table_not_found", &[("table", name)]))?;
+        let submission = match self.conversation_id {
+            Some(conversation_id) => cache::pull::<Submission>(&submission_key(conversation_id, call_id))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+
+        let Some(submission) = submission.filter(|submission| submission.table == name) else {
+            return Err("No form data was submitted for this call: the record was not created.".to_owned());
+        };
+
+        let browser = self.browser().await?;
+        let record = RecordForm::of(table)
+            .insert(&mut browser.database, &submission.values)
+            .await
+            .map_err(|error| error.to_string())?;
+
+        Ok(format!(
+            "Record created in `{name}`: {}",
+            serde_json::to_string(&record).unwrap_or_default()
+        ))
     }
 
     async fn list_tables(&mut self) -> Result<String, String> {
