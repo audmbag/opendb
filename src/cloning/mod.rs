@@ -1016,7 +1016,7 @@ fn cascade_exclusions<'a>(schema: &'a DatabaseSchema, excluded: &HashSet<&str>) 
 }
 
 /// The tables after those their foreign keys point to; those in a cycle come last, in their order.
-fn dependency_order(tables: Vec<&TableSchema>) -> Vec<&TableSchema> {
+pub(crate) fn dependency_order(tables: Vec<&TableSchema>) -> Vec<&TableSchema> {
     let names: HashSet<&str> = tables.iter().map(|table| table.name.as_str()).collect();
     let mut sorted: Vec<&TableSchema> = Vec::with_capacity(tables.len());
     let mut placed: HashSet<&str> = HashSet::new();

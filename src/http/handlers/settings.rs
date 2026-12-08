@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use crate::ai::instructions::AccessMode;
 use crate::ai::settings::AgentSettings;
 use crate::ai::target::Effort;
+use crate::exports::settings::ExportSettings;
+use crate::exports::{Compression, ExportFormat};
 use crate::models::User;
 
 /// The name the user signs in with and, when it changes, their password confirmed by the current one. The messages with
@@ -78,6 +80,35 @@ pub async fn update_agent(
     .await?;
 
     Ok(Json(json!({ "message": "settings.messages.agent_saved" })))
+}
+
+/// The format and the compression of the exports the agent writes when the user asks for neither.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ExportInput {
+    #[validate(required.message("validation.required"))]
+    pub format: ExportFormat,
+    #[validate(required.message("validation.required"))]
+    pub compression: Compression,
+}
+
+/// Save the settings of the exports, the other settings of the user kept as they are.
+pub async fn update_export(
+    Authenticated(mut user): Authenticated<User>,
+    Valid(input): Valid<ExportInput>,
+) -> laravel::Result<Json<Value>> {
+    let export = ExportSettings {
+        format: input.format,
+        compression: input.compression,
+    };
+    let settings = export.saved_in(user.settings.as_ref());
+
+    update!(user {
+        settings: Some(settings)
+    })
+    .await?;
+
+    Ok(Json(json!({ "message": "settings.messages.export_saved" })))
 }
 
 /// What the user may need to know about the running application, such as where it keeps its data.

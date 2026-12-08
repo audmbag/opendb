@@ -2,6 +2,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { ArrowLeftIcon, ChevronRightIcon, ShapesIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ArtifactPreview } from '@/components/ai/artifact-preview-button';
+import ExportPreview from '@/components/ai/artifacts/export-preview';
 import { formatNumber } from '@/components/ai/artifacts/format';
 import { describeKey } from '@/components/ai/artifacts/record/format';
 import CardFrame from '@/components/card-frame';
@@ -9,8 +10,10 @@ import { EmptyState } from '@/components/empty-state';
 import IconStackGlow from '@/components/icon-stack-glow';
 import { Button } from '@/components/ui/button';
 import { useChatLayout } from '@/hooks/use-chat-layout';
+import { cn } from '@/lib/utils';
 import { AgentTools, getMetadata } from '@/types/agent';
 import type {
+    ExportDatabaseToolUIPart,
     AgentToolNameType,
     ChartToolUIPart,
     CustomOutputToolUIPart,
@@ -97,6 +100,7 @@ const ArtifactRow = ({ part, onOpen }: { part: CustomOutputToolUIPart; onOpen: (
 
 /**
  * The artifacts of the conversation in the data preview: a click on one displays its content at the maximum width.
+ * An export has no other content than its file, so it is listed as it is.
  */
 export default function ArtifactPanel({ artifacts }: { artifacts: ConversationArtifact[] }) {
     const translator = useLaravelReactI18n();
@@ -151,9 +155,20 @@ export default function ArtifactPanel({ artifacts }: { artifacts: ConversationAr
                 />
             ) : (
                 <ul className="flex min-h-0 flex-1 flex-col overflow-auto">
-                    {artifacts.map(({ part }) => (
+                    {artifacts.map(({ part, isMessageSaved }, index) => (
                         <li key={part.toolCallId}>
-                            <ArtifactRow part={part} onOpen={() => setSelectedToolCallId(part.toolCallId)} />
+                            {part.type === AgentTools.ExportDatabase ? (
+                                <ExportPreview
+                                    className={cn(
+                                        'rounded-none border-x-0 border-t-0',
+                                        index === artifacts.length - 1 && 'border-b-0',
+                                    )}
+                                    part={part as ExportDatabaseToolUIPart}
+                                    enabled={isMessageSaved}
+                                />
+                            ) : (
+                                <ArtifactRow part={part} onOpen={() => setSelectedToolCallId(part.toolCallId)} />
+                            )}
                         </li>
                     ))}
                 </ul>

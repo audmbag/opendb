@@ -5,9 +5,13 @@ export type AgentAccessModeSetting = 'read-only' | 'read-write';
 
 export type AgentEffortSetting = 'default' | 'high';
 
+export type ExportFormatSetting = 'sql' | 'csv';
+
+export type ExportCompressionSetting = 'none' | 'zip' | 'gzip' | 'tar';
+
 /**
- * The global settings of the user, saved on the server and read by the agent. Those of the exports and of the assistant
- * of the diagram come with their features.
+ * The global settings of the user, saved on the server and read by the agent. Those of the assistant of the diagram come
+ * with the diagram.
  */
 export interface UserSettings {
     agent: {
@@ -15,6 +19,10 @@ export interface UserSettings {
         effort: AgentEffortSetting;
         maxSteps: number;
         maxRows: number;
+    };
+    export: {
+        format: ExportFormatSetting;
+        compression: ExportCompressionSetting;
     };
 }
 

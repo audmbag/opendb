@@ -1,5 +1,5 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { BotIcon, BrainIcon, InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
+import { BotIcon, BrainIcon, FileDownIcon, InfoIcon, KeyboardIcon, Settings2Icon, UserIcon } from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -9,14 +9,15 @@ const GeneralSettings = lazy(() => import('../components/settings/general-settin
 const ShortcutsSettings = lazy(() => import('../components/settings/shortcuts-settings'));
 const AccountSettings = lazy(() => import('../components/settings/account-settings'));
 const AgentSettings = lazy(() => import('../components/settings/agent-settings'));
+const ExportSettings = lazy(() => import('../components/settings/export-settings'));
 const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
 const AboutSettings = lazy(() => import('../components/settings/about-settings'));
 
 const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
- * The sections of the settings, their name and group being keys of lang/{locale}.json. The settings of the exports, of
- * MCP, of the mail, the usage, the users and the roles come with their features.
+ * The sections of the settings, their name and group being keys of lang/{locale}.json. The settings of MCP, of the
+ * mail, the usage, the users and the roles come with their features.
  */
 const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
     {
@@ -45,6 +46,13 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         name: 'settings.nav.agent',
         icon: BotIcon,
         component: lazyPage(<AgentSettings />),
+        group: 'settings.nav.groups.user',
+    },
+    {
+        value: 'exports',
+        name: 'settings.nav.exports',
+        icon: FileDownIcon,
+        component: lazyPage(<ExportSettings />),
         group: 'settings.nav.groups.user',
     },
     {

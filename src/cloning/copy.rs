@@ -86,7 +86,7 @@ pub(crate) fn select_expression(family: Family, column: &ColumnSchema) -> String
 /// How the copy reads a column: as the grid shows it, but a MySQL spatial or bit value as its own bytes into MySQL, which
 /// takes them back as they are, with the spatial reference of a geometry, and a PostgreSQL time with its time zone in
 /// UTC into another engine.
-fn copy_read(source: Family, target: Family, column: &ColumnSchema) -> (String, Read) {
+pub(crate) fn copy_read(source: Family, target: Family, column: &ColumnSchema) -> (String, Read) {
     match column.kind {
         Kind::Geometry | Kind::Bits(_) if source == target => (quote(source, &column.name), Read::Bytes),
         // In UTC, without its offset, as for a time stamp: the other engines have no time with a time zone.

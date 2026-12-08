@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::ai::instructions::AccessMode;
 use crate::ai::target::Effort;
+use crate::exports::settings::ExportSettings;
 use crate::models::User;
 
 /// The steps the agent may take to answer a message, and the rows a query may give it.
@@ -80,7 +81,7 @@ fn within(value: Option<&Value>, range: &RangeInclusive<usize>) -> Option<usize>
 
 /// The settings of the user as the page reads them, every value given.
 pub fn shared(user: &User) -> Value {
-    json!({ "agent": AgentSettings::of(user) })
+    json!({ "agent": AgentSettings::of(user), "export": ExportSettings::of(user) })
 }
 
 #[cfg(test)]

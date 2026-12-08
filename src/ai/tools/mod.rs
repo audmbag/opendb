@@ -22,8 +22,11 @@ use crate::ai::settings::AgentSettings;
 use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::create_record::{Submission, submission_key};
 use crate::ai::tools::english::message;
-use crate::ai::tools::files::ProjectFiles;
+use crate::ai::tools::files::{ProjectFiles, WORKSPACE_DIRECTORY};
+use crate::cloning::connection::Database;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
+use crate::exports::settings::ExportSettings;
+use crate::exports::{self, Compression, Destination, EXPORTS_DIRECTORY, ExportFormat, Parts};
 use crate::models::{Driver, DriverConfig, MemoryEntry, MemoryFailure};
 use crate::query_plan;
 use crate::ssh::Tunnels;
@@ -45,6 +48,7 @@ pub enum AgentTool {
     ProfileTable,
     ShowRecord,
     ExplainQuery,
+    ExportDatabase,
     UpdateProjectMemory,
     ListFiles,
     ReadFile,
@@ -58,7 +62,7 @@ pub enum AgentTool {
 }
 
 impl AgentTool {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -69,6 +73,7 @@ impl AgentTool {
         Self::ProfileTable,
         Self::ShowRecord,
         Self::ExplainQuery,
+        Self::ExportDatabase,
         Self::UpdateProjectMemory,
         Self::ListFiles,
         Self::ReadFile,
@@ -92,7 +97,12 @@ impl AgentTool {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::WriteQuery | Self::CreateRecord | Self::WriteFile | Self::CopyFile | Self::DeleteFile
+            Self::WriteQuery
+                | Self::CreateRecord
+                | Self::ExportDatabase
+                | Self::WriteFile
+                | Self::CopyFile
+                | Self::DeleteFile
         )
     }
 
@@ -108,6 +118,7 @@ impl AgentTool {
             Self::ProfileTable => "ProfileTable",
             Self::ShowRecord => "ShowRecord",
             Self::ExplainQuery => "ExplainQuery",
+            Self::ExportDatabase => "ExportDatabase",
             Self::UpdateProjectMemory => "UpdateProjectMemory",
             Self::ListFiles => "ListFiles",
             Self::ReadFile => "ReadFile",
@@ -235,6 +246,15 @@ impl AgentTool {
             Self::DeleteFile => "Permanently delete a file from the working folder of the project. This cannot be \
                 undone: the user approves it first."
                 .to_owned(),
+            Self::ExportDatabase => format!(
+                "Exports the database of the project to a compressed file (zip, tar or gzip). You can export only some \
+                tables, with or without their schemas and/or their data. The export format can be SQL (dump) or CSV (one \
+                file per table). This tool only returns the path of the exported file to you, relative to the project \
+                folder (folder `{WORKSPACE_DIRECTORY}/users/{{id}}/{EXPORTS_DIRECTORY}`), not its content. Use it when the \
+                user asks for an export of the database or of some tables. To export only a selection of rows (e.g. \"the \
+                last 40 orders\"), pass `query` and `bindings`: the result of the query is exported to a single CSV file \
+                and the tool returns the number of exported rows to you."
+            ),
             Self::CreateRecord => "Prepares the creation of a record in a table. NEVER write an INSERT query yourself to \
                 create a record: always use this tool with the name of the target table. An interactive form, generated \
                 from the structure of the table, will be shown to the user; do not make up values for the fields the \
@@ -246,8 +266,8 @@ impl AgentTool {
         }
     }
 
-    /// The parameters of the tool, as a JSON schema.
-    fn parameters(self) -> Value {
+    /// The parameters of the tool, as a JSON schema, the defaults of the exports being those of the user.
+    fn parameters(self, export: ExportSettings) -> Value {
         if self.is_file_tool() {
             let (properties, required) = files::parameters(self.name());
 
@@ -366,6 +386,7 @@ impl AgentTool {
                     "description": "Values the user already gave in the conversation, to prefill in the form, keyed by column name.",
                 },
             }),
+            Self::ExportDatabase => export_parameters(export),
             Self::UpdateProjectMemory => json!({
                 "action": {
                     "type": "string",
@@ -414,10 +435,10 @@ impl AgentTool {
         )
     }
 
-    pub fn definition(self, max_rows: usize) -> Tool {
+    pub fn definition(self, max_rows: usize, export: ExportSettings) -> Tool {
         Tool::new(self.name())
             .with_description(self.description(max_rows))
-            .with_schema(self.parameters())
+            .with_schema(self.parameters(export))
     }
 }
 
@@ -436,6 +457,57 @@ fn select_bindings() -> Value {
     })
 }
 
+/// The parameters of ExportDatabase: whole tables, or the rows of a query, in the format and the compression the user
+/// asked for, else those of their settings.
+fn export_parameters(export: ExportSettings) -> Value {
+    let formats: Vec<&str> = ExportFormat::ALL.into_iter().map(ExportFormat::name).collect();
+    let compressions: Vec<&str> = Compression::ALL.into_iter().map(Compression::name).collect();
+
+    json!({
+        "query": {
+            "type": "string",
+            "description": "A single SQL SELECT (or WITH … SELECT) query, prepared with named bindings, whose result is exported as CSV. Do not combine it with `onlyTables`. Leave it empty to export whole tables.",
+        },
+        "bindings": {
+            "type": "object",
+            "description": "Key-value object holding the parameters of `query` (e.g. {\"id\": 1, \"status\": \"active\"}).",
+        },
+        "onlyTables": {
+            "type": "array",
+            "description": "List of the tables to export. When empty or missing, and without `query`, every table is exported with its schema and its data.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table": { "type": "string", "description": "Exact name of the table, as returned by `ListTables`." },
+                    "schema": { "type": "boolean", "description": "Include the schema of the table in the export." },
+                    "data": { "type": "boolean", "description": "Include the data of the table in the export." },
+                },
+                "required": ["table", "schema", "data"],
+            },
+        },
+        "format": {
+            "type": "string",
+            "enum": formats,
+            "description": format!(
+                "Export format: sql or csv. First follow the format asked by the user or given in the project memory; \
+                otherwise: {}. In CSV, the schema of the tables is exported to a schema.sql file. With `query`, only csv \
+                is possible.",
+                export.format.name()
+            ),
+        },
+        "output": {
+            "type": "string",
+            "enum": compressions,
+            "default": export.compression.name(),
+            "description": format!(
+                "Compression format of the exported file: zip, tar, gzip or none (none: the file as it is, or a zip when \
+                there are several). First follow the compression asked by the user; otherwise: {}.",
+                export.compression.name()
+            ),
+        },
+    })
+}
+
 /// The tools of one answer, with the connection to the project's database they share, opened at the first call that
 /// needs it.
 pub struct Toolbox {
@@ -450,6 +522,10 @@ pub struct Toolbox {
     project_id: Option<Ulid>,
     /// The files of the working folder of the project, with the folder as the approval of a deletion names it.
     files: Option<(ProjectFiles, String)>,
+    /// The exports folder of the user in the working folder of the project.
+    exports: Option<Destination>,
+    /// The format and the compression of an export the user asks for neither.
+    export_settings: ExportSettings,
     /// The rows a query may give the model, as the user chose in their settings.
     max_rows: usize,
 }
@@ -465,6 +541,8 @@ impl Toolbox {
             conversation_id: None,
             project_id: None,
             files: None,
+            exports: None,
+            export_settings: ExportSettings::default(),
             max_rows: AgentSettings::default().max_rows,
         }
     }
@@ -495,12 +573,23 @@ impl Toolbox {
         self.files = ProjectFiles::new(root, user_id)
             .ok()
             .map(|files| (files, root.to_owned()));
+        self.exports = (!root.is_empty()).then(|| Destination::of(root, user_id));
+
+        self
+    }
+
+    /// The tools exporting in this format and with this compression when the user asks for neither.
+    pub fn with_export_settings(mut self, settings: ExportSettings) -> Self {
+        self.export_settings = settings;
 
         self
     }
 
     pub fn definitions(&self) -> Vec<Tool> {
-        self.tools.iter().map(|tool| tool.definition(self.max_rows)).collect()
+        self.tools
+            .iter()
+            .map(|tool| tool.definition(self.max_rows, self.export_settings))
+            .collect()
     }
 
     /// Why the user must approve the call before it runs, as a `{key, params}` the page translates, or none for a call
@@ -574,6 +663,7 @@ impl Toolbox {
             Some(AgentTool::ProfileTable) => Ok(artifact_output(self.profile_table(&arguments).await)),
             Some(AgentTool::ShowRecord) => Ok(artifact_output(self.show_record(&arguments).await)),
             Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
+            Some(AgentTool::ExportDatabase) => Ok(artifact_output(self.export_database(&arguments).await)),
             Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
             Some(AgentTool::CreateRecord) => self.create_record(call_id, &arguments).await,
             Some(AgentTool::UpdateProjectMemory) => self.update_project_memory(&arguments).await,
@@ -762,6 +852,127 @@ impl Toolbox {
             "Record created in `{name}`: {}",
             serde_json::to_string(&record).unwrap_or_default()
         ))
+    }
+
+    /// Export whole tables on a connection of their own, or the rows of a query on that of the answer, into an archive
+    /// of the exports folder of the user.
+    async fn export_database(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
+        let destination = self
+            .exports
+            .clone()
+            .ok_or_else(|| ArtifactError::Text("The project has no working folder.".to_owned()))?;
+        let config = self
+            .config
+            .as_ref()
+            .ok_or_else(|| ArtifactError::Text(NO_DATABASE.to_owned()))?;
+        let settings = config.settings();
+        let database_name = exports::database_name(&settings);
+        let compression = match arguments["output"].as_str().filter(|output| !output.is_empty()) {
+            Some(output) => Compression::named(output).ok_or_else(|| {
+                let names: Vec<&str> = Compression::ALL.into_iter().map(Compression::name).collect();
+
+                ArtifactError::Text(message(
+                    "exports.errors.unknown_compression",
+                    &[("compression", output), ("formats", &names.join(", "))],
+                ))
+            })?,
+            None => self.export_settings.compression,
+        };
+        let format = match arguments["format"].as_str().filter(|format| !format.is_empty()) {
+            Some(format) => Some(ExportFormat::named(format).ok_or_else(|| {
+                ArtifactError::Text(format!("Unknown export format: {format}. Possible formats: sql, csv."))
+            })?),
+            None => None,
+        };
+        let only_tables: Vec<(String, Parts)> = arguments["onlyTables"]
+            .as_array()
+            .map(|tables| {
+                tables
+                    .iter()
+                    .filter_map(|table| {
+                        let name = table["table"].as_str().filter(|name| !name.is_empty())?;
+
+                        Some((
+                            name.to_owned(),
+                            Parts {
+                                schema: table["schema"].as_bool().unwrap_or(true),
+                                data: table["data"].as_bool().unwrap_or(true),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if arguments["query"]
+            .as_str()
+            .is_some_and(|query| !query.trim().is_empty())
+        {
+            if !only_tables.is_empty() {
+                return Err(ArtifactError::Text(
+                    "`query` and `onlyTables` cannot be combined: pass one or the other.".to_owned(),
+                ));
+            }
+
+            if format.is_some_and(|format| format != ExportFormat::Csv) {
+                return Err(ArtifactError::Text(
+                    "The result of a query can only be exported as CSV: call this tool again with the csv format, or \
+                     without `query` to export tables as SQL."
+                        .to_owned(),
+                ));
+            }
+
+            let hidden_tables = self.hidden_tables().to_vec();
+            let query = SelectQuery::of(arguments, &hidden_tables, settings.driver)?;
+            let database = &mut self.browser().await.map_err(ArtifactError::Text)?.database;
+            let (exported, rows) = exports::export_query(database, &query, compression, &destination, &database_name)
+                .await
+                .map_err(ArtifactError::Text)?;
+
+            return Ok(json!({
+                "path": exported.path,
+                "bytes": exported.bytes,
+                "modified_at": exported.modified_at,
+                "format": ExportFormat::Csv.name(),
+                "output": compression.name(),
+                "tables": "query",
+                "rows": rows,
+            }));
+        }
+
+        let format = format.unwrap_or(self.export_settings.format);
+        let schema = self.schema().await.map_err(ArtifactError::Text)?;
+        let selected = exports::select(&schema, &only_tables, self.hidden_tables()).map_err(ArtifactError::Text)?;
+        let mut database = Database::open(&settings, &self.tunnels, false)
+            .await
+            .map_err(|error| ArtifactError::Text(error.to_string()))?;
+        let exported = exports::export_tables(
+            &mut database,
+            &schema,
+            &selected,
+            format,
+            compression,
+            &destination,
+            &database_name,
+        )
+        .await;
+
+        database.close().await;
+
+        let exported = exported.map_err(ArtifactError::Text)?;
+        let tables = match only_tables.is_empty() {
+            true => json!("all"),
+            false => json!(only_tables.iter().map(|(name, _)| name).collect::<Vec<_>>()),
+        };
+
+        Ok(json!({
+            "path": exported.path,
+            "bytes": exported.bytes,
+            "modified_at": exported.modified_at,
+            "format": format.name(),
+            "output": compression.name(),
+            "tables": tables,
+        }))
     }
 
     async fn list_tables(&mut self) -> Result<String, String> {

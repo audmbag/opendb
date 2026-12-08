@@ -32,6 +32,7 @@ mode, which the user chooses themselves (the mode selector of the chat):
 |---|---|
 | Change the data or the structure of the database (INSERT, UPDATE, DELETE, CREATE, ALTER, TRUNCATE) | `WriteQuery` |
 | Create a record through an input form shown to the user | `CreateRecord` |
+| Export the database, some tables or the result of a query to a file (SQL or CSV, compressed or not) | `ExportDatabase` |
 | Create, change, copy or delete the files of the project | `WriteFile`, `CopyFile`, `DeleteFile` |
 
 ### How to react to a request out of scope

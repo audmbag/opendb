@@ -25,6 +25,7 @@ use crate::ai::tools::Toolbox;
 use crate::ai::turn::{Start, Turn};
 use crate::ai::ui_stream::UiStream;
 use crate::ai::{instructions, title};
+use crate::exports::settings::ExportSettings;
 use crate::http::handlers::project_home::project_page;
 use crate::models::{
     Conversation, ConversationMessage, DriverConfig, MemoryEntry, MessagePart, MessageStatus, Project, ProjectStatus,
@@ -338,6 +339,7 @@ pub async fn chat(
             .in_conversation(conversation.id)
             .in_project(project.id)
             .with_files(&project.path, user.id)
+            .with_export_settings(ExportSettings::of(&user))
             .with_max_rows(settings.max_rows),
         conversation,
         provider,

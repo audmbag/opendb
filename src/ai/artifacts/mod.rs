@@ -153,23 +153,28 @@ pub async fn csv(
     let mut csv = csv_line(columns.iter().map(String::as_str));
 
     for row in &rows {
-        let cells: Vec<String> = columns
-            .iter()
-            .map(|column| match row.get(column) {
-                None | Some(Json::Null) => String::new(),
-                Some(Json::String(text)) => text.clone(),
-                Some(other) => other.to_string(),
-            })
-            .collect();
-
-        csv.push_str(&csv_line(cells.iter().map(String::as_str)));
+        csv.push_str(&csv_row(&columns, row));
     }
 
     Ok(csv)
 }
 
+/// A row of a query as a line of CSV, its cells in the order of the columns.
+pub(crate) fn csv_row(columns: &[String], row: &JsonRow) -> String {
+    let cells: Vec<String> = columns
+        .iter()
+        .map(|column| match row.get(column) {
+            None | Some(Json::Null) => String::new(),
+            Some(Json::String(text)) => text.clone(),
+            Some(other) => other.to_string(),
+        })
+        .collect();
+
+    csv_line(cells.iter().map(String::as_str))
+}
+
 /// A line of CSV: a cell holding a comma, a quote or a line break is quoted, its quotes doubled.
-fn csv_line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn csv_line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
     let cells: Vec<String> = cells
         .map(|cell| {
             if cell.contains([',', '"', '\n', '\r']) {

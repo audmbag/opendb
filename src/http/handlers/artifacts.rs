@@ -3,7 +3,7 @@
 
 use laravel::auth::Authenticated;
 use laravel::container::Inject;
-use laravel::http::{Download, Json};
+use laravel::http::{Download, File, Json};
 use laravel::prelude::*;
 use laravel::str::Ulid;
 use laravel::validation::invalid;
@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 
 use crate::ai::artifacts::{self, ArtifactError, PAGE_SIZES, write_impact};
 use crate::ai::tools::AgentTool;
+use crate::exports::Destination;
 use crate::http::handlers::conversations::owned;
-use crate::models::{Conversation, DriverConfig, MessagePart, QueryPlan, ToolState, User};
+use crate::models::{Conversation, DriverConfig, MessagePart, Project, QueryPlan, ToolState, User};
 use crate::ssh::Tunnels;
 use crate::tables::Browser;
 use crate::tables::Schemas;
@@ -213,6 +214,28 @@ pub async fn explain(
         .ok_or_else(|| laravel::abort(404))?;
 
     Ok(Json(json!({ "data": plan.normalized() })))
+}
+
+/// The archive an ExportDatabase call wrote. Only its name is kept from the path saved with the call: it is looked for
+/// in the exports folder of the user in the project, so that no path leads elsewhere.
+pub async fn download(
+    conversation: Conversation,
+    Params(call): Params<ToolCall>,
+    Authenticated(user): Authenticated<User>,
+) -> laravel::Result<File> {
+    let conversation = owned(conversation, &user)?;
+    let output = tool_output(&conversation, &call.tool_call, AgentTool::ExportDatabase).await?;
+    let output: Value = serde_json::from_str(&output).unwrap_or_default();
+    let project = Project::find_or_fail(conversation.project_id).await?;
+    let file = output["path"]
+        .as_str()
+        .filter(|_| output["success"] == true)
+        .and_then(|path| Destination::of(&project.path, user.id).file(path))
+        .filter(|file| file.is_file())
+        .ok_or_else(|| laravel::abort(404))?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+
+    Ok(File::download(file).name(name))
 }
 
 /// The rows a WriteQuery call waiting for the approval of the user would change, without changing them: none for a
