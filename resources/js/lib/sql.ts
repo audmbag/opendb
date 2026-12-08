@@ -163,3 +163,15 @@ export function withUppercaseQuery(input: unknown): unknown {
 
     return input;
 }
+
+export const isMysql = (driver: string): boolean => driver === 'mysql' || driver === 'mariadb';
+
+/**
+ * A table or column name as the database reads it whatever it holds: backticks for MySQL and MariaDB, double quotes
+ * for PostgreSQL and SQLite, the quote doubled inside the name.
+ */
+export function quoteIdentifier(name: string, driver: string): string {
+    const quote = isMysql(driver) ? '`' : '"';
+
+    return `${quote}${name.replaceAll(quote, quote + quote)}${quote}`;
+}

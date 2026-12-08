@@ -123,19 +123,6 @@ static TIME: LazyLock<Regex> =
 
 impl RecordForm {
     pub fn of(table: &TableSchema) -> Self {
-        let single_column = |columns: &[String]| match columns {
-            [column] => Some(column.clone()),
-            _ => None,
-        };
-        // A partial index, or one on an expression, doesn't make its column unique in the whole table.
-        let unique_columns: Vec<String> = table
-            .indexes
-            .iter()
-            .filter(|index| index.unique && index.definition.is_none())
-            .filter_map(|index| single_column(&index.columns))
-            .chain(single_column(&table.primary_key))
-            .collect();
-
         let mut numbered_column = None;
         let mut fields = Vec::new();
 
@@ -146,41 +133,7 @@ impl RecordForm {
                 continue;
             }
 
-            if column.generated.is_some() {
-                continue;
-            }
-
-            let Some(field_type) = FieldType::of(column) else {
-                continue;
-            };
-
-            let default = default_text(column.default.as_ref());
-            let references = table
-                .foreign_keys
-                .iter()
-                .find(|key| key.columns == [column.name.clone()])
-                .and_then(|key| {
-                    Some(Reference {
-                        table: key.referenced_table.clone(),
-                        column: key.referenced_columns.first()?.clone(),
-                    })
-                });
-
-            fields.push(RecordField {
-                required: !column.nullable && default.is_none(),
-                nullable: column.nullable,
-                default,
-                max_length: match (&column.kind, field_type) {
-                    (Kind::Char(length) | Kind::Varchar(length), FieldType::String) => *length,
-                    _ => None,
-                },
-                options: (field_type == FieldType::Enum).then(|| column.labels.clone()),
-                unique: unique_columns.contains(&column.name),
-                references,
-                name: column.name.clone(),
-                field_type,
-                db_type: column.native.clone(),
-            });
+            fields.extend(RecordField::of(table, column));
         }
 
         Self {
@@ -229,12 +182,12 @@ impl RecordForm {
                 continue;
             };
 
-            if field.unique && self.holds(database, &self.table, &field.name, value).await? {
+            if field.unique && holds(database, &self.table, &field.name, value, None).await? {
                 errors.push((field.name.clone(), "validation.unique".to_owned()));
             }
 
             if let Some(reference) = &field.references
-                && !self.holds(database, &reference.table, &reference.column, value).await?
+                && !holds(database, &reference.table, &reference.column, value, None).await?
             {
                 errors.push((field.name.clone(), "validation.exists".to_owned()));
             }
@@ -245,29 +198,6 @@ impl RecordForm {
         } else {
             Err(RecordError::Invalid(errors))
         }
-    }
-
-    /// Whether a row of the table holds the value in the column, as the database compares them.
-    async fn holds(
-        &self,
-        database: &mut Database,
-        table: &str,
-        column: &str,
-        value: &Value,
-    ) -> Result<bool, TableError> {
-        let family = database.family();
-        let sql = format!(
-            "SELECT 1 FROM {} WHERE {} = ?",
-            quote(family, table),
-            quote(family, column)
-        );
-        let query = BoundQuery::new(&sql, Some(&json!([value]))).map_err(TableError::Query)?;
-
-        Ok(!statement::read_only(database, &query, 1)
-            .await
-            .map_err(TableError::Query)?
-            .rows
-            .is_empty())
     }
 
     /// Write the row with the checked values, and give it as the database wrote it, its defaults and numbered key
@@ -345,6 +275,89 @@ impl RecordForm {
     }
 }
 
+impl RecordField {
+    /// The field of a column the user may fill, or none for one the database computes or whose values can't be typed.
+    pub fn of(table: &TableSchema, column: &ColumnSchema) -> Option<Self> {
+        if column.generated.is_some() {
+            return None;
+        }
+
+        let field_type = FieldType::of(column)?;
+        let single_column = |columns: &[String]| columns == [column.name.clone()];
+        // A partial index, or one on an expression, doesn't make its column unique in the whole table.
+        let unique = single_column(&table.primary_key)
+            || table
+                .indexes
+                .iter()
+                .any(|index| index.unique && index.definition.is_none() && single_column(&index.columns));
+        let default = default_text(column.default.as_ref());
+        let references = table
+            .foreign_keys
+            .iter()
+            .find(|key| single_column(&key.columns))
+            .and_then(|key| {
+                Some(Reference {
+                    table: key.referenced_table.clone(),
+                    column: key.referenced_columns.first()?.clone(),
+                })
+            });
+
+        Some(Self {
+            required: !column.nullable && default.is_none(),
+            nullable: column.nullable,
+            default,
+            max_length: match (&column.kind, field_type) {
+                (Kind::Char(length) | Kind::Varchar(length), FieldType::String) => *length,
+                _ => None,
+            },
+            options: (field_type == FieldType::Enum).then(|| column.labels.clone()),
+            unique,
+            references,
+            name: column.name.clone(),
+            field_type,
+            db_type: column.native.clone(),
+        })
+    }
+
+    /// Whether an empty text is a value of the field rather than no value.
+    pub fn is_textual(&self) -> bool {
+        matches!(self.field_type, FieldType::String | FieldType::Text | FieldType::Enum)
+    }
+}
+
+/// Whether a row of the table holds the value in the column, as the database compares them, the row with the given key
+/// left out.
+pub async fn holds(
+    database: &mut Database,
+    table: &str,
+    column: &str,
+    value: &Value,
+    except: Option<&Map<String, Value>>,
+) -> Result<bool, TableError> {
+    let family = database.family();
+    let mut sql = format!(
+        "SELECT 1 FROM {} WHERE {} = ?",
+        quote(family, table),
+        quote(family, column)
+    );
+    let mut values = vec![value.clone()];
+
+    if let Some(key) = except.filter(|key| !key.is_empty()) {
+        let conditions: Vec<String> = key.keys().map(|name| format!("{} = ?", quote(family, name))).collect();
+
+        sql.push_str(&format!(" AND NOT ({})", conditions.join(" AND ")));
+        values.extend(key.values().cloned());
+    }
+
+    let query = BoundQuery::new(&sql, Some(&Value::Array(values))).map_err(TableError::Query)?;
+
+    Ok(!statement::read_only(database, &query, 1)
+        .await
+        .map_err(TableError::Query)?
+        .rows
+        .is_empty())
+}
+
 /// The default of a column as the form shows it, none for a column without one or whose default is null.
 fn default_text(default: Option<&ColumnDefault>) -> Option<String> {
     match default? {
@@ -367,7 +380,7 @@ fn is_empty(value: &Value) -> bool {
 }
 
 /// The value as the database expects it, or the message saying why it isn't one the field takes.
-fn normalized(field: &RecordField, value: &Value) -> Result<Value, String> {
+pub fn normalized(field: &RecordField, value: &Value) -> Result<Value, String> {
     let text = match value {
         Value::String(text) => Some(text.trim()),
         _ => None,

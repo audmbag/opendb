@@ -114,6 +114,10 @@ pub fn routes(route: &mut Router) {
             route.get("/tables/{table}/outline", tables::outline);
             route.get("/tables/{table}/definition", tables::definition);
             route.get("/tables/{table}/record", tables::record);
+            route.get("/tables/{table}/record-form", tables::record_form);
+            route.post("/tables/{table}/records", tables::store_record);
+            route.post("/tables/{table}/changes/preview", tables::preview_changes);
+            route.post("/tables/{table}/changes", tables::apply_changes);
         });
     });
 

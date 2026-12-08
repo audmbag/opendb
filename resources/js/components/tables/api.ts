@@ -1,5 +1,5 @@
 import { http } from '@inertiajs/react';
-import { trans, translateMessage } from '@/lib/i18n';
+import { trans, translateError } from '@/lib/i18n';
 
 /**
  * A request of the Tables tab that failed, with the message to show and the validation errors keyed by field.
@@ -29,7 +29,7 @@ export class TableRequestError extends Error {
  * @throws TableRequestError
  */
 export async function requestTableData<T>(
-    method: 'get',
+    method: 'get' | 'post',
     url: string,
     options: { data?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
@@ -66,14 +66,19 @@ function toRequestError(error: unknown): TableRequestError {
             // An HTML error page: the status is all there is to tell.
         }
 
-        // The server sends the key of a message with its parameters, or the database's own words.
-        const translate = (text: string) => translateMessage(trans, text);
+        // The server sends the key of a message with its parameters, or the database's own words. A refused value is
+        // named by its column, the last part of its field: `email`, or `changes.0.values.email`.
+        const translate = (field: string, text: string) =>
+            translateError(trans, /(?:^|\.values\.)([^.]+)$/.exec(field)?.[1] ?? field, text, null) ?? text;
         const errors = Object.fromEntries(
-            Object.entries(body.errors ?? {}).map(([field, messages]) => [field, messages.map(translate)]),
+            Object.entries(body.errors ?? {}).map(([field, messages]) => [
+                field,
+                messages.map((message) => translate(field, message)),
+            ]),
         );
         const message =
             Object.values(errors)[0]?.[0] ??
-            (body.message ? translate(body.message) : null) ??
+            (body.message ? translate('', body.message) : null) ??
             (response.status === 404
                 ? trans('tables.errors.table_missing')
                 : trans('tables.errors.status', { status: response.status }));

@@ -1,4 +1,4 @@
-import type { CellValue } from '@/types/agent';
+import type { CellValue, RecordKey } from '@/types/agent';
 
 export type TableSummary = {
     name: string;
@@ -125,4 +125,12 @@ export type TableOutline = {
     primary_key: string[];
     indexes: TableIndex[];
     foreign_keys: TableForeignKey[];
+};
+
+export type ChangeType = 'insert' | 'update' | 'delete';
+
+export type TableChange = {
+    type: ChangeType;
+    key?: RecordKey;
+    values?: Record<string, CellValue>;
 };

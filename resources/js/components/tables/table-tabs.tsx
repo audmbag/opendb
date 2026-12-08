@@ -1,12 +1,19 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { Table2Icon, XIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { useStore } from 'zustand';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { cn } from '@/lib/utils';
+import type { TableChangesStore } from '@/store/use-table-changes-store';
+import { pendingChangesCount } from '@/store/use-table-changes-store';
 
 export type TabItem = {
     id: string;
     title: string;
+    /**
+     * The changes of the table waiting to be applied, shown as a dot on its tab.
+     */
+    changes: TableChangesStore | null;
 };
 
 type Props = {
@@ -18,6 +25,15 @@ type Props = {
     onCloseAll: () => void;
     label?: string;
 };
+
+function PendingDot({ store }: { store: TableChangesStore }) {
+    const { tChoice } = useLaravelReactI18n();
+    const count = useStore(store, pendingChangesCount);
+
+    return count > 0 ? (
+        <span className="size-1.5 shrink-0 rounded-full bg-warning" title={tChoice('tables.tabs.pending', count)} />
+    ) : null;
+}
 
 /**
  * The tables and consoles opened at once, each tab keeping its state while another one is shown.
@@ -100,6 +116,7 @@ export default function TableTabs({ tabs, activeId, onSelect, onClose, onCloseOt
                                     )}
                                 />
                                 <span className="min-w-0 truncate">{tab.title}</span>
+                                {tab.changes && <PendingDot store={tab.changes} />}
                                 <button
                                     type="button"
                                     tabIndex={-1}

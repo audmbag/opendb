@@ -1,8 +1,9 @@
 import { Head } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { DatabaseIcon, DatabaseZapIcon, Table2Icon } from 'lucide-react';
+import { DatabaseIcon, DatabaseZapIcon, Table2Icon, Trash2Icon } from 'lucide-react';
 import { Activity, useEffect, useState } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
+import AlertDialog from '@/components/alert-dialog';
 import { EmptyState } from '@/components/empty-state';
 import { tablesUrl } from '@/components/tables/routes';
 import TableList from '@/components/tables/table-list';
@@ -13,6 +14,8 @@ import Workspace from '@/components/tables/workspace';
 import type { TableFocus } from '@/components/tables/workspace';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { formatInteger } from '@/lib/intl';
+import { createTableChangesStore, pendingChangesCount, TableChangesContext } from '@/store/use-table-changes-store';
+import type { TableChangesStore } from '@/store/use-table-changes-store';
 import { createTableGridStore, TableGridContext } from '@/store/use-table-grid-store';
 import type { TableGridStore } from '@/store/use-table-grid-store';
 import type { Project } from '@/types/models/project';
@@ -29,13 +32,14 @@ type Props = {
 };
 
 /**
- * A tab of a table owns the store of its grid: it lives as long as the tab.
+ * A tab of a table owns the stores of its changes and of its grid: they live as long as the tab.
  */
 type OpenTab = {
     id: string;
     table: string;
     initialView: TableView;
     focus: TableFocus | null;
+    changes: TableChangesStore;
     grid: TableGridStore;
 };
 
@@ -50,13 +54,18 @@ const tableTab = (
     table: string,
     initialView: TableView = DEFAULT_VIEW,
     focus: Omit<TableFocus, 'nonce'> | null = null,
-): OpenTab => ({
-    id: `table-${Date.now().toString(36)}-${++tabSequence}`,
-    table,
-    initialView,
-    focus: focus ? { ...focus, nonce: Date.now() } : null,
-    grid: createTableGridStore(),
-});
+): OpenTab => {
+    const id = `table-${Date.now().toString(36)}-${++tabSequence}`;
+
+    return {
+        id,
+        table,
+        initialView,
+        focus: focus ? { ...focus, nonce: Date.now() } : null,
+        changes: createTableChangesStore(id),
+        grid: createTableGridStore(),
+    };
+};
 
 function restoreTabs(projectId: string, tables: TableSummary[], current: string | null): OpenTab[] {
     let remembered: string[] = [];
@@ -135,7 +144,34 @@ export default function TablesIndex({ project, tables, table, structure, connect
         setActiveId(tab.id);
     };
 
-    const closeTabs = (ids: string[]) => {
+    /**
+     * Close the tabs, after the user agreed to lose the changes some of them have not applied.
+     */
+    const closeTabs = async (ids: string[]) => {
+        const pending = tabs
+            .filter((tab) => ids.includes(tab.id))
+            .map((tab) => ({ tab, count: pendingChangesCount(tab.changes.getState()) }))
+            .filter(({ count }) => count > 0);
+
+        if (pending.length > 0) {
+            const confirmed = await AlertDialog.call({
+                title: t('tables.discard.title'),
+                description: tChoice(
+                    'tables.discard.description',
+                    pending.reduce((total, item) => total + item.count, 0),
+                    { tables: pending.map(({ tab }) => tab.table).join(', ') },
+                ),
+                icon: Trash2Icon,
+                variant: 'destructive',
+                confirmText: t('tables.discard.confirm'),
+                cancelText: t('tables.discard.keep_open'),
+            });
+
+            if (!confirmed) {
+                return;
+            }
+        }
+
         if (activeId && ids.includes(activeId)) {
             const index = tabs.findIndex((tab) => tab.id === activeId);
             const next =
@@ -201,7 +237,7 @@ export default function TablesIndex({ project, tables, table, structure, connect
                 <ResizableHandle withHandle className="cursor-col-resize bg-transparent" />
                 <ResizablePanel id="tables-workspace" className="flex min-w-0 flex-col">
                     <TableTabs
-                        tabs={tabs.map((tab) => ({ id: tab.id, title: tab.table }))}
+                        tabs={tabs.map((tab) => ({ id: tab.id, title: tab.table, changes: tab.changes }))}
                         activeId={activeId}
                         onSelect={setActiveId}
                         onClose={(id) => closeTabs([id])}
@@ -215,17 +251,20 @@ export default function TablesIndex({ project, tables, table, structure, connect
                         return (
                             <Activity key={tab.id} mode={selected ? 'visible' : 'hidden'}>
                                 <div className="flex min-h-0 flex-1 flex-col">
-                                    <TableGridContext.Provider value={tab.grid}>
-                                        <Workspace
-                                            projectId={project.id}
-                                            table={tab.table}
-                                            initialView={tab.initialView}
-                                            initialStructure={tab.table === table ? structure : null}
-                                            active={selected}
-                                            focus={tab.focus}
-                                            onOpenTable={openTable}
-                                        />
-                                    </TableGridContext.Provider>
+                                    <TableChangesContext.Provider value={tab.changes}>
+                                        <TableGridContext.Provider value={tab.grid}>
+                                            <Workspace
+                                                projectId={project.id}
+                                                driver={project.driver_config?.driver_id ?? ''}
+                                                table={tab.table}
+                                                initialView={tab.initialView}
+                                                initialStructure={tab.table === table ? structure : null}
+                                                active={selected}
+                                                focus={tab.focus}
+                                                onOpenTable={openTable}
+                                            />
+                                        </TableGridContext.Provider>
+                                    </TableChangesContext.Provider>
                                 </div>
                             </Activity>
                         );

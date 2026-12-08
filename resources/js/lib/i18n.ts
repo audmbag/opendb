@@ -127,20 +127,21 @@ export const translateMessage = (t: Translator['t'], message: ServerMessage | nu
 /**
  * A validation message of the server, which sends the key of its translation in lang/ rather than a text, or a JSON
  * `{key, params}` when the message has parameters. The field is named by the key the form gives in `attributeKey`, as a
- * request names its attributes in Laravel, or else by validation.attributes, or else by its own name.
+ * request names its attributes in Laravel, or else by validation.attributes, or else by its own name; a null
+ * `attributeKey` names it by its own name, like a column of a table.
  */
 export const translateError = (
     t: (key: string, replacements?: Replacements) => string,
     field: string,
     message: string | undefined,
-    attributeKey: string = `validation.attributes.${field}`,
+    attributeKey: string | null = `validation.attributes.${field}`,
 ): string | undefined => {
     if (message === undefined) {
         return undefined;
     }
 
-    const translatedAttribute = t(attributeKey);
-    const attribute = translatedAttribute === attributeKey ? field : translatedAttribute;
+    const translatedAttribute = attributeKey === null ? attributeKey : t(attributeKey);
+    const attribute = translatedAttribute === attributeKey ? field : (translatedAttribute ?? field);
     const translatable = asTranslatableMessage(message);
 
     if (translatable) {

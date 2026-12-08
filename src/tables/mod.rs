@@ -2,6 +2,7 @@
 //! definition and the relations of a row. Nothing written by the user reaches the SQL as is: columns are checked against
 //! the schema, operators and directions come from closed lists, and values are bound.
 
+pub mod changes;
 pub mod definition;
 pub mod query;
 pub mod record_form;

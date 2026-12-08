@@ -5,13 +5,15 @@ use laravel::container::Inject;
 use laravel::http::Json;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{InvalidInput, invalid};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::http::handlers::project_home::project_page;
 use crate::models::{DriverConfig, Project};
 use crate::ssh::Tunnels;
+use crate::tables::changes::{self, Change, ChangesError, MAX_CHANGES};
+use crate::tables::record_form::{RecordError, RecordForm};
 use crate::tables::rows::JsonRow;
 use crate::tables::view::TableView;
 use crate::tables::{Browser, Schemas, TableError, definition, rows, structure};
@@ -160,6 +162,163 @@ pub async fn record(
         rows::record(browser, &name.table, &key, &[]).await
     })
     .await
+}
+
+/// The form adding a row to the table: a field for each column the user may fill.
+pub async fn record_form(
+    project: Project,
+    Params(name): Params<TableName>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+) -> laravel::Result<Json<Value>> {
+    browse(project, &tunnels, &schemas, async |browser| {
+        Ok(RecordForm::of(browser.table(&name.table)?))
+    })
+    .await
+}
+
+/// Add a row filled in the form of the table, and give it as the database wrote it.
+pub async fn store_record(
+    project: Project,
+    Params(name): Params<TableName>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let input: Map<String, Value> = request.json().unwrap_or_default();
+
+    edit(project, &tunnels, &schemas, async |browser| {
+        let form = RecordForm::of(browser.table(&name.table)?);
+        let values = match form.validate(&mut browser.database, &input).await {
+            Ok(values) => values,
+            Err(RecordError::Invalid(errors)) => return Err(ChangesError::Invalid(errors)),
+            Err(RecordError::Table(error)) => return Err(error.into()),
+        };
+
+        Ok(json!({ "values": form.insert(&mut browser.database, &values).await? }))
+    })
+    .await
+}
+
+/// The statement each change of the grid would run, once they are all valid.
+pub async fn preview_changes(
+    project: Project,
+    Params(name): Params<TableName>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let input = changes_of(&request)?;
+
+    edit(project, &tunnels, &schemas, async |browser| {
+        let table = browser.table(&name.table)?.clone();
+        let family = browser.database.family();
+        let validated = changes::validate(&mut browser.database, &table, input).await?;
+        let statements: Vec<String> = validated
+            .iter()
+            .map(|change| changes::readable(family, &table.name, change))
+            .collect();
+
+        Ok(json!({ "statements": statements }))
+    })
+    .await
+}
+
+/// Apply the changes of the grid in one transaction, and give the number of rows inserted, updated and deleted.
+pub async fn apply_changes(
+    project: Project,
+    Params(name): Params<TableName>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let input = changes_of(&request)?;
+
+    edit(project, &tunnels, &schemas, async |browser| {
+        let table = browser.table(&name.table)?.clone();
+        let validated = changes::validate(&mut browser.database, &table, input).await?;
+
+        Ok(json!(
+            changes::apply(&mut browser.database, &table.name, &validated).await?
+        ))
+    })
+    .await
+}
+
+/// The changes of the body: a list of at most [`MAX_CHANGES`], each an insert, an update or a deletion. The body is
+/// read as sent, so that the values keep their spaces and an empty text isn't taken for NULL.
+fn changes_of(request: &Request) -> laravel::Result<Vec<Change>> {
+    let body: Value = request
+        .content()
+        .and_then(|body| serde_json::from_slice(body).ok())
+        .unwrap_or_default();
+    let list = body["changes"].as_array().filter(|list| !list.is_empty());
+
+    let Some(list) = list else {
+        invalid!(changes => "requests.changes.required");
+    };
+
+    if list.len() > MAX_CHANGES {
+        invalid!(changes => json!({ "key": "requests.changes.max", "params": { "max": MAX_CHANGES } }).to_string());
+    }
+
+    let mut errors = InvalidInput::new();
+    let mut changes = Vec::with_capacity(list.len());
+
+    for (index, item) in list.iter().enumerate() {
+        match serde_json::from_value::<Change>(item.clone()) {
+            Ok(change) => changes.push(change),
+            Err(_) => {
+                errors.add(format!("changes.{index}.type"), "validation.in");
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(changes)
+    } else {
+        Err(errors.into())
+    }
+}
+
+/// Run the change on the project's database, then close the connection. Refused values come back as the errors of
+/// their fields, and a change the database refused as the error of that change.
+async fn edit(
+    project: Project,
+    tunnels: &Tunnels,
+    schemas: &Schemas,
+    change: impl AsyncFnOnce(&mut Browser) -> Result<Value, ChangesError>,
+) -> laravel::Result<Json<Value>> {
+    let config = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await?;
+
+    let result = match Browser::open(&config, tunnels, schemas, false).await {
+        Ok(mut browser) => {
+            let result = change(&mut browser).await;
+
+            browser.close().await;
+
+            result
+        }
+        Err(error) => Err(error.into()),
+    };
+
+    match result {
+        Ok(data) => Ok(Json(json!({ "data": data }))),
+        Err(ChangesError::Invalid(messages)) => {
+            let mut errors = InvalidInput::new();
+
+            for (field, message) in messages {
+                errors.add(field, message);
+            }
+
+            Err(errors.into())
+        }
+        Err(ChangesError::Failed(index, message)) => invalid!(format!("changes.{index}") => message),
+        Err(ChangesError::Table(error)) => respond::<Value>(Err(error)),
+    }
 }
 
 /// Run the reading on the project's database, then close the connection.

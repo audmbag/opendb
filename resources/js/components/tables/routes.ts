@@ -39,11 +39,22 @@ export const tablesUrl = (projectId: string, table: string | null = null, query:
     `/${projectId}/tables${table === null ? '' : `/${encodeURIComponent(table)}`}${queryString(query)}`;
 
 /**
- * An endpoint of a table: its rows, its number of rows, its structure, its outline, its definition or one of its rows.
+ * An endpoint of a table: its rows, its number of rows, its structure, its outline, its definition, one of its rows,
+ * the form adding one, or the changes of its grid.
  */
 export const tableEndpoint = (
     projectId: string,
     table: string,
-    endpoint: 'rows' | 'count' | 'structure' | 'outline' | 'definition' | 'record',
+    endpoint:
+        | 'rows'
+        | 'count'
+        | 'structure'
+        | 'outline'
+        | 'definition'
+        | 'record'
+        | 'record-form'
+        | 'records'
+        | 'changes'
+        | 'changes/preview',
     query: QueryParams = {},
 ): string => `/${projectId}/tables/${encodeURIComponent(table)}/${endpoint}${queryString(query)}`;

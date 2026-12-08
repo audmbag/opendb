@@ -1,5 +1,14 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { FilterIcon, RefreshCwIcon, SearchXIcon, Table2Icon, XIcon } from 'lucide-react';
+import {
+    ChevronDownIcon,
+    FilterIcon,
+    FormInputIcon,
+    PlusIcon,
+    RefreshCwIcon,
+    SearchXIcon,
+    Table2Icon,
+    XIcon,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
 import { toast } from 'sonner';
@@ -14,23 +23,36 @@ import type { GridActions } from '@/components/tables/data-grid/grid-context-men
 import { useColumnWidths } from '@/components/tables/data-grid/use-column-widths';
 import DefinitionView from '@/components/tables/definition-view';
 import FilterBar, { createFilter } from '@/components/tables/filter-bar';
-import { buildGridRows, keyOf } from '@/components/tables/grid-rows';
+import { buildGridRows, editCell, keyOf, truncated } from '@/components/tables/grid-rows';
+import InsertRecordPanel from '@/components/tables/insert-record-panel';
 import PaginationBar from '@/components/tables/pagination-bar';
+import PendingChangesBar from '@/components/tables/pending-changes-bar';
 import RecordPanel from '@/components/tables/record-panel';
 import { tablesUrl } from '@/components/tables/routes';
+import SelectionActionBar from '@/components/tables/selection-action-bar';
 import StructureView from '@/components/tables/structure-view';
-import type { Filter, FilterMatch, TableStructure, TableView } from '@/components/tables/types';
+import type { Filter, FilterMatch, TableColumn, TableStructure, TableView } from '@/components/tables/types';
 import { useTableStructure } from '@/components/tables/use-table-structure';
 import { newFilterId, nextSorts, viewQuery } from '@/components/tables/view';
 import ViewQueryButton from '@/components/tables/view-query-button';
+import { ButtonGroup } from '@/components/ui/button-group';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useConversation } from '@/hooks/use-conversation';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { useTableRowCount, useTableRows } from '@/hooks/use-table-rows';
 import { formatInteger } from '@/lib/intl';
 import { cn } from '@/lib/utils';
+import { useTableChangesApi, useTableChangesStore } from '@/store/use-table-changes-store';
 import { useTableGridApi } from '@/store/use-table-grid-store';
-import type { RecordKey } from '@/types/agent';
+import type { CellValue, RecordKey } from '@/types/agent';
 
 /**
  * A request to show some rows of the table: the tab opens on them, for instance when a foreign key is followed.
@@ -46,6 +68,10 @@ export type TableFocus = {
 
 type Props = {
     projectId: string;
+    /**
+     * The driver of the project, to quote the names of the statements copied from the selection.
+     */
+    driver: string;
     table: string;
     initialView: TableView;
     /**
@@ -62,12 +88,23 @@ type Props = {
 
 type Tab = 'data' | 'structure' | 'definition';
 
+type SidePanel =
+    | { type: 'record'; location: RecordLocation }
+    | { type: 'insert'; values?: Record<string, CellValue> }
+    | null;
+
 /**
- * The tab of a table: its rows, filtered, sorted and paginated, its structure, its definition, and the detail of one of
- * its rows with the rows it is linked to.
+ * Rows sent at most to the chat with a question about the selection.
+ */
+const CHAT_ROWS_LIMIT = 20;
+
+/**
+ * The tab of a table: its rows, filtered, sorted and paginated, its structure, its definition, the detail of one of its
+ * rows with the rows it is linked to, the changes waiting to be applied and the rows ticked for an action on all of them.
  */
 export default function Workspace({
     projectId,
+    driver,
     table,
     initialView,
     initialStructure,
@@ -80,15 +117,28 @@ export default function Workspace({
     const [refreshKey, setRefreshKey] = useState(0);
     const structure = useTableStructure(projectId, table, initialStructure, 0);
     const [tab, setTab] = useState<Tab>('data');
-    const [record, setRecord] = useState<RecordLocation | null>(null);
+    const [panel, setPanel] = useState<SidePanel>(null);
     const [filtersOpen, setFiltersOpen] = useState(() => view.filters.length > 0);
     const gridApi = useTableGridApi();
+    const { startConversation } = useConversation();
+
+    const updates = useTableChangesStore((state) => state.updates);
+    const inserts = useTableChangesStore((state) => state.inserts);
+    const deletes = useTableChangesStore((state) => state.deletes);
+    const errors = useTableChangesStore((state) => state.errors);
+    const changes = useTableChangesApi().getState();
 
     const rowsState = useTableRows(projectId, table, view, refreshKey);
     const count = useTableRowCount(projectId, table, view, refreshKey);
 
     const columns = useMemo(() => structure?.columns ?? [], [structure]);
     const primaryKey = useMemo(() => structure?.primaryKey ?? [], [structure]);
+    const { canOnProject } = usePrivileges();
+    // A saved row is only reached through its primary key: changed with UPDATE on the table, deleted with DELETE.
+    const hasPrimaryKey = primaryKey.length > 0;
+    const canEditSavedRows = hasPrimaryKey && canOnProject('update', table);
+    const canDeleteSavedRows = hasPrimaryKey && canOnProject('delete', table);
+    const canInsert = canOnProject('insert', table);
     const { widths, resize } = useColumnWidths(projectId, table, columns);
 
     // The address keeps the view of the shown tab, so a reload or a shared link opens the same rows.
@@ -103,6 +153,7 @@ export default function Workspace({
     // Row numbers change meaning with the page: the selection would point at another row.
     useEffect(() => {
         gridApi.getState().select(null);
+        gridApi.getState().clearSelection();
     }, [gridApi, view.page, view.perPage, view.sorts, view.filters]);
 
     // A followed reference shows the rows it points at, and the row itself once it is known to be its primary key.
@@ -136,7 +187,7 @@ export default function Workspace({
             columnsOfKey.length === structure.primaryKey.length &&
             columnsOfKey.every((column) => structure.primaryKey.includes(column))
         ) {
-            setRecord({ table, key });
+            setPanel({ type: 'record', location: { table, key } });
         }
     }, [structure, focus, table]);
 
@@ -148,9 +199,45 @@ export default function Workspace({
     const offset = ((page?.page ?? view.page) - 1) * (page?.perPage ?? view.perPage);
 
     const gridRows = useMemo<GridRow[]>(
-        () => buildGridRows(page?.rows ?? [], offset, primaryKey),
-        [page, primaryKey, offset],
+        () => buildGridRows(page?.rows ?? [], offset, primaryKey, { inserts, updates, deletes, errors }),
+        [page, inserts, updates, deletes, errors, primaryKey, offset],
     );
+
+    const setCellValue = (row: GridRow, column: TableColumn, value: CellValue) =>
+        editCell(changes, primaryKey, row, column, value);
+
+    const askChat = (text: string) => startConversation({ text: truncated(text), files: [] });
+
+    const addRow = (values: Record<string, CellValue> = {}) => {
+        setTab('data');
+        changes.addInsert(values);
+
+        const firstEditable = columns.findIndex((column) => column.editable && !column.auto_increment);
+
+        // The new row is drawn first: its first cell to fill opens once the grid has rendered it.
+        requestAnimationFrame(() => {
+            gridApi.getState().select({ row: 0, column: Math.max(0, firstEditable) });
+
+            if (firstEditable >= 0 && Object.keys(values).length === 0) {
+                gridApi.getState().startEditing();
+            }
+        });
+    };
+
+    /**
+     * The values of a row that a copy of it keeps: not the identifiers the database gives.
+     */
+    const copiedValues = (row: GridRow): Record<string, CellValue> =>
+        Object.fromEntries(
+            columns
+                .filter(
+                    (column) =>
+                        column.editable &&
+                        !column.auto_increment &&
+                        !(column.primary && canEditSavedRows && column.kind === 'integer'),
+                )
+                .map((column) => [column.name, row.values[column.name] ?? null]),
+        );
 
     const actions: GridActions = {
         copyValue: (row, column) => {
@@ -162,6 +249,7 @@ export default function Workspace({
                 .then(() => toast.success(t('tables.workspace.row_copied'), { duration: 1500 }))
                 .catch(() => null);
         },
+        setValue: setCellValue,
         filterByValue: (column, value, exclude) => {
             const filter: Filter =
                 value === null
@@ -182,14 +270,39 @@ export default function Workspace({
             setFiltersOpen(true);
         },
         openRow: (row) => {
-            if (primaryKey.length === 0) {
+            if (row.state === 'inserted' || !row.original) {
+                toast.info(t('tables.workspace.row_not_saved'));
+
+                return;
+            }
+
+            if (!hasPrimaryKey) {
                 toast.info(t('tables.workspace.row_without_key'));
 
                 return;
             }
 
-            setRecord({ table, key: keyOf(row.values, primaryKey) });
+            setPanel({ type: 'record', location: { table, key: keyOf(row.original, primaryKey) } });
         },
+        duplicateRow: canInsert ? (row) => addRow(copiedValues(row)) : undefined,
+        toggleDelete: (row) => {
+            if (row.state === 'inserted' && row.insertId) {
+                changes.removeInsert(row.insertId);
+            } else if (row.rowKey && row.original) {
+                changes.toggleDelete(row.rowKey, keyOf(row.original, primaryKey));
+            }
+        },
+        revertRow: (row) => row.rowKey && changes.revertRow(row.rowKey),
+        askChat: (row) =>
+            askChat(
+                row.original && hasPrimaryKey
+                    ? t('tables.workspace.ask_row_with_key', {
+                          table,
+                          key: describeKey(keyOf(row.original, primaryKey)),
+                          values: JSON.stringify(row.values, null, 2),
+                      })
+                    : t('tables.workspace.ask_row', { table, values: JSON.stringify(row.values, null, 2) }),
+            ),
         followReference: (row, column) => {
             const value = row.values[column.name] ?? null;
 
@@ -206,13 +319,68 @@ export default function Workspace({
         },
     };
 
+    const selectionActions = {
+        onDelete: (rows: GridRow[]) => {
+            const restore = rows.every((row) => row.state === 'deleted');
+
+            for (const row of rows) {
+                if (row.state === 'inserted' && row.insertId) {
+                    changes.removeInsert(row.insertId);
+                } else if (row.rowKey && row.original && (row.state === 'deleted') === restore) {
+                    changes.toggleDelete(row.rowKey, keyOf(row.original, primaryKey));
+                }
+            }
+        },
+        onDuplicate: (rows: GridRow[]) => {
+            setTab('data');
+
+            for (const row of [...rows].reverse()) {
+                changes.addInsert(copiedValues(row));
+            }
+
+            toast.success(tChoice('tables.workspace.rows_added', rows.length), {
+                description: t('tables.workspace.rows_added_description'),
+            });
+        },
+        onRevert: (rows: GridRow[]) => {
+            for (const row of rows) {
+                if (row.rowKey) {
+                    changes.revertRow(row.rowKey);
+                }
+            }
+        },
+        onSetValue: (rows: GridRow[], column: TableColumn, value: CellValue) => {
+            for (const row of rows) {
+                if (row.state !== 'deleted') {
+                    setCellValue(row, column, value);
+                }
+            }
+        },
+        onAskChat: (rows: GridRow[]) =>
+            askChat(
+                (rows.length > CHAT_ROWS_LIMIT
+                    ? t('tables.workspace.ask_rows_limited', { table, count: rows.length, limit: CHAT_ROWS_LIMIT })
+                    : t('tables.workspace.ask_rows', { table, count: rows.length })) +
+                    `\n\n${JSON.stringify(
+                        rows.slice(0, CHAT_ROWS_LIMIT).map((row) => row.values),
+                        null,
+                        2,
+                    )}`,
+            ),
+    };
+
     const activeFilters = view.filters.length;
-    const panelTitle = record ? `${record.table}, ${describeKey(record.key)}` : '';
+    const panelTitle =
+        panel?.type === 'record'
+            ? `${panel.location.table}, ${describeKey(panel.location.key)}`
+            : panel?.type === 'insert'
+              ? t('tables.workspace.new_row', { table })
+              : '';
 
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({
         id: 'project-tables-workspace',
         storage: localStorage,
-        panelIds: record ? ['table-content', 'table-side-panel'] : ['table-content'],
+        panelIds: panel ? ['table-content', 'table-side-panel'] : ['table-content'],
     });
 
     return (
@@ -285,6 +453,50 @@ export default function Workspace({
                                         className={cn(rowsState.loading && 'animate-spin motion-reduce:animate-none')}
                                     />
                                 </Button>
+                                {canInsert && (
+                                    <ButtonGroup>
+                                        <Button
+                                            size="sm"
+                                            onClick={() => addRow()}
+                                            disabled={!structure}
+                                            tooltip={t('tables.workspace.add_row_tooltip')}
+                                        >
+                                            <PlusIcon />
+                                            {t('tables.workspace.add_row')}
+                                        </Button>
+                                        <DropdownMenu>
+                                            <DropdownMenuTrigger asChild>
+                                                <Button
+                                                    size="icon-sm"
+                                                    disabled={!structure}
+                                                    aria-label={t('tables.workspace.other_ways')}
+                                                >
+                                                    <ChevronDownIcon />
+                                                </Button>
+                                            </DropdownMenuTrigger>
+                                            <DropdownMenuContent align="end" className="w-72">
+                                                <DropdownMenuItem onSelect={() => addRow()}>
+                                                    <Table2Icon />
+                                                    <span className="flex flex-col">
+                                                        {t('tables.workspace.in_grid')}
+                                                        <span className="text-xs text-muted-foreground">
+                                                            {t('tables.workspace.in_grid_description')}
+                                                        </span>
+                                                    </span>
+                                                </DropdownMenuItem>
+                                                <DropdownMenuItem onSelect={() => setPanel({ type: 'insert' })}>
+                                                    <FormInputIcon />
+                                                    <span className="flex flex-col">
+                                                        {t('tables.workspace.with_form')}
+                                                        <span className="text-xs text-muted-foreground">
+                                                            {t('tables.workspace.with_form_description')}
+                                                        </span>
+                                                    </span>
+                                                </DropdownMenuItem>
+                                            </DropdownMenuContent>
+                                        </DropdownMenu>
+                                    </ButtonGroup>
+                                )}
                             </div>
                         </div>
 
@@ -295,6 +507,14 @@ export default function Workspace({
                                 match={view.match}
                                 onChange={changeFilters}
                             />
+                        )}
+
+                        {!canEditSavedRows && structure && (
+                            <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+                                {primaryKey.length === 0
+                                    ? t('tables.workspace.no_primary_key')
+                                    : t('tables.workspace.no_update_privilege')}
+                            </p>
                         )}
 
                         {rowsState.error ? (
@@ -324,11 +544,14 @@ export default function Workspace({
                                 rows={gridRows}
                                 widths={widths}
                                 sorts={view.sorts}
+                                canEditSavedRows={canEditSavedRows}
+                                canDeleteSavedRows={canDeleteSavedRows}
                                 loading={rowsState.loading}
                                 onSort={(column, additive) =>
                                     changeView({ sorts: nextSorts(view.sorts, column, additive) })
                                 }
                                 onResize={resize}
+                                onEdit={setCellValue}
                                 actions={actions}
                                 empty={
                                     activeFilters ? (
@@ -345,9 +568,50 @@ export default function Workspace({
                                             ]}
                                         />
                                     ) : (
-                                        <EmptyState icon={Table2Icon} title={t('tables.workspace.empty')} />
+                                        <EmptyState
+                                            icon={Table2Icon}
+                                            title={t('tables.workspace.empty')}
+                                            description={t('tables.workspace.empty_description')}
+                                            actions={
+                                                canInsert
+                                                    ? [
+                                                          {
+                                                              label: t('tables.workspace.add_row'),
+                                                              icon: PlusIcon,
+                                                              onClick: () => addRow(),
+                                                          },
+                                                          {
+                                                              label: t('tables.workspace.with_form'),
+                                                              variant: 'outline',
+                                                              onClick: () => setPanel({ type: 'insert' }),
+                                                          },
+                                                      ]
+                                                    : []
+                                            }
+                                        />
                                     )
                                 }
+                            />
+                        )}
+
+                        <PendingChangesBar
+                            projectId={projectId}
+                            table={table}
+                            rows={gridRows}
+                            columns={columns}
+                            onApplied={() => setRefreshKey(refreshKey + 1)}
+                        />
+
+                        {active && structure && (
+                            <SelectionActionBar
+                                table={table}
+                                driver={driver}
+                                rows={gridRows}
+                                columns={columns}
+                                canEditSavedRows={canEditSavedRows}
+                                canDeleteSavedRows={canDeleteSavedRows}
+                                canInsert={canInsert}
+                                {...selectionActions}
                             />
                         )}
 
@@ -373,7 +637,7 @@ export default function Workspace({
                 {tab === 'definition' && <DefinitionView projectId={projectId} table={table} />}
             </ResizablePanel>
 
-            {record && (
+            {panel && (
                 <>
                     <ResizableHandle withHandle className="cursor-col-resize bg-transparent" />
                     <ResizablePanel
@@ -390,14 +654,24 @@ export default function Workspace({
                             <Button
                                 variant="ghost"
                                 size="icon-sm"
-                                onClick={() => setRecord(null)}
+                                onClick={() => setPanel(null)}
                                 aria-label={t('tables.workspace.close_panel')}
                             >
                                 <XIcon />
                             </Button>
                         </div>
 
-                        <RecordPanel projectId={projectId} location={record} />
+                        {panel.type === 'record' && <RecordPanel projectId={projectId} location={panel.location} />}
+                        {panel.type === 'insert' && (
+                            <InsertRecordPanel
+                                key={table}
+                                projectId={projectId}
+                                table={table}
+                                initialValues={panel.values}
+                                onInserted={() => setRefreshKey(refreshKey + 1)}
+                                onClose={() => setPanel(null)}
+                            />
+                        )}
                     </ResizablePanel>
                 </>
             )}
