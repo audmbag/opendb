@@ -67,6 +67,8 @@ pub(crate) fn select_expression(family: Family, column: &ColumnSchema) -> String
     let name = quote(family, &column.name);
 
     match (family, read_as(family, &column.kind)) {
+        (Family::Mysql, _) if column.kind == Kind::Geometry => format!("st_astext({name})"),
+        (Family::Mysql, _) if let Kind::Bits(bits) = column.kind => format!("lpad(bin({name}), {bits}, '0')"),
         (Family::Mysql, Read::Int) => format!("cast({name} as signed)"),
         (Family::Mysql, Read::Text) => format!("cast({name} as char)"),
         (Family::Postgres, Read::Int) => format!("{name}::bigint"),
@@ -76,6 +78,15 @@ pub(crate) fn select_expression(family: Family, column: &ColumnSchema) -> String
         }
         (Family::Postgres, Read::Text) => format!("{name}::text"),
         _ => name,
+    }
+}
+
+/// How the copy reads a column: as the grid shows it, but a MySQL spatial or bit value as its own bytes into MySQL, which
+/// takes them back as they are, with the spatial reference of a geometry.
+fn copy_read(source: Family, target: Family, column: &ColumnSchema) -> (String, Read) {
+    match column.kind {
+        Kind::Geometry | Kind::Bits(_) if source == target => (quote(source, &column.name), Read::Bytes),
+        _ => (select_expression(source, column), read_as(source, &column.kind)),
     }
 }
 
@@ -155,19 +166,15 @@ async fn copy_rows(
     }
 
     let source_family = source.family();
+    let (expressions, reads): (Vec<String>, Vec<Read>) = columns
+        .iter()
+        .map(|(column, _)| copy_read(source_family, target_family, column))
+        .unzip();
     let select = format!(
         "select {} from {}",
-        columns
-            .iter()
-            .map(|(column, _)| select_expression(source_family, column))
-            .collect::<Vec<_>>()
-            .join(", "),
+        expressions.join(", "),
         quote(source_family, &source_table.name)
     );
-    let reads: Vec<Read> = columns
-        .iter()
-        .map(|(column, _)| read_as(source_family, &column.kind))
-        .collect();
     let writer = Writer::new(target_family, target_table, columns);
     let mut batch: Vec<Vec<Value>> = Vec::with_capacity(writer.batch_rows);
     let mut copied: u64 = 0;
@@ -249,8 +256,9 @@ where
     Ok(match read {
         Read::Bool => row.try_get::<Option<bool>, _>(index)?.map_or(Value::Null, Value::Bool),
         Read::Int => row.try_get::<Option<i64>, _>(index)?.map_or(Value::Null, Value::Int),
+        // Unchecked, as sqlx would refuse the bytes of a MySQL geometry or bit, which are bytes all the same.
         Read::Bytes => row
-            .try_get::<Option<Vec<u8>>, _>(index)?
+            .try_get_unchecked::<Option<Vec<u8>>, _>(index)?
             .map_or(Value::Null, Value::Bytes),
         Read::Text | Read::Dynamic => row
             .try_get::<Option<String>, _>(index)?
@@ -291,8 +299,13 @@ impl Writer {
         }
     }
 
-    /// The values of a row as the columns of the target take them.
+    /// The values of a row as the columns of the target take them. SQLite keeps each value with its own type, whatever
+    /// its column declares: a copy from SQLite into SQLite keeps it too.
     fn convert(&self, values: Vec<Value>, source: Family) -> Vec<Value> {
+        if source == Family::Sqlite && self.family == Family::Sqlite {
+            return values;
+        }
+
         values
             .into_iter()
             .zip(&self.kinds)
@@ -376,7 +389,7 @@ fn convert(value: Value, kind: &Kind, source: Family, target: Family) -> Value {
         (Value::Text(text), Kind::Boolean) => truthy(&text).map_or(Value::Text(text), Value::Bool),
         (Value::Bool(value), kind) if *kind != Kind::Boolean => Value::Int(i64::from(value)),
         (Value::Text(text), Kind::Binary) => Value::Bytes(text.into_bytes()),
-        (Value::Bytes(bytes), kind) if !matches!(kind, Kind::Binary | Kind::Other) => {
+        (Value::Bytes(bytes), kind) if !matches!(kind, Kind::Binary | Kind::Geometry | Kind::Bits(_) | Kind::Other) => {
             Value::Text(String::from_utf8_lossy(&bytes).into_owned())
         }
         // MySQL's zero dates exist nowhere else.
@@ -409,6 +422,8 @@ fn is_textual(kind: &Kind) -> bool {
             | Kind::Float
             | Kind::Double
             | Kind::Binary
+            | Kind::Geometry
+            | Kind::Bits(_)
     )
 }
 

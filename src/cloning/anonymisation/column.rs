@@ -82,7 +82,8 @@ impl<'a> ColumnInfo<'a> {
             Kind::Decimal(_) | Kind::Float | Kind::Double => Category::Decimal,
             Kind::Char(_) | Kind::Varchar(_) | Kind::Text => Category::Text,
             Kind::Uuid => Category::Uuid,
-            Kind::Binary => Category::Binary,
+            // Only their own bytes, or NULL, fit a spatial or bit column.
+            Kind::Binary | Kind::Geometry | Kind::Bits(_) => Category::Binary,
             Kind::Date => Category::Date,
             Kind::Time => Category::Time,
             Kind::DateTime | Kind::TimestampTz => Category::DateTime,

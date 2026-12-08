@@ -91,6 +91,10 @@ impl Dialects {
             (Family::Sqlite, Kind::Json) => "text".into(),
             (Family::Postgres, Kind::Uuid) => "uuid".into(),
             (_, Kind::Uuid) => "char(36)".into(),
+            (Family::Mysql, Kind::Geometry) => "geometry".into(),
+            (_, Kind::Geometry) => "text".into(),
+            (Family::Sqlite, Kind::Bits(_)) => "text".into(),
+            (_, Kind::Bits(bits)) => format!("bit({bits})"),
         }
     }
 

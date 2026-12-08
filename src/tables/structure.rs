@@ -212,7 +212,7 @@ fn kind(column: &ColumnSchema) -> &'static str {
         Kind::Decimal(_) | Kind::Float | Kind::Double => "decimal",
         Kind::Char(_) | Kind::Varchar(_) => "string",
         Kind::Text => "text",
-        Kind::Binary => "binary",
+        Kind::Binary | Kind::Geometry | Kind::Bits(_) => "binary",
         Kind::Date => "date",
         Kind::Time => "time",
         Kind::DateTime | Kind::TimestampTz => "datetime",

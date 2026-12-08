@@ -49,6 +49,10 @@ pub enum Kind {
     TimestampTz,
     Json,
     Uuid,
+    /// A MySQL spatial value: copied as its own bytes into MySQL, as WKT text into another engine.
+    Geometry,
+    /// A MySQL `bit(n)` wider than one bit: copied as its own bytes into MySQL, as its binary digits into another engine.
+    Bits(u32),
     /// A type of the source engine alone, such as an enum or an array: copied as text into another engine.
     Other,
 }
@@ -1114,6 +1118,7 @@ pub fn mysql_kind(native: &str) -> Kind {
     match name.as_str() {
         "tinyint" if numbers.first() == Some(&1) => Kind::Boolean,
         "bit" if numbers.first().is_none_or(|bits| *bits == 1) => Kind::Boolean,
+        "bit" => Kind::Bits(numbers[0]),
         "bool" | "boolean" => Kind::Boolean,
         "tinyint" | "smallint" | "year" => Kind::SmallInt,
         "mediumint" | "int" | "integer" if !unsigned => Kind::Integer,
@@ -1132,6 +1137,8 @@ pub fn mysql_kind(native: &str) -> Kind {
         "datetime" => Kind::DateTime,
         "timestamp" => Kind::TimestampTz,
         "json" => Kind::Json,
+        "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring" | "multipolygon"
+        | "geometrycollection" | "geomcollection" => Kind::Geometry,
         _ => Kind::Other,
     }
 }
@@ -1354,6 +1361,9 @@ mod tests {
         assert_eq!(mysql_kind("bigint unsigned"), Kind::UnsignedBigInt);
         assert_eq!(mysql_kind("decimal(10,2)"), Kind::Decimal(Some((10, 2))));
         assert_eq!(mysql_kind("enum('a','b')"), Kind::Other);
+        assert_eq!(mysql_kind("bit(1)"), Kind::Boolean);
+        assert_eq!(mysql_kind("bit(64)"), Kind::Bits(64));
+        assert_eq!(mysql_kind("point"), Kind::Geometry);
         assert_eq!(postgres_kind("character varying(255)"), Kind::Varchar(Some(255)));
         assert_eq!(postgres_kind("timestamp(3) with time zone"), Kind::TimestampTz);
         assert_eq!(postgres_kind("time without time zone"), Kind::Time);

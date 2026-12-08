@@ -795,6 +795,171 @@ async fn each_engine_writes_the_expressions_of_each_engine(_app: Application) ->
     clone_ledger_and_check(Driver::Mysql, Driver::Sqlite, true).await
 }
 
+/// Make a database of `driver` from the given statements.
+async fn database_of(driver: Driver, prefix: &str, statements: &[&str]) -> laravel::Result<ConnectionSettings> {
+    let settings = server(driver, &unique_name(prefix));
+    let mut database = open(&settings, true).await?;
+
+    for statement in statements {
+        database.execute(statement).await?;
+    }
+
+    database.close().await;
+
+    Ok(settings)
+}
+
+/// Clone `source` into a new database of `target`, every table transferred.
+async fn clone_into(source: &ConnectionSettings, target: Driver) -> laravel::Result<ConnectionSettings> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let target_settings = server(target, &unique_name("clone"));
+    let request = CloningRequest {
+        source: source.clone(),
+        target: target_settings.clone(),
+        create_database: true,
+        options: CloningOptions::default(),
+        excluded: Vec::new(),
+        anonymisation: None,
+    };
+    let report = clone_database(&request, &tunnels, &CloningProgress::detached())
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+    assert_eq!(
+        report.status,
+        CloningStatus::Success,
+        "{:?} → {target:?}: {report:#?}",
+        source.driver
+    );
+
+    Ok(target_settings)
+}
+
+#[laravel::test]
+async fn a_sqlite_clone_keeps_the_type_of_each_value_whatever_its_column_declares(
+    _app: Application,
+) -> laravel::Result<()> {
+    let source = database_of(
+        Driver::Sqlite,
+        "loose",
+        &[
+            "create table loose (id integer primary key, untyped, blobby blob, flag boolean, amount numeric)",
+            "insert into loose values (1, 3.25, 'not a blob', 'yes', '12abc'), (2, x'89504e47', x'00ff', 1, 1.5), \
+             (3, 'text', null, null, 7)",
+        ],
+    )
+    .await?;
+    let checked = async {
+        let target = clone_into(&source, Driver::Sqlite).await?;
+        let sql = "select typeof(untyped) || ' ' || quote(untyped), typeof(blobby) || ' ' || quote(blobby), \
+                   typeof(flag) || ' ' || quote(flag), typeof(amount) || ' ' || quote(amount) from loose order by id";
+        let mut original = open(&source, false).await?;
+        let mut clone = open(&target, false).await?;
+        let expected = texts(&mut original, sql).await?;
+
+        assert_eq!(texts(&mut clone, sql).await?, expected);
+        assert_eq!(expected[1][0].as_deref(), Some("blob X'89504E47'"));
+
+        original.close().await;
+        clone.close().await;
+        drop_database(&target).await;
+
+        Ok::<_, laravel::Error>(())
+    }
+    .await;
+
+    drop_database(&source).await;
+
+    checked
+}
+
+/// Clone the spatial and bit values of MySQL or MariaDB into `target`: their own bytes into the same family, their
+/// text elsewhere.
+async fn clone_shapes_and_check(source: Driver, target: Driver) -> laravel::Result<()> {
+    let (spot, srid) = match source {
+        Driver::Mysql => ("point srid 4326", 4326),
+        _ => ("point", 0),
+    };
+    let wide = "1".repeat(64);
+    let source_settings = database_of(
+        source,
+        "shapes",
+        &[
+            &format!("create table shapes (id int primary key, spot {spot} null, area geometry null, flags bit(4) null, wide bit(64) null)"),
+            &format!(
+                "insert into shapes values (1, st_geomfromtext('POINT(1.5 2)', {srid}), \
+                 st_geomfromtext('POLYGON((0 0,1 0,1 1,0 0))'), b'1010', b'{wide}'), (2, null, null, null, null)"
+            ),
+        ],
+    )
+    .await?;
+    let checked = async {
+        let target_settings = clone_into(&source_settings, target).await?;
+        let mut clone = open(&target_settings, false).await?;
+        let pair = format!("{source:?} → {target:?}");
+
+        if clone.family() == Family::Mysql {
+            let sql = "select hex(spot), hex(area), hex(flags), hex(wide) from shapes order by id";
+            let mut original = open(&source_settings, false).await?;
+
+            assert_eq!(
+                texts(&mut clone, sql).await?,
+                texts(&mut original, sql).await?,
+                "{pair}"
+            );
+
+            original.close().await;
+        } else {
+            let family = clone.family();
+            let sql = format!(
+                "select {}, {}, {}, {} from shapes order by id",
+                as_text(family, "spot"),
+                as_text(family, "area"),
+                as_text(family, "flags"),
+                as_text(family, "wide")
+            );
+            let text = |value: &str| Some(value.to_owned());
+
+            assert_eq!(
+                texts(&mut clone, &sql).await?,
+                [
+                    vec![
+                        text("POINT(1.5 2)"),
+                        text("POLYGON((0 0,1 0,1 1,0 0))"),
+                        text("1010"),
+                        text(&wide)
+                    ],
+                    vec![None, None, None, None],
+                ],
+                "{pair}"
+            );
+        }
+
+        clone.close().await;
+        drop_database(&target_settings).await;
+
+        Ok::<_, laravel::Error>(())
+    }
+    .await;
+
+    drop_database(&source_settings).await;
+
+    checked
+}
+
+#[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
+async fn the_spatial_and_bit_values_of_mysql_are_cloned_into_each_engine(_app: Application) -> laravel::Result<()> {
+    for source in [Driver::Mysql, Driver::Mariadb] {
+        for target in [source, Driver::Pgsql, Driver::Sqlite] {
+            println!("{source:?} → {target:?}");
+            clone_shapes_and_check(source, target).await?;
+        }
+    }
+
+    clone_shapes_and_check(Driver::Mariadb, Driver::Mysql).await
+}
+
 #[laravel::test]
 async fn the_options_decide_what_happens_to_the_target_and_to_the_tables_left_out(
     _app: Application,
