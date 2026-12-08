@@ -4,8 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
-    file_tree, home, project, project_files, project_home, project_settings, providers, session, settings, tables,
-    tool_forms,
+    file_tree, home, project, project_files, project_home, project_memory, project_settings, providers, session,
+    settings, tables, tool_forms,
 };
 
 pub fn routes(route: &mut Router) {
@@ -49,6 +49,8 @@ pub fn routes(route: &mut Router) {
                 "/{project}/settings/agent-tables",
                 project_settings::update_agent_tables,
             );
+            route.get("/{project}/settings/memory", project_memory::index);
+            route.put("/{project}/settings/memory", project_memory::update);
             route.put("/{project}/settings/info", project_settings::update_info);
             route.put("/{project}/settings/database", project_settings::update_database);
             route.delete("/{project}", project::destroy);

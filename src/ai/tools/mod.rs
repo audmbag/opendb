@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use genai::chat::Tool;
 use laravel::cache;
-use laravel::str::Uuid;
+use laravel::str::{Ulid, Uuid};
 use serde_json::{Value, json};
 use sqlparser::ast::Statement;
 
@@ -22,7 +22,7 @@ use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::create_record::{Submission, submission_key};
 use crate::ai::tools::english::message;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
-use crate::models::{Driver, DriverConfig};
+use crate::models::{Driver, DriverConfig, MemoryEntry, MemoryFailure};
 use crate::query_plan;
 use crate::ssh::Tunnels;
 use crate::tables::record_form::RecordForm;
@@ -43,12 +43,13 @@ pub enum AgentTool {
     ProfileTable,
     ShowRecord,
     ExplainQuery,
+    UpdateProjectMemory,
     WriteQuery,
     CreateRecord,
 }
 
 impl AgentTool {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
@@ -59,6 +60,7 @@ impl AgentTool {
         Self::ProfileTable,
         Self::ShowRecord,
         Self::ExplainQuery,
+        Self::UpdateProjectMemory,
         Self::WriteQuery,
         Self::CreateRecord,
     ];
@@ -87,6 +89,7 @@ impl AgentTool {
             Self::ProfileTable => "ProfileTable",
             Self::ShowRecord => "ShowRecord",
             Self::ExplainQuery => "ExplainQuery",
+            Self::UpdateProjectMemory => "UpdateProjectMemory",
             Self::WriteQuery => "WriteQuery",
             Self::CreateRecord => "CreateRecord",
         }
@@ -179,6 +182,11 @@ impl AgentTool {
                 like a password, first check whether the user gave a clear-text password and, if so, hash it before \
                 inserting it in the database. For deletions (DELETE), always use a WHERE clause on the primary key if \
                 there is one, otherwise on a unique identifier, and never on a field that can hold duplicate values."
+                .to_owned(),
+            Self::UpdateProjectMemory => "Changes the persistent memory of the project, shared between all the \
+                conversations of this project. The `action` parameter is `add` (add an entry with `note`), `replace` \
+                (replace the entry containing `match` with `note`) or `remove` (remove the entry containing `match`). \
+                `match` is an extract of the text of an existing entry, which must point to a single one."
                 .to_owned(),
             Self::CreateRecord => "Prepares the creation of a record in a table. NEVER write an INSERT query yourself to \
                 create a record: always use this tool with the name of the target table. An interactive form, generated \
@@ -305,6 +313,21 @@ impl AgentTool {
                     "description": "Values the user already gave in the conversation, to prefill in the form, keyed by column name.",
                 },
             }),
+            Self::UpdateProjectMemory => json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["add", "replace", "remove"],
+                    "description": "The operation to run on the memory: add, replace or remove.",
+                },
+                "note": {
+                    "type": "string",
+                    "description": "The text of the entry, a single concise sentence (required for add and replace). An instruction of the user is written as an imperative rule that keeps all its conditions.",
+                },
+                "match": {
+                    "type": "string",
+                    "description": "An extract of the text of the existing entry to target (required for replace and remove).",
+                },
+            }),
             Self::DatabaseSchema | Self::ListTables => json!({}),
         };
         let required: &[&str] = match self {
@@ -317,6 +340,7 @@ impl AgentTool {
             Self::ShowRecord => &["tableName", "key"],
             Self::ExplainQuery | Self::WriteQuery => &["query", "bindings"],
             Self::CreateRecord => &["table"],
+            Self::UpdateProjectMemory => &["action"],
             Self::DatabaseSchema | Self::ListTables => &[],
         };
 
@@ -355,6 +379,8 @@ pub struct Toolbox {
     browser: Option<Browser>,
     /// The conversation of the answer, whose previous plans of the same query a new plan is compared to.
     conversation_id: Option<Uuid>,
+    /// The project whose memory the agent changes.
+    project_id: Option<Ulid>,
     /// The rows a query may give the model, as the user chose in their settings.
     max_rows: usize,
 }
@@ -368,6 +394,7 @@ impl Toolbox {
             schemas,
             browser: None,
             conversation_id: None,
+            project_id: None,
             max_rows: AgentSettings::default().max_rows,
         }
     }
@@ -382,6 +409,13 @@ impl Toolbox {
     /// The tools of an answer in a conversation.
     pub fn in_conversation(mut self, conversation_id: Uuid) -> Self {
         self.conversation_id = Some(conversation_id);
+
+        self
+    }
+
+    /// The tools of an answer in the project, whose memory the agent changes.
+    pub fn in_project(mut self, project_id: Ulid) -> Self {
+        self.project_id = Some(project_id);
 
         self
     }
@@ -454,6 +488,7 @@ impl Toolbox {
             Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
             Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
             Some(AgentTool::CreateRecord) => self.create_record(call_id, &arguments).await,
+            Some(AgentTool::UpdateProjectMemory) => self.update_project_memory(&arguments).await,
             None => Err(format!(
                 "There is no `{name}` tool. Call one of the tools you were given."
             )),
@@ -479,6 +514,40 @@ impl Toolbox {
 
     async fn schema(&mut self) -> Result<Arc<DatabaseSchema>, String> {
         Ok(self.browser().await?.schema.clone())
+    }
+
+    async fn update_project_memory(&self, arguments: &Value) -> Result<String, String> {
+        let project_id = self
+            .project_id
+            .ok_or("The memory of the project cannot be changed here.")?;
+        let action = arguments["action"].as_str().unwrap_or_default();
+        let note = arguments["note"].as_str().unwrap_or_default().trim();
+        let text = arguments["match"].as_str().unwrap_or_default().trim();
+
+        if !matches!(action, "add" | "replace" | "remove") {
+            return Err("Unknown action: use `add`, `replace` or `remove`.".to_owned());
+        }
+        if action != "remove" && note.is_empty() {
+            return Err(format!("The `note` parameter is required for the `{action}` action."));
+        }
+        if action != "add" && text.is_empty() {
+            return Err(format!("The `match` parameter is required for the `{action}` action."));
+        }
+
+        let changed = match action {
+            "add" => MemoryEntry::add(project_id, note).await,
+            "replace" => MemoryEntry::replace(project_id, text, note).await,
+            _ => MemoryEntry::remove(project_id, text).await,
+        };
+
+        match changed {
+            Ok(()) => Ok(format!("Project memory updated (`{action}`).")),
+            Err(MemoryFailure::Refused(error)) => {
+                let max = MemoryEntry::MAX_ENTRIES.to_string();
+                Err(message(error.key(), &[("max", &max), ("match", text)]))
+            }
+            Err(MemoryFailure::Database(error)) => Err(error.to_string()),
+        }
     }
 
     async fn read_query(&mut self, arguments: &Value) -> Result<String, String> {

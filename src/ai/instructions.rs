@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use laravel::prelude::Enum;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Driver, DriverConfig, Project, User};
+use crate::models::{Driver, DriverConfig, MemoryEntry, Project, User};
 
 /// What the user lets the agent do on the database. The agent never does more than the user: until the privileges
 /// exist, every user may change the database, so may the agent in the read-write mode.
@@ -48,6 +48,9 @@ const BASE: &str = include_str!("instructions/base.md");
 const READ_ONLY: &str = include_str!("instructions/read_only.md");
 const READ_WRITE: &str = include_str!("instructions/read_write.md");
 
+/// How the agent keeps what it learns between the conversations of the project, followed by what it kept.
+const MEMORY: &str = include_str!("instructions/memory.md");
+
 const HIDDEN_TABLES: &str = "\
 - You only know their name: you can neither read their structure or data, nor change them. They do not appear in your \
 schema tools, and every query citing them is rejected.
@@ -73,6 +76,7 @@ pub fn for_project(
     user: &User,
     mode: AccessMode,
     locale: Option<&str>,
+    memory: &str,
 ) -> String {
     let mut instructions = BASE.replace("{language}", language_name(locale));
 
@@ -153,6 +157,14 @@ pub fn for_project(
         instructions,
         "\n### The current user\n\n- Name: {}\n- Creation date: {}\n",
         user.name, user.created_at,
+    );
+
+    let _ = write!(
+        instructions,
+        "\n\n{}",
+        MEMORY
+            .replace("{max}", &MemoryEntry::MAX_ENTRIES.to_string())
+            .replace("{memory}", if memory.is_empty() { "(empty)" } else { memory }),
     );
 
     instructions

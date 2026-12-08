@@ -27,8 +27,8 @@ use crate::ai::ui_stream::UiStream;
 use crate::ai::{instructions, title};
 use crate::http::handlers::project_home::project_page;
 use crate::models::{
-    Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, ProjectStatus, Provider,
-    Role, ToolState, User,
+    Conversation, ConversationMessage, DriverConfig, MemoryEntry, MessagePart, MessageStatus, Project, ProjectStatus,
+    Provider, Role, ToolState, User,
 };
 use crate::ssh::Tunnels;
 use crate::tables::Schemas;
@@ -332,9 +332,11 @@ pub async fn chat(
             &user,
             access_mode,
             input.locale.as_deref(),
+            &MemoryEntry::content(project.id).await?,
         ),
         toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into())
             .in_conversation(conversation.id)
+            .in_project(project.id)
             .with_max_rows(settings.max_rows),
         conversation,
         provider,
