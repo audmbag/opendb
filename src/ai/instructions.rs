@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Driver, DriverConfig, MemoryEntry, Project, User};
 
-/// What the user lets the agent do on the database. The agent never does more than the user: until the privileges
-/// exist, every user may change the database, so may the agent in the read-write mode.
+/// What the user lets the agent do on the database. The agent never does more than the user: a user who may not change
+/// the database only gets the read-only mode, and the privileges of the user check every query of the agent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "kebab-case")]
 pub enum AccessMode {

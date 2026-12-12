@@ -72,7 +72,7 @@ pub async fn results(
 
     if view.format.as_deref() == Some("csv") {
         let name = artifacts::csv_file_name(&arguments);
-        let csv = read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        let csv = read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             artifacts::csv(browser, &arguments, hidden, sort).await
         })
         .await?;
@@ -84,7 +84,7 @@ pub async fn results(
     }
 
     respond(
-        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             artifacts::results(browser, &arguments, hidden, view.page, per_page, sort).await
         })
         .await,
@@ -108,7 +108,7 @@ pub async fn kpis(
     .await?;
 
     respond(
-        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             Ok(artifacts::kpis(browser, &arguments, hidden).await)
         })
         .await,
@@ -131,7 +131,7 @@ pub async fn chart(
     .await?;
 
     respond(
-        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             artifacts::chart(browser, &arguments, hidden).await
         })
         .await,
@@ -154,7 +154,7 @@ pub async fn profile(
     .await?;
 
     respond(
-        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             artifacts::profile(browser, &arguments, hidden).await
         })
         .await,
@@ -187,7 +187,7 @@ pub async fn record(
     };
 
     respond(
-        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             let related = related.as_ref().map(|(table, key)| (table.as_str(), key));
 
             artifacts::record(browser, &arguments, hidden, related).await
@@ -266,7 +266,7 @@ pub async fn write_preview(
         .ok_or_else(|| laravel::abort(404))?;
 
     respond(
-        read(&conversation, &tunnels, &schemas, async |browser, hidden| {
+        read(&conversation, &user, &tunnels, &schemas, async |browser, hidden| {
             Ok(json!({
                 "query": arguments["query"].as_str().unwrap_or_default(),
                 "affectedRows": write_impact::affected_rows(browser, &arguments, hidden).await?,
@@ -317,9 +317,11 @@ async fn tool_output(conversation: &Conversation, tool_call_id: &str, tool: Agen
         .ok_or_else(|| laravel::abort(404))
 }
 
-/// Read the artifact on the database of the project of the conversation, then close the connection.
+/// Read the artifact on the database of the project of the conversation, as the user reaches it, then close the
+/// connection.
 async fn read<T>(
     conversation: &Conversation,
+    user: &User,
     tunnels: &Tunnels,
     schemas: &Schemas,
     read: impl AsyncFnOnce(&mut Browser, &[String]) -> Result<T, ArtifactError>,
@@ -333,7 +335,7 @@ async fn read<T>(
         .as_deref()
         .map_or_else(Vec::new, |tables| tables.to_vec());
 
-    Ok(match Browser::open(&config, tunnels, schemas, false).await {
+    Ok(match Browser::open_for(&config, user, tunnels, schemas, false).await {
         Ok(mut browser) => {
             let result = read(&mut browser, &hidden_tables).await;
 

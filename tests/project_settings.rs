@@ -22,7 +22,7 @@ async fn project_behind_ssh() -> laravel::Result<DriverConfig> {
 
 #[laravel::test]
 async fn the_information_of_a_project_is_changed(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let project = Project::factory().create().await?;
     let other = Project::factory().create().await?;
     let folder = std::env::temp_dir().to_string_lossy().into_owned();
@@ -52,7 +52,7 @@ async fn the_information_of_a_project_is_changed(app: Application) -> laravel::R
 
 #[laravel::test]
 async fn the_page_of_a_project_has_its_tunnel_without_its_secrets(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = project_behind_ssh().await?;
 
     app.get(format!("/{}", config.project_id))
@@ -78,7 +78,7 @@ async fn the_page_of_a_project_has_its_tunnel_without_its_secrets(app: Applicati
 
 #[laravel::test]
 async fn an_empty_password_keeps_the_saved_one_only_for_the_same_server(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = project_behind_ssh().await?;
     let project_id = config.project_id.to_string();
     let connection = |host: &str, ssh_host: &str| {
@@ -125,7 +125,7 @@ async fn an_empty_password_keeps_the_saved_one_only_for_the_same_server(app: App
 
 #[laravel::test]
 async fn the_connection_of_a_project_is_saved_once_its_database_answers(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = project_behind_ssh().await?;
     let url = format!("/projects/{}/settings/database", config.project_id);
     let database = std::env::temp_dir().join(format!("settings-{}.sqlite", config.project_id));
@@ -174,7 +174,7 @@ async fn the_connection_of_a_project_is_saved_once_its_database_answers(app: App
 
 #[laravel::test]
 async fn the_tables_kept_from_the_agent_are_saved(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
 
     app.put(format!("/projects/{}/settings/agent-tables", config.project_id))

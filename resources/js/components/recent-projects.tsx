@@ -7,6 +7,7 @@ import CloningDatabaseModal from '@/components/modals/cloning-database-modal';
 import CreateProjectModal from '@/components/modals/create-project-modal';
 import ProjectItem, { ProjectItemSkeleton } from '@/components/project/project-item';
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { useProjectModal } from '@/hooks/use-project-modal';
 import type { Project } from '@/types/models/project';
 
@@ -18,13 +19,14 @@ export function RecentProjects() {
     } = usePage<{ recentProjects: Project[]; projectCount: number }>();
 
     const { setOpen } = useProjectModal();
+    const canCreate = usePrivileges().can('create_project');
 
     return (
         <>
             <CreateProjectModal />
             <CloningDatabaseModal />
             <Frame className="w-full">
-                {!!projectCount && (
+                {!!projectCount && canCreate && (
                     <FrameHeader className="flex flex-row items-center justify-between">
                         <FrameTitle>{t('projects.recent')}</FrameTitle>
                         <div>
@@ -41,15 +43,23 @@ export function RecentProjects() {
                         <FramePanel>
                             <EmptyState
                                 title={t('projects.no_recent')}
-                                description={t('projects.no_recent_description')}
+                                description={
+                                    canCreate
+                                        ? t('projects.no_recent_description')
+                                        : t('projects.no_accessible_project_description')
+                                }
                                 icon={FolderOpenIcon}
-                                actions={[
-                                    {
-                                        label: t('projects.create'),
-                                        onClick: () => setOpen(true),
-                                        icon: FolderPlusIcon,
-                                    },
-                                ]}
+                                actions={
+                                    canCreate
+                                        ? [
+                                              {
+                                                  label: t('projects.create'),
+                                                  onClick: () => setOpen(true),
+                                                  icon: FolderPlusIcon,
+                                              },
+                                          ]
+                                        : []
+                                }
                             />
                         </FramePanel>
                     )}

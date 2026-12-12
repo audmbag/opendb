@@ -3,34 +3,38 @@ import {
     ArchiveIcon,
     BrainCircuitIcon,
     DatabaseIcon,
-    NotebookPenIcon,
     FolderIcon,
+    KeyRoundIcon,
+    NotebookPenIcon,
     TriangleAlertIcon,
 } from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components/sm-side-bar/types';
+import { usePrivileges } from '@/hooks/use-privileges';
 
 const GeneralProjectSettings = lazy(() => import('../components/project-settings/general-project-settings'));
 const DatabaseProjectSettings = lazy(() => import('../components/project-settings/database-project-settings'));
 const AgentTablesProjectSettings = lazy(() => import('../components/project-settings/agent-tables-project-settings'));
 const MemoryProjectSettings = lazy(() => import('../components/project-settings/memory-project-settings'));
+const AccessProjectSettings = lazy(() => import('../components/project-settings/access-project-settings'));
 const ArchivesProjectSettings = lazy(() => import('../components/project-settings/archives-project-settings'));
 const DangerZoneProjectSettings = lazy(() => import('../components/project-settings/danger-zone-project-settings'));
 
 const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
- * The sections of the project settings, their name and group being keys of lang/{locale}.json. The access comes with
- * the privileges.
+ * The sections of the project settings, their name and group being keys of lang/{locale}.json, with who may open them:
+ * who manages the project, who may share it, or whoever reaches it.
  */
-const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
+const PROJECT_SETTINGS_NAV_ITEMS: (SmallSidebarNavItem & { access: 'manage' | 'share' | 'view' })[] = [
     {
         value: 'general',
         name: 'projects.settings.nav.general',
         icon: FolderIcon,
         component: lazyPage(<GeneralProjectSettings />),
         group: 'projects.settings.nav.groups.project',
+        access: 'manage',
     },
     {
         value: 'database',
@@ -38,6 +42,7 @@ const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: DatabaseIcon,
         component: lazyPage(<DatabaseProjectSettings />),
         group: 'projects.settings.nav.groups.project',
+        access: 'manage',
     },
     {
         value: 'agent-tables',
@@ -45,6 +50,7 @@ const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: BrainCircuitIcon,
         component: lazyPage(<AgentTablesProjectSettings />),
         group: 'projects.settings.nav.groups.agent',
+        access: 'manage',
     },
     {
         value: 'memory',
@@ -52,6 +58,7 @@ const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: NotebookPenIcon,
         component: lazyPage(<MemoryProjectSettings />),
         group: 'projects.settings.nav.groups.agent',
+        access: 'manage',
     },
     {
         value: 'archives',
@@ -59,6 +66,15 @@ const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: ArchiveIcon,
         component: lazyPage(<ArchivesProjectSettings />),
         group: 'projects.settings.nav.groups.agent',
+        access: 'view',
+    },
+    {
+        value: 'access',
+        name: 'projects.settings.nav.access',
+        icon: KeyRoundIcon,
+        component: lazyPage(<AccessProjectSettings />),
+        group: 'projects.settings.nav.groups.project',
+        access: 'share',
     },
     {
         value: 'danger-zone',
@@ -66,26 +82,30 @@ const PROJECT_SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: TriangleAlertIcon,
         component: lazyPage(<DangerZoneProjectSettings />),
         group: 'projects.settings.nav.groups.advanced',
+        access: 'manage',
     },
 ];
 
 /**
- * The sections of the project settings, named in the language of the interface. Every user sees them all until the
- * privileges arrive.
+ * The sections of the project settings the user may open, named in the language of the interface.
  */
 export function useProjectSettingsNavItems(): SmallSidebarNavItem[] {
     const { t } = useLaravelReactI18n();
+    const { canOnProject, canShare } = usePrivileges();
+    const canManage = canOnProject('manage_project');
 
     return useMemo(
         () =>
-            PROJECT_SETTINGS_NAV_ITEMS.map((item) => ({
+            PROJECT_SETTINGS_NAV_ITEMS.filter(
+                ({ access }) => ({ manage: canManage, share: canShare, view: true })[access],
+            ).map((item) => ({
                 value: item.value,
                 icon: item.icon,
                 component: item.component,
                 name: t(item.name),
                 group: item.group && t(item.group),
             })),
-        [t],
+        [t, canManage, canShare],
     );
 }
 

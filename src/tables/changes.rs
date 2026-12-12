@@ -9,8 +9,9 @@ use crate::ai::tools::statement;
 use crate::cloning::connection::{Database, quote};
 use crate::cloning::ddl::literal;
 use crate::cloning::schema::{Family, TableSchema};
-use crate::tables::TableError;
+use crate::privileges::Privilege;
 use crate::tables::record_form::{RecordField, holds, normalized};
+use crate::tables::{Browser, TableError};
 
 /// The most changes applied at once.
 pub const MAX_CHANGES: usize = 500;
@@ -48,6 +49,31 @@ impl From<TableError> for ChangesError {
     fn from(error: TableError) -> Self {
         Self::Table(error)
     }
+}
+
+/// Each change of the grid needs the privilege of its kind on the table: INSERT, UPDATE or DELETE, and SELECT to find
+/// its row.
+pub fn require_privileges(browser: &Browser, table: &str, changes: &[Change]) -> Result<(), TableError> {
+    let mut kinds: Vec<ChangeType> = changes.iter().map(|change| change.change_type).collect();
+
+    kinds.dedup();
+
+    for kind in kinds {
+        browser.require(
+            match kind {
+                ChangeType::Insert => Privilege::Insert,
+                ChangeType::Update => Privilege::Update,
+                ChangeType::Delete => Privilege::Delete,
+            },
+            Some(table),
+        )?;
+
+        if kind != ChangeType::Insert {
+            browser.require(Privilege::Select, Some(table))?;
+        }
+    }
+
+    Ok(())
 }
 
 fn message(key: &str, params: Value) -> String {

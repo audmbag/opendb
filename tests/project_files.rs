@@ -37,7 +37,7 @@ fn working_folder() -> String {
 
 #[laravel::test]
 async fn the_mentions_offer_the_files_git_does_not_ignore(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
     let mut project = Project::find_or_fail(config.project_id).await?;
     update!(project { path: working_folder() }).await?;
@@ -60,7 +60,7 @@ async fn the_mentions_offer_the_files_git_does_not_ignore(app: Application) -> l
 
 #[laravel::test]
 async fn a_working_folder_gone_lists_nothing(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
     let mut project = Project::find_or_fail(config.project_id).await?;
     update!(project {

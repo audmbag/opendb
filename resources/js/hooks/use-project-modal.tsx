@@ -3,6 +3,7 @@ import React, { createContext, useCallback, useContext, useState } from 'react';
 import { useCloningStore } from '@/components/cloning/cloning-store';
 import { useTempProjectStore } from '@/store/use-project-store';
 import type { Project } from '@/types/models/project';
+import { usePrivileges } from '@/hooks/use-privileges';
 
 type ProjectModalContextType = {
     open: boolean;
@@ -54,8 +55,13 @@ let isCreationPending = false;
 export const useCreateProject = () => {
     const { setOpen } = useProjectModal();
     const { component } = usePage();
+    const canCreate = usePrivileges().can('create_project');
 
     return useCallback(() => {
+        if (!canCreate) {
+            return;
+        }
+
         if (component === 'home') {
             setOpen(true);
 
@@ -68,7 +74,7 @@ export const useCreateProject = () => {
                 isCreationPending = false;
             },
         });
-    }, [component, setOpen]);
+    }, [canCreate, component, setOpen]);
 };
 
 export const ProjectModalProvider = ({ children }: { children: React.ReactNode }) => {

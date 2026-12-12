@@ -48,7 +48,7 @@ async fn a_conversation_starts_at_once_and_the_model_writes_its_title(app: Appli
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
 
     let response = app
@@ -88,7 +88,7 @@ async fn a_conversation_starts_at_once_and_the_model_writes_its_title(app: Appli
 async fn a_model_turned_off_since_is_refused(app: Application) -> laravel::Result<()> {
     let fake = FakeModel::start(Script::default()).await;
     let mut provider = fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
 
     let models: Vec<AiModel> = provider
@@ -123,7 +123,7 @@ async fn the_answer_is_streamed_to_the_page_then_saved(app: Application) -> lara
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
 
     app.post(format!("/conversations/{}/chat", conversation.id))
@@ -189,7 +189,7 @@ async fn an_answer_asked_again_replaces_the_previous_one(app: Application) -> la
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
     say(&conversation, Role::User, "Combien de clients ?").await?;
     say(&conversation, Role::Assistant, "Ancienne réponse").await?;
@@ -228,7 +228,7 @@ async fn a_failure_of_the_provider_is_explained_and_its_answer_not_saved(app: Ap
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
 
     app.post(format!("/conversations/{}/chat", conversation.id))
@@ -251,7 +251,7 @@ async fn a_failure_of_the_provider_is_explained_and_its_answer_not_saved(app: Ap
 
 #[laravel::test]
 async fn the_page_shows_the_messages_with_the_model_that_wrote_them(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (project, conversation) = conversation_of(&user).await?;
     say(&conversation, Role::User, "Salut").await?;
     let mut answer = say(&conversation, Role::Assistant, "Bonj").await?;
@@ -278,8 +278,8 @@ async fn the_page_shows_the_messages_with_the_model_that_wrote_them(app: Applica
 
 #[laravel::test]
 async fn nobody_else_reads_a_conversation(app: Application) -> laravel::Result<()> {
-    let owner = User::factory().create().await?;
-    let other = User::factory().create().await?;
+    let owner = User::factory().root().create().await?;
+    let other = User::factory().root().create().await?;
     let (project, conversation) = conversation_of(&owner).await?;
 
     app.get(format!("/{}/chat/{}", project.id, conversation.id))
@@ -326,7 +326,7 @@ async fn the_files_joined_to_a_message_are_kept_and_read_by_the_model(app: Appli
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (project, conversation) = conversation_of(&user).await?;
 
     app.post(format!("/conversations/{}/chat", conversation.id))
@@ -370,7 +370,7 @@ async fn the_files_joined_to_a_message_are_kept_and_read_by_the_model(app: Appli
 async fn a_message_joins_at_most_three_files(app: Application) -> laravel::Result<()> {
     let fake = FakeModel::start(Script::default()).await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
 
     app.post(format!("/conversations/{}/chat", conversation.id))
@@ -389,7 +389,7 @@ async fn a_message_joins_at_most_three_files(app: Application) -> laravel::Resul
 async fn the_agent_is_told_the_access_mode_the_user_chose(app: Application) -> laravel::Result<()> {
     let fake = FakeModel::start(Script::default()).await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
 
     for mode in [None, Some("read-write")] {
@@ -413,8 +413,8 @@ async fn the_agent_is_told_the_access_mode_the_user_chose(app: Application) -> l
 
 #[laravel::test]
 async fn the_user_renames_a_conversation(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
-    let other = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
+    let other = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
     let url = format!("/conversations/{}", conversation.id);
 
@@ -449,7 +449,7 @@ async fn a_title_the_user_wrote_is_kept_when_the_model_writes_its_own(_app: Appl
     })
     .await;
     let provider = fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (_, mut conversation) = conversation_of(&user).await?;
     update!(conversation { title: None::<String> }).await?;
     let started = conversation.clone();
@@ -474,8 +474,8 @@ async fn a_title_the_user_wrote_is_kept_when_the_model_writes_its_own(_app: Appl
 
 #[laravel::test]
 async fn a_deleted_conversation_leaves_with_its_messages(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
-    let other = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
+    let other = User::factory().root().create().await?;
     let (_, conversation) = conversation_of(&user).await?;
     say(&conversation, Role::User, "Bonjour").await?;
     say(&conversation, Role::Assistant, "Bonjour !").await?;
@@ -498,8 +498,8 @@ async fn a_deleted_conversation_leaves_with_its_messages(app: Application) -> la
 
 #[laravel::test]
 async fn the_search_reads_the_titles_and_the_text_of_the_messages(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
-    let other = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
+    let other = User::factory().root().create().await?;
     let (project, sales) = conversation_of(&user).await?;
     say(&sales, Role::User, "Combien de clients ont commandé en mars ?").await?;
     let discount = create!(Conversation {

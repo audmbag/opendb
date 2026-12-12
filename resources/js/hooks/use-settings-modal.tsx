@@ -7,12 +7,16 @@ import {
     KeyboardIcon,
     MailIcon,
     Settings2Icon,
+    ShieldIcon,
     UserIcon,
+    UsersIcon,
 } from 'lucide-react';
 import { createContext, lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react';
 import type React from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import type { SmallSidebarNavItem, SmallSidebarNavItemValue } from '@/components/sm-side-bar/types';
+import { usePrivileges } from '@/hooks/use-privileges';
+import type { Privilege } from '@/types/models/privilege';
 
 const GeneralSettings = lazy(() => import('../components/settings/general-settings'));
 const ShortcutsSettings = lazy(() => import('../components/settings/shortcuts-settings'));
@@ -21,15 +25,17 @@ const AgentSettings = lazy(() => import('../components/settings/agent-settings')
 const ExportSettings = lazy(() => import('../components/settings/export-settings'));
 const MailSettings = lazy(() => import('../components/settings/mail-settings'));
 const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
+const UsersSettings = lazy(() => import('../components/settings/users-settings'));
+const RolesSettings = lazy(() => import('../components/settings/roles-settings'));
 const AboutSettings = lazy(() => import('../components/settings/about-settings'));
 
 const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
- * The sections of the settings, their name and group being keys of lang/{locale}.json. The settings of MCP, of the
- * mail, the usage, the users and the roles come with their features.
+ * The sections of the settings, their name and group being keys of lang/{locale}.json, with the privilege on the whole
+ * instance a section needs to be shown. The settings of MCP and the usage come with their features.
  */
-const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
+const SETTINGS_NAV_ITEMS: (SmallSidebarNavItem & { privilege?: Privilege })[] = [
     {
         value: 'general',
         name: 'settings.nav.general',
@@ -71,6 +77,7 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: BrainIcon,
         component: lazyPage(<ModelsSettings />),
         group: 'settings.nav.groups.server',
+        privilege: 'manage_providers',
     },
     {
         value: 'mail',
@@ -78,6 +85,22 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
         icon: MailIcon,
         component: lazyPage(<MailSettings />),
         group: 'settings.nav.groups.server',
+    },
+    {
+        value: 'users',
+        name: 'settings.nav.users',
+        icon: UsersIcon,
+        component: lazyPage(<UsersSettings />),
+        group: 'settings.nav.groups.administration',
+        privilege: 'create_user',
+    },
+    {
+        value: 'roles',
+        name: 'settings.nav.roles',
+        icon: ShieldIcon,
+        component: lazyPage(<RolesSettings />),
+        group: 'settings.nav.groups.administration',
+        privilege: 'create_user',
     },
     {
         value: 'about',
@@ -89,21 +112,22 @@ const SETTINGS_NAV_ITEMS: SmallSidebarNavItem[] = [
 ];
 
 /**
- * The sections of the settings, named in the language of the interface.
+ * The sections of the settings the user may open, named in the language of the interface.
  */
 export function useSettingsNavItems(): SmallSidebarNavItem[] {
     const { t } = useLaravelReactI18n();
+    const { can } = usePrivileges();
 
     return useMemo(
         () =>
-            SETTINGS_NAV_ITEMS.map((item) => ({
+            SETTINGS_NAV_ITEMS.filter((item) => !item.privilege || can(item.privilege)).map((item) => ({
                 value: item.value,
                 icon: item.icon,
                 component: item.component,
                 name: t(item.name),
                 group: item.group && t(item.group),
             })),
-        [t],
+        [t, can],
     );
 }
 

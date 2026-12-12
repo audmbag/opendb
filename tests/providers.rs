@@ -4,7 +4,7 @@ use laravel::testing::prelude::*;
 
 #[laravel::test]
 async fn the_providers_of_opendb_are_listed_without_their_key(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.get("/providers")
         .acting_as(&user)
@@ -21,7 +21,7 @@ async fn the_providers_of_opendb_are_listed_without_their_key(app: Application) 
 
 #[laravel::test]
 async fn a_provider_is_connected_with_the_models_its_api_lists(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let http = client::fake().with(
         "api.anthropic.com/v1/models*",
         json!({
@@ -60,7 +60,7 @@ async fn a_provider_is_connected_with_the_models_its_api_lists(app: Application)
 
 #[laravel::test]
 async fn a_refused_key_is_an_error_of_its_field(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let _http = client::fake().with("api.openai.com/*", client::response().status(401));
 
     app.patch("/providers/openai")
@@ -82,7 +82,7 @@ async fn a_refused_key_is_an_error_of_its_field(app: Application) -> laravel::Re
 
 #[laravel::test]
 async fn open_router_checks_the_key_its_public_list_would_accept(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let _http = client::fake()
         .with("openrouter.ai/api/v1/key", client::response().status(401))
         .with(
@@ -102,7 +102,7 @@ async fn open_router_checks_the_key_its_public_list_would_accept(app: Applicatio
 
 #[laravel::test]
 async fn a_model_is_offered_in_the_chat_and_stays_so_once_reconnected(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let _http = client::fake().with(
         "localhost:11434/api/tags",
         json!({ "models": [{ "name": "qwen3:8b", "model": "qwen3:8b" }, { "name": "llama4", "model": "llama4" }] }),
@@ -148,7 +148,7 @@ async fn a_model_is_offered_in_the_chat_and_stays_so_once_reconnected(app: Appli
 
 #[laravel::test]
 async fn a_provider_of_the_user_is_added_then_removed_once_disconnected(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.post("/providers")
         .acting_as(&user)

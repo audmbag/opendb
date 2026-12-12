@@ -18,7 +18,7 @@ fn temp_folder() -> String {
 
 #[laravel::test]
 async fn the_form_lists_the_four_drivers(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.get("/helpers/database-ms")
         .acting_as(&user)
@@ -32,7 +32,7 @@ async fn the_form_lists_the_four_drivers(app: Application) -> laravel::Result<()
 
 #[laravel::test]
 async fn a_sqlite_file_answers_the_test(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let database = sqlite_file();
 
     app.post("/helpers/test-connection")
@@ -47,7 +47,7 @@ async fn a_sqlite_file_answers_the_test(app: Application) -> laravel::Result<()>
 
 #[laravel::test]
 async fn an_unreachable_server_fails_the_test_with_its_reason(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.post("/helpers/test-connection")
         .acting_as(&user)
@@ -65,7 +65,7 @@ async fn an_unreachable_server_fails_the_test_with_its_reason(app: Application) 
 
 #[laravel::test]
 async fn a_server_needs_its_host_and_credentials(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.post("/helpers/test-connection")
         .acting_as(&user)
@@ -79,7 +79,7 @@ async fn a_server_needs_its_host_and_credentials(app: Application) -> laravel::R
 
 #[laravel::test]
 async fn a_missing_sqlite_file_is_refused(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.post("/helpers/test-connection")
         .acting_as(&user)
@@ -93,7 +93,7 @@ async fn a_missing_sqlite_file_is_refused(app: Application) -> laravel::Result<(
 
 #[laravel::test]
 async fn the_project_needs_a_free_name_and_a_writable_folder(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let taken = Project::factory().create().await?;
 
     app.post("/projects/store-infos")
@@ -108,7 +108,7 @@ async fn the_project_needs_a_free_name_and_a_writable_folder(app: Application) -
 
 #[laravel::test]
 async fn a_project_is_created_step_by_step(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let database = sqlite_file();
 
     app.post("/projects/store-infos")
@@ -166,7 +166,7 @@ async fn a_project_is_created_step_by_step(app: Application) -> laravel::Result<
 
 #[laravel::test]
 async fn a_connection_that_fails_is_not_saved(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let project = Project::factory().draft().create().await?;
 
     app.post(format!("/projects/{}/store-driver-config", project.id))

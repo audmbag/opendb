@@ -9,6 +9,7 @@ pub mod http;
 pub mod listeners;
 pub mod mail;
 pub mod models;
+pub mod privileges;
 pub mod query_console;
 pub mod query_plan;
 pub mod routes;

@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::http::handlers::driver_config::ConnectionInput;
 use crate::http::handlers::home::ConnectionSummary;
-use crate::models::{ConnectionError, DriverConfig, Project, ProjectStatus, User};
+use crate::models::{ConnectionError, DriverConfig, Project, ProjectPolicy, ProjectStatus, User};
+use crate::privileges::PrivilegeSet;
 use crate::ssh::Tunnels;
 
 /// The first step of a new project. Sent again when the user comes back to it, with the `id` of the draft.
@@ -75,9 +76,10 @@ impl From<Project> for ProjectChoice {
 
 /// Every project the user may open, the latest first, loaded by the command palette when it shows them.
 pub async fn index(user: Authenticated<User>) -> laravel::Result<Json<Value>> {
+    let privileges = PrivilegeSet::of(&user).await?;
     let projects = Project::query()
         .filter(Project::is_not_draft())
-        .scope(|query| Project::accessible_by(query, &user))
+        .scope(|query| Project::accessible_by(query, &privileges))
         .with(Project::driver_config)
         .order_by(Project::created_at.desc())
         .get()
@@ -97,6 +99,12 @@ pub async fn store_infos(user: Authenticated<User>, input: Valid<ProjectInfo>) -
         }
         None => None,
     };
+
+    // A draft is completed by who may manage it, a new project made by who holds CREATE PROJECT.
+    match &draft {
+        Some(draft) => user.authorize(ProjectPolicy::update, draft).await?,
+        None => user.authorize(ProjectPolicy::create, ()).await?,
+    }
 
     check_info(&input, draft.as_ref().map(|draft| draft.id)).await?;
 
@@ -135,11 +143,12 @@ pub async fn store_infos(user: Authenticated<User>, input: Valid<ProjectInfo>) -
 /// Save the connection of the draft once its database answers.
 pub async fn store_driver_config(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     database: Inject<DatabaseManager>,
     tunnels: Inject<Tunnels>,
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<Value>> {
-    let settings = input.settings().await?;
+    let settings = input.settings(&user).await?;
 
     match settings.test(&database, &tunnels).await {
         Ok(()) => {}
@@ -233,7 +242,7 @@ pub async fn check_info(input: &ProjectInfo, except: Option<Ulid>) -> laravel::R
 }
 
 /// Delete the project and its connection, once its name is typed again: its folder stays on the disk. The list of the
-/// projects opens, from it or from the settings of the deleted project. Every user may, until the privileges arrive.
+/// projects opens, from it or from the settings of the deleted project.
 pub async fn destroy(project: Project, input: Valid<ProjectDeletion>) -> laravel::Result<Redirect> {
     if input.name != project.name {
         invalid!(name => "requests.project_deletion.in");

@@ -237,7 +237,7 @@ async fn the_agent_calls_a_tool_then_answers_from_what_it_read(app: Application)
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config(true).await?;
     let project = Project::find_or_fail(config.project_id).await?;
     let conversation = create!(Conversation {
@@ -466,7 +466,7 @@ async fn deleting_conversation(
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config(false).await?;
     let conversation = create!(Conversation {
         user_id: user.id,
@@ -773,7 +773,7 @@ async fn creating_conversation(table: &'static str) -> laravel::Result<(FakeMode
     })
     .await;
     fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config(false).await?;
     let conversation = create!(Conversation {
         user_id: user.id,
@@ -898,7 +898,7 @@ async fn a_record_is_written_only_with_values_submitted_for_a_table_the_agent_ma
         .assert_json_path("errors.customer_id.0", "validation.exists");
 
     // Another user never reaches the form.
-    let stranger = User::factory().create().await?;
+    let stranger = User::factory().root().create().await?;
     app.get(&form_url).acting_as(&stranger).await.assert_status(404);
 
     let mut writing = Toolbox::new(

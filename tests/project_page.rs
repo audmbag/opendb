@@ -5,7 +5,7 @@ use laravel::testing::prelude::*;
 
 #[laravel::test]
 async fn the_page_of_a_project_shows_its_connection_without_its_secrets(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
 
     app.get(format!("/{}", config.project_id))
@@ -36,7 +36,7 @@ async fn the_page_of_a_project_shows_its_connection_without_its_secrets(app: App
 
 #[laravel::test]
 async fn a_draft_or_an_unknown_project_has_no_page(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let draft = Project::factory().draft().create().await?;
 
     app.get(format!("/{}", draft.id))
@@ -53,7 +53,7 @@ async fn a_draft_or_an_unknown_project_has_no_page(app: Application) -> laravel:
 
 #[laravel::test]
 async fn leaving_a_project_goes_back_to_the_list_of_the_projects(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let project = Project::factory().create().await?;
 
     app.post(format!("/{}/disconnect", project.id))
@@ -66,7 +66,7 @@ async fn leaving_a_project_goes_back_to_the_list_of_the_projects(app: Applicatio
 
 #[laravel::test]
 async fn the_saved_connection_is_tested_on_the_server(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let file = std::env::temp_dir().join(format!(
         "saved_{}.sqlite",
         laravel::str::ulid().to_string().to_lowercase()
@@ -105,7 +105,7 @@ async fn the_saved_connection_is_tested_on_the_server(app: Application) -> larav
 #[laravel::test]
 async fn the_folder_of_the_project_opens_in_the_file_explorer(app: Application) -> laravel::Result<()> {
     let processes = process::fake();
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let folder = std::env::temp_dir().canonicalize()?;
     let project = create!(Project::factory() {
         path: folder.to_string_lossy().into_owned(),

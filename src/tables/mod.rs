@@ -11,15 +11,19 @@ pub mod structure;
 pub mod view;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use laravel::container::singleton;
 use laravel::db::sqlx;
 
+use crate::ai::tools::guards::cites;
 use crate::cloning::connection::Database;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
-use crate::models::{ConnectionError, DriverConfig};
+use crate::models::{ConnectionError, DriverConfig, User};
+use crate::privileges::guard::{self, Denial};
+use crate::privileges::{Privilege, TableAccess};
 use crate::ssh::Tunnels;
 
 /// How long a schema read for a project is trusted, before the next request reads it again. Opening the page always
@@ -43,6 +47,9 @@ pub enum TableError {
     /// The reason the database gave, shown as is.
     #[error("{0}")]
     Query(String),
+    /// The privileges of the user refuse the operation or the query.
+    #[error("{0}")]
+    Denied(#[from] Denial),
 }
 
 impl From<sqlx::Error> for TableError {
@@ -101,16 +108,49 @@ fn schema_key(config: &DriverConfig) -> String {
     format!("{}|{}", config.project_id, config.settings().connection_string())
 }
 
-/// An open connection to a project's database, with its schema.
+/// An open connection to a project's database, with its schema, as a user reaches it: the tables they hold no privilege
+/// on are out of their sight, and their queries are checked against their privileges.
 pub struct Browser {
     pub database: Database,
     pub schema: Arc<DatabaseSchema>,
+    pub access: TableAccess,
+    /// The name that may qualify a table of the project in a query, like the name of its database.
+    database_name: String,
+    /// The tables the user holds no privilege on.
+    out_of_reach: Vec<String>,
 }
 
 impl Browser {
-    /// Reach the project's database, through its SSH tunnel when it has one. `fresh` reads the schema again.
+    /// Reach the project's database for opendb itself, through its SSH tunnel when it has one. `fresh` reads the schema
+    /// again.
     pub async fn open(
         config: &DriverConfig,
+        tunnels: &Tunnels,
+        schemas: &Schemas,
+        fresh: bool,
+    ) -> Result<Self, TableError> {
+        Self::open_as(config, TableAccess::unrestricted(), tunnels, schemas, fresh).await
+    }
+
+    /// Reach the project's database for the user, whose privileges on the project decide what they see and run.
+    pub async fn open_for(
+        config: &DriverConfig,
+        user: &User,
+        tunnels: &Tunnels,
+        schemas: &Schemas,
+        fresh: bool,
+    ) -> Result<Self, TableError> {
+        let access = TableAccess::of(user, &config.project_id.to_string())
+            .await
+            .map_err(|error| TableError::Query(error.to_string()))?;
+
+        Self::open_as(config, access, tunnels, schemas, fresh).await
+    }
+
+    /// Reach the project's database with these privileges, which decide what is seen and run.
+    pub async fn open_as(
+        config: &DriverConfig,
+        access: TableAccess,
         tunnels: &Tunnels,
         schemas: &Schemas,
         fresh: bool,
@@ -119,7 +159,19 @@ impl Browser {
         let mut database = Database::open(&settings, tunnels, false).await?;
 
         match schemas.get(schema_key(config), &mut database, fresh).await {
-            Ok(schema) => Ok(Self { database, schema }),
+            Ok(schema) => {
+                let mut browser = Self {
+                    database,
+                    schema,
+                    access,
+                    database_name: settings.database.clone(),
+                    out_of_reach: Vec::new(),
+                };
+
+                browser.find_out_of_reach();
+
+                Ok(browser)
+            }
             Err(error) => {
                 database.close().await;
 
@@ -131,12 +183,97 @@ impl Browser {
     /// Read the schema again, after the structure of the database changed: the pages reading it later see it too.
     pub async fn refresh(&mut self, config: &DriverConfig, schemas: &Schemas) -> Result<(), TableError> {
         self.schema = schemas.get(schema_key(config), &mut self.database, true).await?;
+        self.find_out_of_reach();
 
         Ok(())
     }
 
     pub fn table(&self, name: &str) -> Result<&TableSchema, TableError> {
         self.schema.table(name).ok_or(TableError::NotFound)
+    }
+
+    /// The tables the user holds a privilege on.
+    pub fn visible_tables(&self) -> impl Iterator<Item = &TableSchema> {
+        self.schema
+            .tables
+            .iter()
+            .filter(|table| !self.is_out_of_reach(&table.name))
+    }
+
+    /// The schema without the tables the user holds no privilege on, for the pages to complete only the others.
+    pub fn visible_schema(&self) -> Arc<DatabaseSchema> {
+        if self.out_of_reach.is_empty() {
+            return Arc::clone(&self.schema);
+        }
+
+        let mut schema = (*self.schema).clone();
+
+        schema.tables.retain(|table| !self.is_out_of_reach(&table.name));
+
+        Arc::new(schema)
+    }
+
+    /// Whether the user holds no privilege on the table.
+    pub fn is_out_of_reach(&self, table: &str) -> bool {
+        self.out_of_reach
+            .iter()
+            .any(|hidden| hidden.eq_ignore_ascii_case(table))
+    }
+
+    /// The tables the user holds no privilege on, which stay out of their sight like the tables hidden from the agent.
+    pub fn out_of_reach(&self) -> &[String] {
+        &self.out_of_reach
+    }
+
+    /// Refuse an operation without the privilege on the table, or on the whole project without a table.
+    pub fn require(&self, privilege: Privilege, table: Option<&str>) -> Result<(), TableError> {
+        Ok(self.access.require(privilege, table)?)
+    }
+
+    /// Refuse a query the privileges of the user do not allow.
+    pub fn assert_query_allowed(&self, sql: &str) -> Result<(), Denial> {
+        if self.access.privileges.unrestricted {
+            return Ok(());
+        }
+
+        let known: Vec<String> = self.schema.tables.iter().map(|table| table.name.clone()).collect();
+        let schema_name = Path::new(&self.database_name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&self.database_name);
+
+        guard::assert_allowed(sql, &self.access, &known, &[&self.database_name, schema_name])
+    }
+
+    /// Refuse a privilege that is not about the statement itself, like EXPORT for the rows a query reads: it is needed
+    /// on every table the query cites, or on the whole project when it cites none.
+    pub fn require_on_query(&self, privilege: Privilege, sql: &str) -> Result<(), TableError> {
+        if self.access.privileges.allows_on_project(privilege) {
+            return Ok(());
+        }
+
+        let cited: Vec<&str> = self
+            .schema
+            .tables
+            .iter()
+            .map(|table| table.name.as_str())
+            .filter(|table| cites(sql, table))
+            .collect();
+
+        if cited.is_empty() {
+            return self.require(privilege, None);
+        }
+
+        cited
+            .into_iter()
+            .try_for_each(|table| self.require(privilege, Some(table)))
+    }
+
+    fn find_out_of_reach(&mut self) {
+        self.out_of_reach = self
+            .access
+            .privileges
+            .hidden_among(self.schema.tables.iter().map(|table| table.name.as_str()));
     }
 
     pub async fn close(self) {

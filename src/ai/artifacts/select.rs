@@ -8,11 +8,14 @@ use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::{guards, statement};
 use crate::cloning::connection::{Database, quote};
 use crate::models::Driver;
+use crate::tables::Browser;
 use crate::tables::rows::JsonRow;
 use crate::tables::view::Direction;
 
 pub struct SelectQuery {
     query: BoundQuery,
+    /// The statement as it was written, which the privileges of the user are checked on.
+    text: String,
 }
 
 impl SelectQuery {
@@ -28,7 +31,17 @@ impl SelectQuery {
         guards::assert_select(&query, driver).map_err(ArtifactError::Text)?;
         guards::assert_query_allowed(sql, hidden_tables).map_err(ArtifactError::Text)?;
 
-        Ok(Self { query })
+        Ok(Self {
+            query,
+            text: sql.to_owned(),
+        })
+    }
+
+    /// The query, once the privileges of the user the browser reaches the database for allow it.
+    pub fn allowed_by(self, browser: &Browser) -> Result<Self, ArtifactError> {
+        browser.assert_query_allowed(&self.text)?;
+
+        Ok(self)
     }
 
     /// The query of the arguments of a tool call, in `query` and `bindings`.

@@ -72,7 +72,7 @@ impl Shop {
 async fn the_editor_opens_with_the_tables_the_files_and_the_columns_once_deferred(
     app: Application,
 ) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
     let sql = shop.folder.join(format!(".opendb/users/{}/sql/reports", user.id));
 
@@ -105,8 +105,8 @@ async fn the_editor_opens_with_the_tables_the_files_and_the_columns_once_deferre
 
 #[laravel::test]
 async fn a_run_keeps_its_statements_in_the_history_of_the_user(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
-    let other = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
+    let other = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
 
     app.post(shop.url("/sql-editor/run"))
@@ -177,7 +177,7 @@ async fn a_run_keeps_its_statements_in_the_history_of_the_user(app: Application)
 
 #[laravel::test]
 async fn a_failed_atomic_run_and_a_dry_run_keep_nothing(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
     let names = json!({ "sql": "select name from customers order by id" });
 
@@ -229,7 +229,7 @@ async fn a_failed_atomic_run_and_a_dry_run_keep_nothing(app: Application) -> lar
 
 #[laravel::test]
 async fn a_parameter_without_value_is_reported_on_its_statement(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
 
     app.post(shop.url("/sql-editor/run"))
@@ -258,7 +258,7 @@ async fn a_parameter_without_value_is_reported_on_its_statement(app: Application
 
 #[laravel::test]
 async fn a_read_only_project_runs_only_reads_in_the_editor_and_in_the_console(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(true).await?;
 
     for url in [shop.url("/sql-editor/run"), shop.url("/database/query")] {
@@ -297,7 +297,7 @@ async fn a_read_only_project_runs_only_reads_in_the_editor_and_in_the_console(ap
 
 #[laravel::test]
 async fn the_console_of_the_tables_page_keeps_no_history(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
 
     app.post(shop.url("/database/query"))
@@ -324,7 +324,7 @@ async fn the_console_of_the_tables_page_keeps_no_history(app: Application) -> la
 
 #[laravel::test]
 async fn the_rows_beyond_the_first_ones_and_the_download_read_every_row(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
 
     app.post(shop.url("/sql-editor/rows"))
@@ -368,7 +368,7 @@ async fn the_rows_beyond_the_first_ones_and_the_download_read_every_row(app: App
 
 #[laravel::test]
 async fn the_files_of_the_editor_are_created_saved_renamed_and_deleted(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
     let files = shop.url("/sql-editor/files");
 
@@ -455,7 +455,7 @@ async fn the_files_of_the_editor_are_created_saved_renamed_and_deleted(app: Appl
 
 #[laravel::test]
 async fn the_snippets_of_the_user_are_saved_and_checked(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
     let snippets = shop.url("/sql-editor/snippets");
 
@@ -498,7 +498,7 @@ async fn the_agent_reviews_a_statement_and_needs_the_error_to_fix_it(app: Applic
     })
     .await;
     let provider = fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
     let review = shop.url("/sql-editor/review");
 
@@ -542,7 +542,7 @@ async fn the_agent_writes_the_statements_the_user_describes_in_the_console(app: 
     })
     .await;
     let provider = fake.provider().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let shop = Shop::open(false).await?;
 
     app.post(shop.url("/database/query/write"))

@@ -9,6 +9,7 @@ import type { PromptInputMessage } from '@/components/ai-elements/prompt-input';
 import AlertDialog from '@/components/alert-dialog';
 import { getLocale } from '@/hooks/use-locale';
 import { useProjectSettingsDialog } from '@/hooks/use-project-settings-modal';
+import { responseMessage } from '@/lib/http-errors';
 import { trans, translateError, translateMessage } from '@/lib/i18n';
 import type { ServerMessage } from '@/lib/i18n';
 import { xsrfToken } from '@/lib/xsrf';
@@ -257,10 +258,10 @@ const useConversation = () => {
                         description: trans('conversations.start_failed_description'),
                     });
                 },
-                onHttpException: () => {
+                onHttpException: (response) => {
                     setPendingMessage(null);
                     toast.error(trans('conversations.start_failed'), {
-                        description: trans('common.unexpected_error'),
+                        description: responseMessage(response) ?? trans('common.unexpected_error'),
                     });
                 },
             }).catch(() => null);

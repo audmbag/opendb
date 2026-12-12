@@ -152,7 +152,12 @@ pub async fn run(browser: &mut Browser, sql: &str, options: &RunOptions, limit: 
     let mut schema_changed = false;
 
     for (index, text) in statements.iter().enumerate() {
-        match run_statement(&mut browser.database, text, options, limit).await {
+        let ran = match browser.assert_query_allowed(text) {
+            Ok(()) => run_statement(&mut browser.database, text, options, limit).await,
+            Err(denial) => Err(denial.message()),
+        };
+
+        match ran {
             Ok(result) => {
                 schema_changed = schema_changed || SCHEMA_CHANGE.is_match(text);
                 results.push(result);

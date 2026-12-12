@@ -347,7 +347,7 @@ async fn an_export_refuses_what_the_agent_may_not_reach(_app: Application) -> la
 #[laravel::test]
 async fn the_archive_of_a_call_is_downloaded_from_the_exports_of_the_user(app: Application) -> laravel::Result<()> {
     let (config, root) = shop_config().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let mut tools = toolbox(config.clone(), &root, user.id).await?;
     let output = tools
         .call("ExportDatabase", &json!({ "format": "sql", "output": "none" }))
@@ -406,7 +406,7 @@ async fn the_archive_of_a_call_is_downloaded_from_the_exports_of_the_user(app: A
         .await
         .assert_not_found();
     app.get(download("call-export"))
-        .acting_as(&User::factory().create().await?)
+        .acting_as(&User::factory().root().create().await?)
         .await
         .assert_not_found();
 

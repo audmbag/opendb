@@ -24,7 +24,7 @@ async fn conversation_in(project: &Project, user: &User, title: &str) -> laravel
 
 #[laravel::test]
 async fn an_archived_conversation_leaves_the_sidebar_until_it_is_restored(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
     let project = Project::find_or_fail(config.project_id).await?;
     let conversation = conversation_in(&project, &user, "Ventes").await?;
@@ -71,7 +71,7 @@ async fn an_archived_conversation_leaves_the_sidebar_until_it_is_restored(app: A
 
 #[laravel::test]
 async fn the_archived_conversations_are_deleted_one_by_one_or_all_at_once(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
     let project = Project::find_or_fail(config.project_id).await?;
     let archives = format!("/projects/{}/settings/archived-conversations", project.id);
@@ -112,8 +112,8 @@ async fn the_archived_conversations_are_deleted_one_by_one_or_all_at_once(app: A
 
 #[laravel::test]
 async fn nobody_else_reaches_the_archives_of_a_user(app: Application) -> laravel::Result<()> {
-    let owner = User::factory().create().await?;
-    let other = User::factory().create().await?;
+    let owner = User::factory().root().create().await?;
+    let other = User::factory().root().create().await?;
     let config = DriverConfig::factory().create().await?;
     let project = Project::find_or_fail(config.project_id).await?;
     let mut conversation = conversation_in(&project, &owner, "Ventes").await?;

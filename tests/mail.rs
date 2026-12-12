@@ -146,7 +146,7 @@ fn exported(root: &Path, user_id: u64, name: &str, contents: &str) -> laravel::R
 
 #[laravel::test]
 async fn the_smtp_settings_keep_their_password_without_ever_showing_it(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.get("/mail-settings")
         .acting_as(&user)
@@ -198,7 +198,7 @@ async fn the_smtp_settings_keep_their_password_without_ever_showing_it(app: Appl
 
     // Every user has their own server.
     app.get("/mail-settings")
-        .acting_as(&User::factory().create().await?)
+        .acting_as(&User::factory().root().create().await?)
         .await
         .assert_json_path("data", Value::Null);
 
@@ -207,7 +207,7 @@ async fn the_smtp_settings_keep_their_password_without_ever_showing_it(app: Appl
 
 #[laravel::test]
 async fn the_connection_test_signs_in_to_the_server_without_saving_it(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let smtp = FakeSmtp::start().await;
 
     app.post("/mail-settings/test")
@@ -236,7 +236,7 @@ async fn the_connection_test_signs_in_to_the_server_without_saving_it(app: Appli
 
 #[laravel::test]
 async fn the_allowed_recipients_belong_to_their_user(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     app.put("/mail-settings")
         .acting_as(&user)
@@ -292,7 +292,7 @@ async fn the_allowed_recipients_belong_to_their_user(app: Application) -> larave
 
     let id = added["data"]["id"].as_u64().unwrap();
     app.delete(format!("/mail-recipients/{id}"))
-        .acting_as(&User::factory().create().await?)
+        .acting_as(&User::factory().root().create().await?)
         .await
         .assert_not_found();
     app.delete(format!("/mail-recipients/{id}"))
@@ -306,7 +306,7 @@ async fn the_allowed_recipients_belong_to_their_user(app: Application) -> larave
 
 #[laravel::test]
 async fn the_agent_asks_before_changing_the_allowed_recipients(_app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (config, root) = project_config().await?;
     let mut tools = Toolbox::new(
         AccessMode::ReadWrite,
@@ -427,7 +427,7 @@ fn chat(messages: Value) -> Value {
 #[laravel::test]
 async fn a_mail_is_sent_as_the_user_submitted_it_once_approved(app: Application) -> laravel::Result<()> {
     let smtp = FakeSmtp::start().await;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let (config, root) = project_config().await?;
     let export = exported(&root, user.id, "shop.csv", "id,total\n1,42\n")?;
     let proposal = json!({

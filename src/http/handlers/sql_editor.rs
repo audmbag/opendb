@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::http::{Download, Json};
 use laravel::inertia::{self, Page, props};
@@ -21,7 +22,8 @@ use crate::cloning::schema::DatabaseSchema;
 use crate::http::handlers::project_home::project_page;
 use crate::http::handlers::query_console::{selected_provider, toolbox_for};
 use crate::http::handlers::tables::respond;
-use crate::models::{DriverConfig, HistoryRecord, Project, QueryHistoryEntry, User};
+use crate::models::{DriverConfig, HistoryRecord, Project, ProjectPolicy, QueryHistoryEntry, User};
+use crate::privileges::Privilege;
 use crate::query_console::export::{self, ResultFormat};
 use crate::query_console::run::{self, Bindings, ConsoleRun, ROW_LIMIT, RunOptions, TransactionMode};
 use crate::query_console::running::RunningQueries;
@@ -32,7 +34,7 @@ use crate::sql_editor::review::{self, ReviewMode, ReviewRequest};
 use crate::sql_editor::snippets::{self, Snippet};
 use crate::sql_editor::untitled;
 use crate::ssh::Tunnels;
-use crate::tables::{Browser, Schemas, structure};
+use crate::tables::{Browser, Schemas, TableError, structure};
 
 /// The longest script, and the longest value of a parameter.
 const MAX_SQL: usize = 1_000_000;
@@ -47,13 +49,14 @@ pub async fn index(
     schemas: Inject<Schemas>,
 ) -> laravel::Result<Page> {
     let workspace = Workspace::new(&project.path, user.id);
-    let (page, config) = project_page(project).await?;
+    let (page, config) = project_page(project, &user).await?;
     let config = config.ok_or_else(|| laravel::abort(404))?;
     let disabled_tables = config.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
 
-    let schema = match Browser::open(&config, &tunnels, &schemas, true).await {
+    let schema = match Browser::open_for(&config, &user, &tunnels, &schemas, true).await {
         Ok(browser) => {
-            let schema = browser.schema.clone();
+            // The schema already lacks the tables out of the user's reach.
+            let schema = browser.visible_schema();
 
             browser.close().await;
 
@@ -63,7 +66,7 @@ pub async fn index(
     };
     let tables = schema
         .as_deref()
-        .map(|schema| structure::summaries(schema, disabled_tables))
+        .map(|schema| structure::summaries(schema, disabled_tables, &[]))
         .unwrap_or_default();
 
     Ok(inertia::render(
@@ -129,7 +132,7 @@ pub async fn run(
     }
 
     let config = config_of(&project).await?;
-    let mut browser = match Browser::open(&config, &tunnels, &schemas, false).await {
+    let mut browser = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
         Ok(browser) => browser,
         Err(error) => return respond::<()>(Err(error)),
     };
@@ -264,6 +267,7 @@ struct RowsInput {
 /// The rows of a SELECT after the ones already shown, to scroll beyond the first thousand.
 pub async fn rows(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     tunnels: Inject<Tunnels>,
     schemas: Inject<Schemas>,
     request: Request,
@@ -277,11 +281,14 @@ pub async fn rows(
         invalid!(offset => "validation.required");
     };
     let config = config_of(&project).await?;
-    let mut browser = match Browser::open(&config, &tunnels, &schemas, false).await {
+    let mut browser = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
         Ok(browser) => browser,
         Err(error) => return respond::<()>(Err(error)),
     };
-    let rows = run::page(&mut browser.database, &input.sql, &input.bindings, offset).await;
+    let rows = match browser.assert_query_allowed(&input.sql) {
+        Ok(()) => run::page(&mut browser.database, &input.sql, &input.bindings, offset).await,
+        Err(denial) => Err(denial.message()),
+    };
 
     browser.close().await;
 
@@ -302,6 +309,7 @@ struct ExplainInput {
 /// The execution plan of the statement under the cursor, computed without running it, as the chat shows it.
 pub async fn explain(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     tunnels: Inject<Tunnels>,
     schemas: Inject<Schemas>,
     request: Request,
@@ -312,11 +320,18 @@ pub async fn explain(
     check_bindings(&input.bindings)?;
 
     let config = config_of(&project).await?;
-    let mut browser = match Browser::open(&config, &tunnels, &schemas, false).await {
+    let mut browser = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
         Ok(browser) => browser,
         Err(error) => return respond::<()>(Err(error)),
     };
+    if let Err(denial) = browser.assert_query_allowed(&input.sql) {
+        browser.close().await;
+
+        invalid!(query => denial.message());
+    }
+
     let values = plan_bindings(&input.sql, &input.bindings);
+    let hidden = browser.out_of_reach().to_vec();
     let plan = query_plan::explain(
         &mut browser.database,
         &browser.schema.clone(),
@@ -325,7 +340,7 @@ pub async fn explain(
             conversation_id: None,
             sql: &input.sql,
             bindings: Some(&values),
-            hidden_tables: &[],
+            hidden_tables: &hidden,
         },
     )
     .await;
@@ -367,6 +382,7 @@ struct ExportInput {
 /// starts, so that a refused query is reported as an error instead of an empty file.
 pub async fn export(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     tunnels: Inject<Tunnels>,
     schemas: Inject<Schemas>,
     request: Request,
@@ -380,10 +396,21 @@ pub async fn export(
         invalid!(format => "validation.in");
     };
     let config = config_of(&project).await?;
-    let mut browser = match Browser::open(&config, &tunnels, &schemas, false).await {
+    let mut browser = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
         Ok(browser) => browser,
         Err(error) => return Err(respond::<()>(Err(error)).err().unwrap_or_else(|| laravel::abort(500))),
     };
+    let allowed = browser
+        .assert_query_allowed(&input.sql)
+        .map_err(TableError::from)
+        .and_then(|()| browser.require_on_query(Privilege::Export, &input.sql));
+
+    if let Err(error) = allowed {
+        browser.close().await;
+
+        return Err(respond::<()>(Err(error)).err().unwrap_or_else(|| laravel::abort(500)));
+    }
+
     let driver = browser.database.driver();
     let prepared = match run::select(&input.sql, &input.bindings, driver) {
         Ok(query) => statement::columns(&mut browser.database, &query)
@@ -420,7 +447,13 @@ pub struct ReadOnlyInput {
 }
 
 /// Only reads run in the editor of a read-only project, and their results cannot be changed.
-pub async fn read_only(project: Project, Valid(input): Valid<ReadOnlyInput>) -> laravel::Result<Json<Value>> {
+pub async fn read_only(
+    project: Project,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<ReadOnlyInput>,
+) -> laravel::Result<Json<Value>> {
+    user.authorize(ProjectPolicy::update, &project).await?;
+
     let mut config = config_of(&project).await?;
     let read_only = input.read_only;
 
@@ -452,6 +485,7 @@ pub struct ReviewInput {
 /// with its execution plan. The agent reads only the tables it may read.
 pub async fn review(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     tunnels: Inject<Tunnels>,
     schemas: Inject<Schemas>,
     Valid(input): Valid<ReviewInput>,
@@ -463,10 +497,10 @@ pub async fn review(
     let provider = selected_provider(&input.provider, &input.model).await?;
     let config = config_of(&project).await?;
     let plan = match input.mode {
-        ReviewMode::Optimize => optimize_plan(&project, &config, &tunnels, &schemas, &input.sql).await,
+        ReviewMode::Optimize => optimize_plan(&project, &config, &user, &tunnels, &schemas, &input.sql).await,
         _ => None,
     };
-    let toolbox = toolbox_for(&config, &tunnels, &schemas);
+    let toolbox = toolbox_for(&config, &user, &tunnels, &schemas).await?;
     let reviewed = review::review(
         ReviewRequest {
             driver: config.driver_id,
@@ -492,12 +526,21 @@ pub async fn review(
 async fn optimize_plan(
     project: &Project,
     config: &DriverConfig,
+    user: &User,
     tunnels: &Tunnels,
     schemas: &Schemas,
     sql: &str,
 ) -> Option<Value> {
-    let mut browser = Browser::open(config, tunnels, schemas, false).await.ok()?;
+    let mut browser = Browser::open_for(config, user, tunnels, schemas, false).await.ok()?;
+
+    if browser.assert_query_allowed(sql).is_err() {
+        browser.close().await;
+
+        return None;
+    }
+
     let schema = browser.schema.clone();
+    let hidden = browser.out_of_reach().to_vec();
     let plan = query_plan::explain(
         &mut browser.database,
         &schema,
@@ -506,7 +549,7 @@ async fn optimize_plan(
             conversation_id: None,
             sql,
             bindings: None,
-            hidden_tables: &[],
+            hidden_tables: &hidden,
         },
     )
     .await;

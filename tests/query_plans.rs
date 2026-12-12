@@ -98,7 +98,7 @@ async fn explain(tools: &mut Toolbox, query: &str, bindings: Value) -> laravel::
 
 #[laravel::test]
 async fn the_agent_reads_a_summary_of_the_plan_and_the_plan_is_stored(_app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation(&user, &config).await?;
     let mut tools = toolbox(&config, Some(&conversation)).await?;
@@ -159,7 +159,7 @@ async fn the_agent_reads_a_summary_of_the_plan_and_the_plan_is_stored(_app: Appl
 async fn the_next_plan_of_the_same_query_is_compared_once_an_index_is_created(
     _app: Application,
 ) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation(&user, &config).await?;
     let mut tools = toolbox(&config, Some(&conversation)).await?;
@@ -233,7 +233,7 @@ async fn the_next_plan_of_the_same_query_is_compared_once_an_index_is_created(
 
 #[laravel::test]
 async fn a_query_that_is_not_a_readable_select_has_no_plan(_app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation(&user, &config).await?;
     let mut tools = toolbox(&config, Some(&conversation)).await?;
@@ -277,7 +277,7 @@ async fn a_query_that_is_not_a_readable_select_has_no_plan(_app: Application) ->
 
 #[laravel::test]
 async fn the_page_reads_the_plan_stored_by_a_call_of_the_conversation(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation(&user, &config).await?;
     let mut tools = toolbox(&config, Some(&conversation)).await?;
@@ -328,7 +328,7 @@ async fn the_page_reads_the_plan_stored_by_a_call_of_the_conversation(app: Appli
     assert!(plan["createdAt"].is_string(), "{plan}");
     assert!(plan["fingerprint"].is_string());
 
-    let stranger = User::factory().create().await?;
+    let stranger = User::factory().root().create().await?;
 
     app.get(&url).acting_as(&stranger).await.assert_not_found();
     app.get(format!(
@@ -364,7 +364,7 @@ fn server(driver: Driver, database: &str) -> ConnectionSettings {
 #[ignore = "needs the MySQL, MariaDB and PostgreSQL servers of the tests"]
 async fn every_engine_explains_a_join_filtered_on_a_column_without_index(_app: Application) -> laravel::Result<()> {
     let tunnels = laravel::resolve::<Tunnels>().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     for driver in [Driver::Mysql, Driver::Mariadb, Driver::Pgsql] {
         let name = format!("opendb_plans_{}", laravel::str::ulid().to_string().to_lowercase());

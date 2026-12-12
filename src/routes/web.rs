@@ -4,8 +4,12 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
-    file_tree, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
-    project_memory, project_settings, providers, query_console, session, settings, sql_editor, tables, tool_forms,
+    file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
+    project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor, tables,
+    tool_forms, users,
+};
+use crate::http::middleware::{
+    can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
 };
 
 pub fn routes(route: &mut Router) {
@@ -38,12 +42,38 @@ pub fn routes(route: &mut Router) {
             route.delete("/{recipient}", mail_recipients::destroy);
         });
 
-        route.prefix("/providers").group(|route| {
-            route.get("/", providers::index);
-            route.post("/", providers::store);
-            route.patch("/{provider}", providers::connect);
-            route.delete("/{provider}", providers::disconnect);
-            route.post("/toggle-model/{provider}", providers::toggle_model);
+        route.get("/providers", providers::index);
+
+        route
+            .prefix("/providers")
+            .middleware(can_manage_providers)
+            .group(|route| {
+                route.post("/", providers::store);
+                route.patch("/{provider}", providers::connect);
+                route.delete("/{provider}", providers::disconnect);
+                route.post("/toggle-model/{provider}", providers::toggle_model);
+            });
+
+        route.prefix("/users").group(|route| {
+            route.get("/", users::index);
+            route.post("/", users::store);
+            route.put("/{user}", users::update);
+            route.delete("/{user}", users::destroy);
+        });
+
+        route.prefix("/roles").group(|route| {
+            route.get("/", roles::index);
+            route.post("/", roles::store);
+            route.put("/{access_role}", roles::update);
+            route.delete("/{access_role}", roles::destroy);
+        });
+
+        route.prefix("/grants").group(|route| {
+            route.get("/", grants::index);
+            route.post("/", grants::store);
+            route.delete("/", grants::destroy);
+            route.get("/catalog", grants::catalog);
+            route.get("/projects/{project}", grants::project);
         });
 
         route.prefix("/helpers").group(|route| {
@@ -55,67 +85,78 @@ pub fn routes(route: &mut Router) {
         route.prefix("/projects").group(|route| {
             route.get("/", project::index);
             route.post("/store-infos", project::store_infos);
-            route.post("/{project}/store-driver-config", project::store_driver_config);
-            route.post("/{project}/save-table-infos", project::save_table_infos);
-            route.get("/{project}/settings/agent-tables", agent_tables::index);
-            route.put(
-                "/{project}/settings/agent-tables",
-                project_settings::update_agent_tables,
-            );
-            route.get("/{project}/settings/memory", project_memory::index);
-            route.put("/{project}/settings/memory", project_memory::update);
-            route.put("/{project}/settings/info", project_settings::update_info);
-            route.put("/{project}/settings/database", project_settings::update_database);
-            route.delete("/{project}", project::destroy);
-            route.post("/{project}/test-connection", driver_config::test_saved);
-            route.post("/{project}/open-folder", project::open_folder);
-            // A cloning lasts as long as its database: it stops itself once the page stops polling its progress.
+
             route
-                .post("/{project}/save-with-cloning", cloning::store)
-                .middleware(Timeout::none());
+                .prefix("/{project}")
+                .middleware(can_manage_project)
+                .group(|route| {
+                    route.post("/store-driver-config", project::store_driver_config);
+                    route.post("/save-table-infos", project::save_table_infos);
+                    route.get("/settings/agent-tables", agent_tables::index);
+                    route.put("/settings/agent-tables", project_settings::update_agent_tables);
+                    route.get("/settings/memory", project_memory::index);
+                    route.put("/settings/memory", project_memory::update);
+                    route.put("/settings/info", project_settings::update_info);
+                    route.put("/settings/database", project_settings::update_database);
+                    route.delete("/", project::destroy);
+                    route.post("/test-connection", driver_config::test_saved);
+                    route.post("/open-folder", project::open_folder);
+                    route.middleware(can_clone_project).group(|route| {
+                        // A cloning lasts as long as its database: it stops itself once the page stops polling its
+                        // progress.
+                        route
+                            .post("/save-with-cloning", cloning::store)
+                            .middleware(Timeout::none());
+                        route.get("/cloning/anonymisation", cloning::anonymisation);
+                        route.get("/cloning/{cloning}/progress", cloning::progress);
+                        route.post("/cloning/{cloning}/cancel", cloning::cancel);
+                    });
+                });
+
             // Everyone who reaches the project keeps their own archived conversations.
             route
                 .prefix("/{project}/settings/archived-conversations")
+                .middleware(can_view_project)
                 .group(|route| {
                     route.get("/", archived_conversations::index);
                     route.delete("/", archived_conversations::destroy_all);
                     route.patch("/{conversation}/restore", archived_conversations::restore);
                     route.delete("/{conversation}", archived_conversations::destroy);
                 });
-            route.get("/{project}/cloning/anonymisation", cloning::anonymisation);
-            route.get("/{project}/cloning/{cloning}/progress", cloning::progress);
-            route.post("/{project}/cloning/{cloning}/cancel", cloning::cancel);
         });
 
-        route.prefix("/conversations/{conversation}").group(|route| {
-            route.get("/", conversations::show);
-            route.post("/", conversations::update);
-            route.delete("/", conversations::destroy);
-            route.patch("/archive", archived_conversations::store);
-            // An answer lasts as long as the model writes: it goes on once the page stops reading it. A message may join
-            // 3 files of 10 MB, sent in Base64.
-            route
-                .post("/chat", conversations::chat)
-                .middleware(Timeout::none())
-                .middleware(LimitBody::megabytes(48));
-            route.post("/cancel", conversations::cancel);
-            route.get("/tool-calls/{tool_call}/record", tool_forms::record_form);
-            route.post("/tool-calls/{tool_call}/record", tool_forms::submit_record);
-            route.get("/tool-calls/{tool_call}/mail/attachments", tool_forms::mail_attachments);
-            route.post("/tool-calls/{tool_call}/mail", tool_forms::submit_mail);
-            route.prefix("/tool-calls/{tool_call}/artifact").group(|route| {
-                route.get("/results", artifacts::results);
-                route.get("/kpis", artifacts::kpis);
-                route.get("/chart", artifacts::chart);
-                route.get("/profile", artifacts::profile);
-                route.get("/record", artifacts::record);
-                route.get("/explain", artifacts::explain);
-                route.get("/write-preview", artifacts::write_preview);
-                route.get("/download", artifacts::download);
+        route
+            .prefix("/conversations/{conversation}")
+            .middleware(can_view_conversation_project)
+            .group(|route| {
+                route.get("/", conversations::show);
+                route.post("/", conversations::update);
+                route.delete("/", conversations::destroy);
+                route.patch("/archive", archived_conversations::store);
+                // An answer lasts as long as the model writes: it goes on once the page stops reading it. A message may join
+                // 3 files of 10 MB, sent in Base64.
+                route
+                    .post("/chat", conversations::chat)
+                    .middleware(Timeout::none())
+                    .middleware(LimitBody::megabytes(48));
+                route.post("/cancel", conversations::cancel);
+                route.get("/tool-calls/{tool_call}/record", tool_forms::record_form);
+                route.post("/tool-calls/{tool_call}/record", tool_forms::submit_record);
+                route.get("/tool-calls/{tool_call}/mail/attachments", tool_forms::mail_attachments);
+                route.post("/tool-calls/{tool_call}/mail", tool_forms::submit_mail);
+                route.prefix("/tool-calls/{tool_call}/artifact").group(|route| {
+                    route.get("/results", artifacts::results);
+                    route.get("/kpis", artifacts::kpis);
+                    route.get("/chart", artifacts::chart);
+                    route.get("/profile", artifacts::profile);
+                    route.get("/record", artifacts::record);
+                    route.get("/explain", artifacts::explain);
+                    route.get("/write-preview", artifacts::write_preview);
+                    route.get("/download", artifacts::download);
+                });
             });
-        });
 
-        route.prefix("/{project}").group(|route| {
+        route.prefix("/{project}").middleware(can_view_project).group(|route| {
             route.get("/", project_home::show);
             route.get("/conversations", conversations::index);
             route.get("/conversations/search", conversation_search::index);

@@ -17,6 +17,7 @@ use crate::http::handlers::conversations::owned;
 use crate::mail::attachments::{self, MAX_TOTAL_BYTES};
 use crate::mail::{self, OutgoingMail};
 use crate::models::{Conversation, DriverConfig, MessagePart, Project, ToolState, User};
+use crate::privileges::Privilege;
 use crate::ssh::Tunnels;
 use crate::tables::record_form::{RecordError, RecordForm};
 use crate::tables::{Browser, Schemas, TableError};
@@ -38,7 +39,7 @@ pub async fn record_form(
     let conversation = owned(conversation, &user)?;
     let table = pending_table(&conversation, &call.tool_call).await?;
 
-    with_form(&conversation, &table, &tunnels, &schemas, async |_, form| {
+    with_form(&conversation, &user, &table, &tunnels, &schemas, async |_, form| {
         Ok(Json(json!({ "data": form })))
     })
     .await
@@ -60,6 +61,7 @@ pub async fn submit_record(
 
     let values = with_form(
         &conversation,
+        &user,
         &table,
         &tunnels,
         &schemas,
@@ -208,9 +210,10 @@ async fn pending_input(conversation: &Conversation, tool_call_id: &str, tool: Ag
 }
 
 /// Run the work on the form of the table, on the database of the project of the conversation, then close the
-/// connection. A table hidden from the agent has no form.
+/// connection. A table hidden from the agent has no form, nor one the user may not insert into.
 async fn with_form<T>(
     conversation: &Conversation,
+    user: &User,
     table: &str,
     tunnels: &Tunnels,
     schemas: &Schemas,
@@ -226,10 +229,15 @@ async fn with_form<T>(
         return Err(laravel::abort(403));
     }
 
-    let mut browser = Browser::open(&config, tunnels, schemas, false)
+    let mut browser = Browser::open_for(&config, user, tunnels, schemas, false)
         .await
         .map_err(table_error)?;
-    let result = match browser.table(table) {
+    let allowed = if browser.is_out_of_reach(table) {
+        Err(TableError::NotFound)
+    } else {
+        browser.require(Privilege::Insert, Some(table))
+    };
+    let result = match allowed.and_then(|()| browser.table(table)) {
         Ok(schema) => {
             let form = RecordForm::of(schema);
 
@@ -248,6 +256,7 @@ async fn with_form<T>(
 fn table_error(error: TableError) -> laravel::Error {
     match error {
         TableError::NotFound => laravel::abort(404),
+        TableError::Denied(denial) => laravel::abort_with(403, denial.message()),
         TableError::Connection(error) => invalid_error("connection", error.to_string()),
         error => invalid_error("query", error.to_string()),
     }

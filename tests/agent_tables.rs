@@ -31,7 +31,7 @@ async fn shop_database() -> laravel::Result<PathBuf> {
 
 #[laravel::test]
 async fn the_tables_are_listed_with_those_kept_from_the_agent(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let database = shop_database().await?;
     let config = create!(DriverConfig::factory() {
         driver_id: Driver::Sqlite,
@@ -60,7 +60,7 @@ async fn the_tables_are_listed_with_those_kept_from_the_agent(app: Application) 
 
 #[laravel::test]
 async fn an_unreachable_database_is_an_error_of_the_connection(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = create!(DriverConfig::factory() { port: "1" }).await?;
 
     app.get(format!("/projects/{}/settings/agent-tables", config.project_id))

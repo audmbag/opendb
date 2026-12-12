@@ -19,6 +19,7 @@ import { ProjectModalProvider } from '@/hooks/use-project-modal';
 import { ProjectSettingsProvider } from '@/hooks/use-project-settings-modal';
 import { SettingsProvider } from '@/hooks/use-settings-modal';
 import type { Project } from '@/types/models/project';
+import { usePrivileges } from '@/hooks/use-privileges';
 
 /**
  * The frame of the pages of a project: its sidebar, the bar of its database above the page, the command palette, the
@@ -29,6 +30,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const {
         props: { project },
     } = usePage<{ project: Project }>();
+    // Testing the connection needs its password, and opening the folder changes the machine: both are for who manages
+    // the project.
+    const canManageProject = usePrivileges().canOnProject('manage_project');
     const { disconnect, processing: disconnecting } = useProjectDisconnect(project);
 
     return (
@@ -49,7 +53,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                                             driver_config={project.driver_config}
                                             path={project.path}
                                             projectId={project.id}
-                                            buttons={['open-folder', 'reconnect', 'copy', 'disconnect']}
+                                            buttons={
+                                                canManageProject
+                                                    ? ['open-folder', 'reconnect', 'copy', 'disconnect']
+                                                    : ['copy', 'disconnect']
+                                            }
                                             onDisconnect={disconnect}
                                             disconnecting={disconnecting}
                                             className="ml-0.5"

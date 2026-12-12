@@ -1,6 +1,7 @@
 //! The console of the Tables page: the statements the user types, run with the first rows of each result, and the
 //! statements the agent writes from what the user describes, to be read before they run them.
 
+use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::http::Json;
 use laravel::prelude::*;
@@ -12,7 +13,8 @@ use crate::ai::instructions::AccessMode;
 use crate::ai::tools::Toolbox;
 use crate::http::handlers::sql_editor::{body, check_sql};
 use crate::http::handlers::tables::respond;
-use crate::models::{DriverConfig, Project, Provider};
+use crate::models::{DriverConfig, Project, Provider, User};
+use crate::privileges::TableAccess;
 use crate::query_console::run::{self, ROW_LIMIT, RunOptions};
 use crate::query_console::writer::{self, WriteRequest};
 use crate::ssh::Tunnels;
@@ -30,6 +32,7 @@ struct ConsoleInput {
 /// read-only project runs only reads.
 pub async fn run(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     tunnels: Inject<Tunnels>,
     schemas: Inject<Schemas>,
     request: Request,
@@ -42,7 +45,7 @@ pub async fn run(
         .filter(DriverConfig::project_id.eq(project.id))
         .first_or_fail()
         .await?;
-    let mut browser = match Browser::open(&config, &tunnels, &schemas, false).await {
+    let mut browser = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
         Ok(browser) => browser,
         Err(error) => return respond::<()>(Err(error)),
     };
@@ -93,6 +96,7 @@ pub struct WriteInput {
 /// read are named to it.
 pub async fn write(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     tunnels: Inject<Tunnels>,
     schemas: Inject<Schemas>,
     Valid(input): Valid<WriteInput>,
@@ -102,13 +106,11 @@ pub async fn write(
         .filter(DriverConfig::project_id.eq(project.id))
         .first_or_fail()
         .await?;
-    let tables = match Browser::open(&config, &tunnels, &schemas, false).await {
+    let tables = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
         Ok(browser) => {
             let disabled = config.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
             let tables: Vec<String> = browser
-                .schema
-                .tables
-                .iter()
+                .visible_tables()
                 .map(|table| table.name.clone())
                 .filter(|name| !disabled.contains(name))
                 .collect();
@@ -129,7 +131,7 @@ pub async fn write(
         },
         &provider,
         &input.model,
-        toolbox_for(&config, &tunnels, &schemas),
+        toolbox_for(&config, &user, &tunnels, &schemas).await?,
     )
     .await;
 
@@ -140,11 +142,19 @@ pub async fn write(
 }
 
 /// The tools of a helper of the agent: they read the schema of the database, without the tables it may not read.
-pub(crate) fn toolbox_for(config: &DriverConfig, tunnels: &Inject<Tunnels>, schemas: &Inject<Schemas>) -> Toolbox {
-    Toolbox::new(
+pub(crate) async fn toolbox_for(
+    config: &DriverConfig,
+    user: &User,
+    tunnels: &Inject<Tunnels>,
+    schemas: &Inject<Schemas>,
+) -> laravel::Result<Toolbox> {
+    let access = TableAccess::of(user, &config.project_id.to_string()).await?;
+
+    Ok(Toolbox::new(
         AccessMode::ReadOnly,
         Some(config.clone()),
         tunnels.clone().into(),
         schemas.clone().into(),
     )
+    .with_access(access))
 }

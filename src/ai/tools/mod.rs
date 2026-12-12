@@ -32,6 +32,7 @@ use crate::models::{
     Driver, DriverConfig, MailRecipient, MailSetting, MemoryEntry, MemoryFailure, RecipientFailure, is_valid_address,
     normalized,
 };
+use crate::privileges::{Privilege, TableAccess};
 use crate::query_plan;
 use crate::ssh::Tunnels;
 use crate::tables::record_form::RecordForm;
@@ -592,13 +593,16 @@ pub struct Toolbox {
     user_id: Option<u64>,
     /// The rows a query may give the model, as the user chose in their settings.
     max_rows: usize,
+    /// The privileges of the user on the tables of the project, which the agent never exceeds.
+    access: TableAccess,
+    /// The tables out of the agent's sight: those the user disabled for it, and those they hold no privilege on.
+    hidden: Vec<String>,
 }
 
 impl Toolbox {
     pub fn new(mode: AccessMode, config: Option<DriverConfig>, tunnels: Arc<Tunnels>, schemas: Arc<Schemas>) -> Self {
         Self {
             tools: AgentTool::for_mode(mode),
-            config,
             tunnels,
             schemas,
             browser: None,
@@ -609,7 +613,65 @@ impl Toolbox {
             export_settings: ExportSettings::default(),
             user_id: None,
             max_rows: AgentSettings::default().max_rows,
+            access: TableAccess::unrestricted(),
+            hidden: config
+                .as_ref()
+                .and_then(|config| config.disabled_tables.as_deref().cloned())
+                .unwrap_or_default(),
+            config,
         }
+    }
+
+    /// The tools of the agent of a user, who never does more than the user may: a table they hold no privilege on is
+    /// out of its sight, each query is checked against their privileges, and the exports and the mails need theirs.
+    pub fn with_access(mut self, access: TableAccess) -> Self {
+        let privileges = &access.privileges;
+
+        if !privileges.allows_somewhere(Privilege::Export) {
+            self.tools.retain(|tool| *tool != AgentTool::ExportDatabase);
+        }
+
+        if !privileges.allows_on_project(Privilege::SendMail) {
+            self.tools
+                .retain(|tool| !matches!(tool, AgentTool::SendMail | AgentTool::ManageMailRecipients));
+        }
+
+        self.access = access;
+
+        self
+    }
+
+    /// Open the connection before a call of a user whose privileges hide some tables: only the schema names them.
+    async fn reach(&mut self) {
+        if !self.access.privileges.unrestricted && self.config.is_some() {
+            let _ = self.browser().await;
+        }
+    }
+
+    fn find_hidden(&mut self) {
+        let mut hidden = self
+            .config
+            .as_ref()
+            .and_then(|config| config.disabled_tables.as_deref().cloned())
+            .unwrap_or_default();
+
+        if let Some(browser) = &self.browser {
+            hidden.extend(browser.out_of_reach().iter().cloned());
+        }
+
+        self.hidden = hidden;
+    }
+
+    /// Refuse a query the privileges of the user do not allow, in English for the model.
+    async fn assert_privileges(&mut self, sql: &str) -> Result<(), String> {
+        if self.access.privileges.unrestricted {
+            return Ok(());
+        }
+
+        self.browser()
+            .await?
+            .assert_query_allowed(sql)
+            .map_err(|denial| denial.english())
     }
 
     /// Only these tools of the mode, for a short task of the agent outside the chat.
@@ -672,6 +734,8 @@ impl Toolbox {
     pub async fn approval(&mut self, name: &str, arguments: &Value) -> Option<String> {
         let arguments = parsed(arguments);
 
+        self.reach().await;
+
         match AgentTool::named(name).filter(|tool| self.tools.contains(tool))? {
             AgentTool::WriteQuery => {
                 let sql = arguments["query"].as_str().unwrap_or_default().trim();
@@ -680,6 +744,7 @@ impl Toolbox {
 
                 guards::assert_writable(&query, driver).ok()?;
                 guards::assert_query_allowed(sql, self.hidden_tables()).ok()?;
+                self.assert_privileges(sql).await.ok()?;
 
                 guards::approval_reason(&query, driver).map(|reason| reason.to_string())
             }
@@ -687,6 +752,7 @@ impl Toolbox {
                 let table = arguments["table"].as_str().unwrap_or_default();
 
                 guards::assert_table_allowed(table, self.hidden_tables()).ok()?;
+                self.access.require(Privilege::Insert, Some(table)).ok()?;
                 self.schema().await.ok()?.table(table)?;
 
                 Some(json!({ "key": "ai.approvals.form_input", "params": {} }).to_string())
@@ -706,12 +772,9 @@ impl Toolbox {
         }
     }
 
-    /// The tables the user disabled for the agent in the settings of the project.
+    /// The tables the user disabled for the agent in the settings of the project, and those they hold no privilege on.
     fn hidden_tables(&self) -> &[String] {
-        self.config
-            .as_ref()
-            .and_then(|config| config.disabled_tables.as_deref())
-            .map_or(&[], Vec::as_slice)
+        &self.hidden
     }
 
     fn driver(&self) -> Result<Driver, String> {
@@ -726,6 +789,8 @@ impl Toolbox {
     /// [`Self::call`], for the call of the given id: a CreateRecord call reads the values the user submitted for it.
     pub async fn call_with_id(&mut self, call_id: &str, name: &str, arguments: &Value) -> String {
         let arguments = parsed(arguments);
+
+        self.reach().await;
 
         let answer = match AgentTool::named(name).filter(|tool| self.tools.contains(tool)) {
             Some(AgentTool::ReadQuery) => self.read_query(&arguments).await,
@@ -766,11 +831,12 @@ impl Toolbox {
     async fn browser(&mut self) -> Result<&mut Browser, String> {
         if self.browser.is_none() {
             let config = self.config.as_ref().ok_or(NO_DATABASE)?;
-            let browser = Browser::open(config, &self.tunnels, &self.schemas, true)
+            let browser = Browser::open_as(config, self.access.clone(), &self.tunnels, &self.schemas, true)
                 .await
                 .map_err(|error| error.to_string())?;
 
             self.browser = Some(browser);
+            self.find_hidden();
         }
 
         Ok(self.browser.as_mut().expect("the browser was just opened"))
@@ -840,6 +906,7 @@ impl Toolbox {
 
         guards::assert_read_only(&query, self.driver()?)?;
         guards::assert_query_allowed(sql, self.hidden_tables())?;
+        self.assert_privileges(sql).await?;
 
         let max_rows = self.max_rows;
         let browser = self.browser().await?;
@@ -867,6 +934,7 @@ impl Toolbox {
 
         guards::assert_writable(&query, driver)?;
         guards::assert_query_allowed(sql, self.hidden_tables())?;
+        self.assert_privileges(sql).await?;
 
         let changes_structure = guards::statement(&query, driver).is_none_or(|statement| {
             !matches!(
@@ -894,6 +962,8 @@ impl Toolbox {
             let _ = browser.refresh(config, &schemas).await;
         }
 
+        self.find_hidden();
+
         Ok("Query run successfully.".to_owned())
     }
 
@@ -902,6 +972,9 @@ impl Toolbox {
         let name = arguments["table"].as_str().unwrap_or_default();
 
         guards::assert_table_allowed(name, self.hidden_tables())?;
+        self.access
+            .require(Privilege::Insert, Some(name))
+            .map_err(|denial| denial.english())?;
 
         let schema = self.schema().await?;
         let table = schema
@@ -1124,9 +1197,12 @@ impl Toolbox {
                 ));
             }
 
-            let hidden_tables = self.hidden_tables().to_vec();
-            let query = SelectQuery::of(arguments, &hidden_tables, settings.driver)?;
-            let database = &mut self.browser().await.map_err(ArtifactError::Text)?.database;
+            let query = self.select_query(arguments).await?;
+            let browser = self.browser().await.map_err(ArtifactError::Text)?;
+
+            browser.require_on_query(Privilege::Export, arguments["query"].as_str().unwrap_or_default())?;
+
+            let database = &mut browser.database;
             let (exported, rows) = exports::export_query(database, &query, compression, &destination, &database_name)
                 .await
                 .map_err(ArtifactError::Text)?;
@@ -1145,6 +1221,11 @@ impl Toolbox {
         let format = format.unwrap_or(self.export_settings.format);
         let schema = self.schema().await.map_err(ArtifactError::Text)?;
         let selected = exports::select(&schema, &only_tables, self.hidden_tables()).map_err(ArtifactError::Text)?;
+
+        for selected in &selected {
+            self.access.require(Privilege::Export, Some(&selected.table.name))?;
+        }
+
         let mut database = Database::open(&settings, &self.tunnels, false)
             .await
             .map_err(|error| ArtifactError::Text(error.to_string()))?;
@@ -1244,9 +1325,17 @@ impl Toolbox {
         Ok(json!(tables).to_string())
     }
 
-    async fn show_query_results(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
+    /// The SELECT of the arguments of a call, refused when it reaches a hidden table or the privileges of the user do
+    /// not allow it.
+    async fn select_query(&mut self, arguments: &Value) -> Result<SelectQuery, ArtifactError> {
         let hidden_tables = self.hidden_tables().to_vec();
         let query = SelectQuery::of(arguments, &hidden_tables, self.driver().map_err(ArtifactError::Text)?)?;
+
+        query.allowed_by(self.browser().await.map_err(ArtifactError::Text)?)
+    }
+
+    async fn show_query_results(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
+        let query = self.select_query(arguments).await?;
         let database = &mut self.browser().await.map_err(ArtifactError::Text)?.database;
 
         Ok(json!({
@@ -1259,7 +1348,6 @@ impl Toolbox {
     /// Check every card before the page computes their values: their number, their label, their currency, and that
     /// their query is a SELECT the agent may run.
     async fn show_kpis(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
-        let hidden_tables = self.hidden_tables().to_vec();
         let kpis = artifacts::kpis_of(arguments);
 
         if kpis.is_empty() || kpis.len() > artifacts::MAX_KPIS {
@@ -1285,7 +1373,7 @@ impl Toolbox {
                 )));
             }
 
-            SelectQuery::of(kpi, &hidden_tables, self.driver().map_err(ArtifactError::Text)?)?;
+            self.select_query(kpi).await?;
             labels.push(label.to_owned());
         }
 
@@ -1293,8 +1381,7 @@ impl Toolbox {
     }
 
     async fn show_chart(&mut self, arguments: &Value) -> Result<Value, ArtifactError> {
-        let hidden_tables = self.hidden_tables().to_vec();
-        let query = SelectQuery::of(arguments, &hidden_tables, self.driver().map_err(ArtifactError::Text)?)?;
+        let query = self.select_query(arguments).await?;
         let chart_type = arguments["chartType"].as_str().unwrap_or_default();
         let x_column = arguments["xColumn"].as_str().unwrap_or_default();
         let y_columns: Vec<&str> = match &arguments["yColumns"] {

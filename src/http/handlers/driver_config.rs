@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::db::DatabaseManager;
 use laravel::http::Json;
@@ -9,11 +10,10 @@ use laravel::validation::{Rule, Rules, ValidatesRequest, invalid};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{ConnectionError, ConnectionSettings, Driver, DriverConfig, Project};
+use crate::models::{ConnectionError, ConnectionSettings, Driver, DriverConfig, Project, ProjectPolicy, User};
 use crate::ssh::{SshAuth, SshSettings, Tunnels};
 
-/// The connection typed in a project's form, the fields of a server left out for a SQLite file. Every user may submit
-/// it until the privileges arrive.
+/// The connection typed in a project's form, the fields of a server left out for a SQLite file.
 ///
 /// The form of a saved connection names its project in `from_id`: the page never receives the secrets, so a password
 /// left empty keeps the saved one, as long as it still goes to the same server.
@@ -81,15 +81,20 @@ impl ConnectionInput {
         }
     }
 
-    /// The settings to connect with, the secrets left empty taken from the project named by `from_id`.
-    pub async fn settings(&self) -> laravel::Result<ConnectionSettings> {
-        let saved = match self.from_id.as_deref().and_then(|id| id.parse::<Ulid>().ok()) {
-            Some(project_id) => DriverConfig::query()
-                .filter(DriverConfig::project_id.eq(project_id))
+    /// The settings to connect with, the secrets left empty taken from the project named by `from_id`, when the user
+    /// manages it: the secrets of another project are not theirs to use.
+    pub async fn settings(&self, user: &User) -> laravel::Result<ConnectionSettings> {
+        let project = match self.from_id.as_deref().and_then(|id| id.parse::<Ulid>().ok()) {
+            Some(project_id) => Project::find(project_id).await?,
+            None => None,
+        };
+        let saved = match project {
+            Some(project) if user.can(ProjectPolicy::update, &project).await? => DriverConfig::query()
+                .filter(DriverConfig::project_id.eq(project.id))
                 .first()
                 .await?
                 .map(|config| config.settings()),
-            None => None,
+            _ => None,
         };
 
         self.settings_keeping(saved.as_ref())
@@ -269,11 +274,12 @@ pub async fn test_saved(
 
 /// Reach the database of the form without saving anything: its failure is an answer, not a validation error.
 pub async fn test_connection(
+    Authenticated(user): Authenticated<User>,
     database: Inject<DatabaseManager>,
     tunnels: Inject<Tunnels>,
     input: Valid<ConnectionInput>,
 ) -> laravel::Result<Json<ConnectionTestResult>> {
-    let settings = input.settings().await?;
+    let settings = input.settings(&user).await?;
 
     // A database to create only needs its server to answer.
     let (tested, will_create_database) = match input.creates_database() {

@@ -21,7 +21,8 @@ import {
 import { useCommandModal } from '@/hooks/use-command-modal';
 import { useLocale } from '@/hooks/use-locale';
 import { useCreateProject } from '@/hooks/use-project-modal';
-import { useProjectSettingsDialog } from '@/hooks/use-project-settings-modal';
+import { usePrivileges } from '@/hooks/use-privileges';
+import { useProjectSettingsDialog, useProjectSettingsNavItems } from '@/hooks/use-project-settings-modal';
 import { useProjectNavigation } from '@/hooks/use-project-navigation';
 import type { Locale } from '@/hooks/use-locale';
 import { documentationUrl } from '@/lib/links';
@@ -96,25 +97,39 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     const projectPages = useProjectNavigation();
     const { toggle: toggleCommands } = useCommandModal();
     const { open: openProjectSettings } = useProjectSettingsDialog();
+    const projectSettingsPages = useProjectSettingsNavItems();
     const { locale } = useLocale();
     const { t } = useLaravelReactI18n();
+    const canCreateProject = usePrivileges().can('create_project');
+    const hasProjectSettings = projectSettingsPages.length > 0;
 
     const menuItems = React.useMemo<SidebarMenuItemType[]>(
         () => [
-            {
-                label: t('projects.menu.new'),
-                icon: FolderPlusIcon,
-                separator: true,
-                onClick: createProject,
-            },
-            ...projectPages.map((page, index) => ({ ...page, separator: index === projectPages.length - 1 })),
-            {
-                label: t('projects.menu.settings'),
-                icon: FolderCogIcon,
-                onClick: () => openProjectSettings(),
-            },
+            ...(canCreateProject
+                ? [
+                      {
+                          label: t('projects.menu.new'),
+                          icon: FolderPlusIcon,
+                          separator: true,
+                          onClick: createProject,
+                      },
+                  ]
+                : []),
+            ...projectPages.map((page, index) => ({
+                ...page,
+                separator: index === projectPages.length - 1 && hasProjectSettings,
+            })),
+            ...(hasProjectSettings
+                ? [
+                      {
+                          label: t('projects.menu.settings'),
+                          icon: FolderCogIcon,
+                          onClick: () => openProjectSettings(),
+                      },
+                  ]
+                : []),
         ],
-        [createProject, openProjectSettings, projectPages, t],
+        [canCreateProject, createProject, hasProjectSettings, openProjectSettings, projectPages, t],
     );
 
     return (

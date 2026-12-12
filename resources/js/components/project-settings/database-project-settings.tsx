@@ -9,18 +9,20 @@ import Button from '@/components/form/button';
 import type { DriverConfigFormProps } from '@/components/project/driver-config-form';
 import DriverConfigForm from '@/components/project/driver-config-form';
 import { Muted } from '@/components/typograpfy/typography';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { useProjectModal } from '@/hooks/use-project-modal';
 import { useProjectSettingsDialog } from '@/hooks/use-project-settings-modal';
 import type { Project } from '@/types/models/project';
 
 /**
  * The connection to the database of the project, saved only once the database answers: its secrets left empty stay
- * the saved ones. The database may also be cloned into a new project.
+ * the saved ones. The database may also be cloned into a new project, by who holds CLONE on it.
  */
 export default function DatabaseProjectSettings() {
     const { t } = useLaravelReactI18n();
     const { project } = usePage<{ project: Project }>().props;
     const { cloneProject } = useProjectModal();
+    const canClone = usePrivileges().canOnProject('clone');
     const { close } = useProjectSettingsDialog();
 
     const formRef = useRef<DriverConfigFormProps>(null);
@@ -67,17 +69,19 @@ export default function DatabaseProjectSettings() {
                     </div>
                 </div>
             </CardFrame>
-            <CardFrame>
-                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                    <div>
-                        <p className="text-sm font-medium">{t('projects.settings.cloning.title')}</p>
-                        <Muted className="text-xs">{t('projects.settings.cloning.description')}</Muted>
+            {canClone && (
+                <CardFrame>
+                    <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                        <div>
+                            <p className="text-sm font-medium">{t('projects.settings.cloning.title')}</p>
+                            <Muted className="text-xs">{t('projects.settings.cloning.description')}</Muted>
+                        </div>
+                        <Button variant="secondary" icon={CopyIcon} disabled={!project.driver_config} onClick={clone}>
+                            {t('projects.settings.cloning.action')}
+                        </Button>
                     </div>
-                    <Button variant="secondary" icon={CopyIcon} disabled={!project.driver_config} onClick={clone}>
-                        {t('projects.settings.cloning.action')}
-                    </Button>
-                </div>
-            </CardFrame>
+                </CardFrame>
+            )}
         </div>
     );
 }

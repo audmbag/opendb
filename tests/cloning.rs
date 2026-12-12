@@ -1233,7 +1233,7 @@ async fn a_cancelled_cloning_stops_before_its_next_table(_app: Application) -> l
 
 #[laravel::test]
 async fn the_draft_works_on_its_clone_once_cloned(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = shop(Driver::Sqlite).await?;
     let target = server(Driver::Sqlite, &unique_name("clone"));
     let config = create!(DriverConfig::factory() {
@@ -1300,7 +1300,7 @@ async fn the_draft_works_on_its_clone_once_cloned(app: Application) -> laravel::
 async fn an_open_project_keeps_its_database_and_its_clone_becomes_a_new_project(
     app: Application,
 ) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = shop(Driver::Sqlite).await?;
     let config = create!(DriverConfig::factory() {
         driver_id: Driver::Sqlite,

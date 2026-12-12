@@ -9,6 +9,7 @@ import { initializeSyntaxTheme } from '@/hooks/use-syntax-theme';
 import AppLayout from '@/layouts/app';
 import BlankLayout from '@/layouts/blank-layout';
 import ChatLayout from '@/layouts/chat-layout';
+import { initializeForbiddenRequestToasts } from '@/lib/http-errors';
 import { TranslatorBridge } from '@/lib/i18n';
 
 /**
@@ -53,6 +54,7 @@ void createInertiaApp({
 initializeTheme();
 initializeColorTheme();
 initializeSyntaxTheme();
+initializeForbiddenRequestToasts();
 
 if (import.meta.env.DEV && typeof document !== 'undefined') {
     document.addEventListener('laravel:restarted', (event) => {

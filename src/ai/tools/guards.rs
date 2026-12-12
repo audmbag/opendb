@@ -344,21 +344,29 @@ pub fn assert_query_allowed(sql: &str, hidden_tables: &[String]) -> Result<(), S
         ));
     }
 
-    if SYSTEM_CATALOGS.is_match(sql) {
+    if reads_system_catalog(sql) {
         return Err(message("database.hidden.system_catalog", &[]));
     }
 
-    let executes_text = EXECUTE.captures_iter(sql).any(|captures| captures.get(1).is_none());
-
-    if executes_text || DYNAMIC_SQL.is_match(sql) {
+    if runs_dynamic_sql(sql) {
         return Err(message("database.hidden.dynamic_sql", &[]));
     }
 
     Ok(())
 }
 
+/// Whether the query reads a catalog describing every table, hidden ones included.
+pub fn reads_system_catalog(sql: &str) -> bool {
+    SYSTEM_CATALOGS.is_match(sql)
+}
+
+/// Whether the query runs a query written as text, or names a table without spelling it.
+pub fn runs_dynamic_sql(sql: &str) -> bool {
+    EXECUTE.captures_iter(sql).any(|captures| captures.get(1).is_none()) || DYNAMIC_SQL.is_match(sql)
+}
+
 /// Whether a word of the query spells the table, whatever its case.
-fn cites(sql: &str, table: &str) -> bool {
+pub fn cites(sql: &str, table: &str) -> bool {
     Regex::new(&format!(
         "(?i){NOT_IDENTIFIER}{}{NOT_IDENTIFIER_AFTER}",
         regex::escape(table)

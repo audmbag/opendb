@@ -55,6 +55,7 @@ import { documentationUrl, REPOSITORY_URL } from '@/lib/links';
 import type { DriverConfig } from '@/types/databases';
 import type { APIData } from '@/types/global';
 import type { Project } from '@/types/models/project';
+import { usePrivileges } from '@/hooks/use-privileges';
 
 type PaletteCommand = {
     id: string;
@@ -165,6 +166,8 @@ const ProjectGroup = ({
     const { disconnect } = useProjectDisconnect(project);
     const { open: openProjectSettings } = useProjectSettingsDialog();
     const { cloneProject } = useProjectModal();
+    const { canOnProject } = usePrivileges();
+    const canManageProject = canOnProject('manage_project');
 
     const commands: PaletteCommand[] = [
         ...projectPages.map((page) => ({
@@ -180,25 +183,33 @@ const ProjectGroup = ({
             icon: FolderCogIcon,
             action: () => openProjectSettings(),
         },
-        {
-            id: 'project-clone',
-            label: t('projects.menu.clone'),
-            icon: DatabaseBackupIcon,
-            action: () => cloneProject(project),
-        },
-        {
-            id: 'project-open-folder',
-            label: t('commands.open_folder'),
-            icon: FolderOpenIcon,
-            keywords: [project.path],
-            action: openFolder,
-        },
-        {
-            id: 'project-test-connection',
-            label: t('commands.test_connection'),
-            icon: RefreshCwIcon,
-            action: () => void testSavedConnection(),
-        },
+        ...(canManageProject && canOnProject('clone')
+            ? [
+                  {
+                      id: 'project-clone',
+                      label: t('projects.menu.clone'),
+                      icon: DatabaseBackupIcon,
+                      action: () => cloneProject(project),
+                  },
+              ]
+            : []),
+        ...(canManageProject
+            ? [
+                  {
+                      id: 'project-open-folder',
+                      label: t('commands.open_folder'),
+                      icon: FolderOpenIcon,
+                      keywords: [project.path],
+                      action: openFolder,
+                  },
+                  {
+                      id: 'project-test-connection',
+                      label: t('commands.test_connection'),
+                      icon: RefreshCwIcon,
+                      action: () => void testSavedConnection(),
+                  },
+              ]
+            : []),
         {
             id: 'project-copy-connection',
             label: t('commands.copy_connection'),
@@ -294,6 +305,7 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
     const { open: openProjectSettings } = useProjectSettingsDialog();
     const projectSettingsSections = useProjectSettingsNavItems();
     const createProject = useCreateProject();
+    const canCreateProject = usePrivileges().can('create_project');
     const { appearance, updateAppearance } = useAppearance();
     const { colorTheme, updateColorTheme } = useColorTheme();
     const { locale, updateLocale } = useLocale();
@@ -323,13 +335,17 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
                     keepOpen: true,
                     action: () => showPage('projects'),
                 },
-                {
-                    id: 'new-project',
-                    label: t('commands.new_project'),
-                    icon: FolderPlusIcon,
-                    shortcut: ['Ctrl', 'Shift', 'N'],
-                    action: createProject,
-                },
+                ...(canCreateProject
+                    ? [
+                          {
+                              id: 'new-project',
+                              label: t('commands.new_project'),
+                              icon: FolderPlusIcon,
+                              shortcut: ['Ctrl', 'Shift', 'N'],
+                              action: createProject,
+                          },
+                      ]
+                    : []),
             ],
         },
         {

@@ -98,10 +98,15 @@ pub struct IncomingReference {
 }
 
 /// The tables of the database, with whether the agent may read them.
-pub fn summaries(schema: &DatabaseSchema, disabled_tables: &[String]) -> Vec<TableSummary> {
+pub fn summaries(schema: &DatabaseSchema, disabled_tables: &[String], out_of_reach: &[String]) -> Vec<TableSummary> {
     let mut summaries: Vec<TableSummary> = schema
         .tables
         .iter()
+        .filter(|table| {
+            !out_of_reach
+                .iter()
+                .any(|hidden| hidden.eq_ignore_ascii_case(&table.name))
+        })
         .map(|table| TableSummary {
             name: table.name.clone(),
             columns: table.columns.len(),

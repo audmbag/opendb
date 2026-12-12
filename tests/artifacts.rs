@@ -216,7 +216,7 @@ async fn the_artifact_tools_tell_the_agent_what_is_shown_without_the_values(_app
 
 #[laravel::test]
 async fn the_page_reads_the_rows_of_a_saved_call_a_page_at_a_time_or_as_csv(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation_with_calls(
         &user,
@@ -276,7 +276,7 @@ async fn the_page_reads_the_rows_of_a_saved_call_a_page_at_a_time_or_as_csv(app:
     .await
     .assert_not_found();
     app.get(results)
-        .acting_as(&User::factory().create().await?)
+        .acting_as(&User::factory().root().create().await?)
         .await
         .assert_not_found();
 
@@ -285,7 +285,7 @@ async fn the_page_reads_the_rows_of_a_saved_call_a_page_at_a_time_or_as_csv(app:
 
 #[laravel::test]
 async fn the_cards_and_the_points_of_a_saved_call_are_computed(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation_with_calls(
         &user,
@@ -343,7 +343,7 @@ async fn the_cards_and_the_points_of_a_saved_call_are_computed(app: Application)
 async fn a_table_is_profiled_and_a_row_shown_with_the_relations_the_agent_may_follow(
     app: Application,
 ) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let conversation = conversation_with_calls(
         &user,
@@ -470,7 +470,7 @@ fn items_statements(driver: Driver) -> [&'static str; 2] {
 #[ignore = "needs the MySQL, MariaDB and PostgreSQL servers of the tests"]
 async fn the_artifacts_read_every_engine(app: Application) -> laravel::Result<()> {
     let tunnels = laravel::resolve::<Tunnels>().await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
 
     for driver in [Driver::Mysql, Driver::Mariadb, Driver::Pgsql] {
         let name = format!("opendb_artifacts_{}", laravel::str::ulid().to_string().to_lowercase());

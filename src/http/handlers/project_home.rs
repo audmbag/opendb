@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::ai::answers::Answers;
 use crate::http::handlers::home::{self, ConnectionSummary};
-use crate::models::{DriverConfig, Project, ProjectStatus, User};
+use crate::models::{DriverConfig, Project, ProjectPolicy, ProjectStatus, User};
 use crate::ssh::SshAuth;
 
 /// A project as its pages show it: its connection without its password nor the secrets of its SSH tunnel.
@@ -69,8 +69,8 @@ impl From<&DriverConfig> for ProjectConnection {
 }
 
 /// The home page of a project, where its chat will start. A draft has no page until its connection is saved.
-pub async fn show(project: Project) -> laravel::Result<Page> {
-    let (project, _) = project_page(project).await?;
+pub async fn show(project: Project, Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    let (project, _) = project_page(project, &user).await?;
 
     Ok(inertia::render(
         "projects/conversation/home",
@@ -78,8 +78,9 @@ pub async fn show(project: Project) -> laravel::Result<Page> {
     ))
 }
 
-/// The project as its pages show it, with its saved connection. A draft has no page until its connection is saved.
-pub async fn project_page(project: Project) -> laravel::Result<(ProjectPage, Option<DriverConfig>)> {
+/// The project as its pages show it, with its saved connection: its SSH tunnel only for who manages the project. A
+/// draft has no page until its connection is saved.
+pub async fn project_page(project: Project, user: &User) -> laravel::Result<(ProjectPage, Option<DriverConfig>)> {
     if project.status == ProjectStatus::Draft {
         return Err(laravel::abort(404));
     }
@@ -88,6 +89,16 @@ pub async fn project_page(project: Project) -> laravel::Result<(ProjectPage, Opt
         .filter(DriverConfig::project_id.eq(project.id))
         .first()
         .await?;
+    let manages = user.can(ProjectPolicy::update, &project).await?;
+    let connection = config.as_ref().map(|config| {
+        let mut connection = ProjectConnection::from(config);
+
+        if !manages {
+            connection.ssh = None;
+        }
+
+        connection
+    });
 
     Ok((
         ProjectPage {
@@ -96,7 +107,7 @@ pub async fn project_page(project: Project) -> laravel::Result<(ProjectPage, Opt
             description: project.description,
             path: project.path,
             status: project.status,
-            driver_config: config.as_ref().map(ProjectConnection::from),
+            driver_config: connection,
         },
         config,
     ))

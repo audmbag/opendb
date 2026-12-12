@@ -5,7 +5,7 @@ use laravel::time::{Timestamp, ToSpan};
 
 #[laravel::test]
 async fn every_project_is_listed_the_latest_first_without_the_drafts(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let older = create!(Project::factory() {
         created_at: Timestamp::now() - 48.hours(),
     })
@@ -30,7 +30,7 @@ async fn every_project_is_listed_the_latest_first_without_the_drafts(app: Applic
 
 #[laravel::test]
 async fn the_connection_is_listed_without_its_secrets(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     DriverConfig::factory().create().await?;
 
     app.get("/projects")

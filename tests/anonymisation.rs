@@ -99,7 +99,7 @@ fn column<'a>(proposal: &'a Value, table: &str, column: &str) -> &'a Value {
 
 #[laravel::test]
 async fn the_personal_data_of_the_source_is_recognized(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = shop().await?;
     let config = project_on(&source).await?;
     let response = app
@@ -142,7 +142,7 @@ async fn the_personal_data_of_the_source_is_recognized(app: Application) -> lara
 
 #[laravel::test]
 async fn the_clone_holds_the_anonymised_values(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = shop().await?;
     let target = sqlite("anonymised");
     let config = project_on(&source).await?;
@@ -230,7 +230,7 @@ async fn the_clone_holds_the_anonymised_values(app: Application) -> laravel::Res
 async fn a_transformation_its_column_refuses_stops_the_cloning_before_it_starts(
     app: Application,
 ) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = shop().await?;
     let target = sqlite("refused");
     let config = project_on(&source).await?;
@@ -364,7 +364,7 @@ async fn club() -> laravel::Result<ConnectionSettings> {
 
 #[laravel::test]
 async fn the_remapped_keys_are_renewed_and_the_foreign_keys_follow_them(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = club().await?;
     let target = sqlite("remapped");
     let config = project_on(&source).await?;
@@ -450,7 +450,7 @@ async fn league() -> laravel::Result<ConnectionSettings> {
 
 #[laravel::test]
 async fn the_fake_values_of_a_unique_index_stay_distinct(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = league().await?;
     let target = sqlite("league_clone");
     let config = project_on(&source).await?;
@@ -505,7 +505,7 @@ async fn the_fake_values_of_a_unique_index_stay_distinct(app: Application) -> la
 
 #[laravel::test]
 async fn a_unique_index_that_runs_out_of_fake_values_fails_its_table(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = league().await?;
     let target = sqlite("league_short");
     let config = project_on(&source).await?;
@@ -603,7 +603,7 @@ async fn shelf() -> laravel::Result<ConnectionSettings> {
 async fn the_keys_of_texts_and_their_references_without_foreign_keys_are_remapped(
     app: Application,
 ) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let source = shelf().await?;
     let target = sqlite("shelf_remapped");
     let config = project_on(&source).await?;

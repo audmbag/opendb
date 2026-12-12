@@ -11,6 +11,8 @@ use serde_json::{Value as Json, json};
 
 use crate::ai::tools::english::message;
 use crate::ai::tools::guards;
+use crate::privileges::Privilege;
+use crate::privileges::guard::Denial;
 use crate::tables::rows::{self, InspectedRecord, JsonRow};
 use crate::tables::view::Direction;
 use crate::tables::{Browser, TableError};
@@ -44,6 +46,14 @@ pub enum ArtifactError {
     },
     /// What the database or a guard said, as it said it.
     Text(String),
+    /// The privileges of the user refuse the query.
+    Denied(Denial),
+}
+
+impl From<Denial> for ArtifactError {
+    fn from(denial: Denial) -> Self {
+        Self::Denied(denial)
+    }
 }
 
 impl ArtifactError {
@@ -64,6 +74,7 @@ impl ArtifactError {
                 message(key, &params)
             }
             Self::Text(text) => text.clone(),
+            Self::Denied(denial) => denial.english(),
         }
     }
 
@@ -82,6 +93,7 @@ impl ArtifactError {
                 json!({ "key": key, "params": params }).to_string()
             }
             Self::Text(text) => text.clone(),
+            Self::Denied(denial) => denial.message(),
         }
     }
 }
@@ -101,6 +113,7 @@ impl From<TableError> for ArtifactError {
             }
             TableError::Connection(error) => Self::Text(error.to_string()),
             TableError::Query(reason) => Self::Text(reason),
+            TableError::Denied(denial) => Self::Denied(denial),
         }
     }
 }
@@ -124,7 +137,7 @@ pub async fn results(
     per_page: usize,
     sort: Option<(&str, Direction)>,
 ) -> Result<ResultsPage, ArtifactError> {
-    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?;
+    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?.allowed_by(browser)?;
     let database = &mut browser.database;
 
     Ok(ResultsPage {
@@ -145,7 +158,7 @@ pub async fn csv(
     hidden_tables: &[String],
     sort: Option<(&str, Direction)>,
 ) -> Result<String, ArtifactError> {
-    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?;
+    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?.allowed_by(browser)?;
     let database = &mut browser.database;
     let columns = query.columns(database).await?;
     let rows = query.rows(database, MAX_CSV_ROWS, 0, sort).await?;
@@ -247,7 +260,9 @@ pub async fn kpis(browser: &mut Browser, arguments: &Json, hidden_tables: &[Stri
             error: None,
         };
 
-        let value = match SelectQuery::of(&kpi, hidden_tables, browser.database.driver()) {
+        let value = match SelectQuery::of(&kpi, hidden_tables, browser.database.driver())
+            .and_then(|query| query.allowed_by(browser))
+        {
             Ok(query) => query.rows(&mut browser.database, 2, 0, None).await,
             Err(error) => Err(error),
         };
@@ -278,7 +293,7 @@ pub async fn chart(
     arguments: &Json,
     hidden_tables: &[String],
 ) -> Result<ChartPoints, ArtifactError> {
-    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?;
+    let query = SelectQuery::of(arguments, hidden_tables, browser.database.driver())?.allowed_by(browser)?;
     let mut rows = query.rows(&mut browser.database, MAX_POINTS + 1, 0, None).await?;
     let truncated = rows.len() > MAX_POINTS;
 
@@ -295,10 +310,18 @@ pub fn visible_table<'a>(
 ) -> Result<&'a crate::cloning::schema::TableSchema, ArtifactError> {
     guards::assert_table_allowed(name, hidden_tables).map_err(ArtifactError::Text)?;
 
-    browser
+    if browser.is_out_of_reach(name) {
+        return Err(ArtifactError::TableNotFound(name.to_owned()));
+    }
+
+    let table = browser
         .schema
         .table(name)
-        .ok_or_else(|| ArtifactError::TableNotFound(name.to_owned()))
+        .ok_or_else(|| ArtifactError::TableNotFound(name.to_owned()))?;
+
+    browser.access.require(Privilege::Select, Some(&table.name))?;
+
+    Ok(table)
 }
 
 pub async fn profile(

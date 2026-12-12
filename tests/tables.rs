@@ -57,7 +57,7 @@ async fn shop_config() -> laravel::Result<DriverConfig> {
 
 #[laravel::test]
 async fn the_page_lists_the_tables_and_opens_one(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
 
     app.get(format!("/{}/tables/orders", config.project_id))
@@ -104,7 +104,7 @@ async fn the_page_lists_the_tables_and_opens_one(app: Application) -> laravel::R
 
 #[laravel::test]
 async fn the_rows_are_filtered_sorted_and_read_one_page_at_a_time(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let rows = format!("/{}/tables/orders/rows", config.project_id);
 
@@ -156,7 +156,7 @@ async fn the_rows_are_filtered_sorted_and_read_one_page_at_a_time(app: Applicati
 
 #[laravel::test]
 async fn a_column_the_table_does_not_have_is_refused(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
 
     app.get(format!(
@@ -184,7 +184,7 @@ async fn a_column_the_table_does_not_have_is_refused(app: Application) -> larave
 
 #[laravel::test]
 async fn a_row_comes_with_its_relations(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
 
     app.get(format!(
@@ -230,7 +230,7 @@ async fn a_row_comes_with_its_relations(app: Application) -> laravel::Result<()>
 
 #[laravel::test]
 async fn the_definition_of_a_table_is_the_one_of_its_database(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
 
     app.get(format!("/{}/tables/orders/definition", config.project_id))
@@ -282,7 +282,7 @@ async fn postgres_compares_each_value_with_the_type_of_its_column(app: Applicati
         .await?;
         shop.close().await;
 
-        let user = User::factory().create().await?;
+        let user = User::factory().root().create().await?;
         let config = create!(DriverConfig::factory() {
             driver_id: Driver::Pgsql,
             host: "127.0.0.1",
@@ -370,7 +370,7 @@ async fn postgres_compares_each_value_with_the_type_of_its_column(app: Applicati
 
 #[laravel::test]
 async fn the_changes_of_the_grid_are_previewed_then_applied_together(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let tables = format!("/{}/tables", config.project_id);
     let changes = json!({ "changes": [
@@ -412,7 +412,7 @@ async fn the_changes_of_the_grid_are_previewed_then_applied_together(app: Applic
 
 #[laravel::test]
 async fn a_refused_change_cancels_them_all(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let tables = format!("/{}/tables", config.project_id);
 
@@ -478,7 +478,7 @@ async fn a_refused_change_cancels_them_all(app: Application) -> laravel::Result<
 
 #[laravel::test]
 async fn a_row_is_added_from_the_form_of_the_table(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let config = shop_config().await?;
     let records = format!("/{}/tables/customers/records", config.project_id);
 

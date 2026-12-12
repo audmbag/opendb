@@ -78,7 +78,7 @@ async fn the_agent_adds_replaces_and_removes_the_entries_of_the_memory(_app: App
     assert_eq!(notes(&project).await?, ["Toujours exporter en SQL."]);
 
     let content = MemoryEntry::content(project.id).await?;
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let told = instructions::for_project(&project, None, &user, AccessMode::ReadOnly, None, &content);
     assert!(
         told.ends_with(&format!("#### Current content of the memory\n\n{content}\n")),
@@ -113,7 +113,7 @@ async fn a_full_memory_refuses_a_new_entry(_app: Application) -> laravel::Result
 
 #[laravel::test]
 async fn the_user_edits_the_memory_in_the_settings(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
+    let user = User::factory().root().create().await?;
     let project = Project::factory().create().await?;
     MemoryEntry::sync(project.id, &[(None, "Ancienne note".to_owned())])
         .await

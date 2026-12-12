@@ -1,8 +1,11 @@
-use laravel::auth::{Authenticatable, RememberToken};
+use laravel::auth::{Access, Authenticatable, RememberToken, policy};
 use laravel::hash::{self, PasswordHash};
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::prelude::Session;
 use laravel::time::Timestamp;
+
+use crate::models::ProjectPolicy;
+use crate::privileges::{Privilege, PrivilegeSet};
 
 #[model]
 #[derive(Authenticatable)]
@@ -48,6 +51,52 @@ impl User {
     /// The password changed: whether it is still the default one is checked again.
     pub fn forget_default_password(session: &Session) {
         session.forget(Self::DEFAULT_PASSWORD_KEY);
+    }
+}
+
+/// The users are managed with the CREATE USER privilege, like in MySQL; the root account is only changed by the root,
+/// who may do everything.
+pub struct UserPolicy;
+
+#[policy]
+impl UserPolicy {
+    fn before(user: &User) -> Option<bool> {
+        user.is_root.then_some(true)
+    }
+
+    pub async fn view_any(user: &User) -> laravel::Result<Access> {
+        UserPolicy::manages_users(user).await
+    }
+
+    pub async fn create(user: &User) -> laravel::Result<Access> {
+        UserPolicy::manages_users(user).await
+    }
+
+    pub async fn update(user: &User, account: &User) -> laravel::Result<Access> {
+        if account.is_root {
+            return Ok(ProjectPolicy::allowed(false));
+        }
+
+        UserPolicy::manages_users(user).await
+    }
+
+    /// Nobody deletes the root, nor their own account, which would lock them out.
+    pub async fn delete(user: &User, account: &User) -> laravel::Result<Access> {
+        if account.is_root || account.id == user.id {
+            return Ok(ProjectPolicy::allowed(false));
+        }
+
+        UserPolicy::manages_users(user).await
+    }
+}
+
+impl UserPolicy {
+    async fn manages_users(user: &User) -> laravel::Result<Access> {
+        Ok(ProjectPolicy::allowed(PrivilegeSet::of(user).await?.allows(
+            Privilege::CreateUser,
+            None,
+            None,
+        )))
     }
 }
 

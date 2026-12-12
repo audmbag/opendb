@@ -1,8 +1,12 @@
+use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
 use laravel::db::Json;
 use laravel::model::model;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+
+use crate::models::{ProjectPolicy, User};
+use crate::privileges::{Privilege, PrivilegeSet};
 
 /// The AI providers opendb knows how to talk to, each one through its own protocol. Any other provider is added by the
 /// user and speaks the OpenAI API.
@@ -153,5 +157,19 @@ impl Provider {
             Some(lab) => format!("/assets/providers/{}.svg", lab.id()),
             None => "/assets/providers/custom.svg".to_string(),
         }
+    }
+}
+
+/// The AI providers and their API keys are shared by every user: only who holds MANAGE PROVIDERS may change them.
+pub struct ProviderPolicy;
+
+#[policy]
+impl ProviderPolicy {
+    pub async fn manage(user: &User) -> laravel::Result<Access> {
+        Ok(ProjectPolicy::allowed(PrivilegeSet::of(user).await?.allows(
+            Privilege::ManageProviders,
+            None,
+            None,
+        )))
     }
 }

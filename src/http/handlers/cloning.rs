@@ -110,7 +110,7 @@ pub async fn store(
         .first_or_fail()
         .await?;
     let source = config.settings();
-    let target = input.target.settings().await?;
+    let target = input.target.settings(&user).await?;
 
     if is_same_database(&source, &target) {
         invalid!(cloningFailed => "requests.cloning.same_database");

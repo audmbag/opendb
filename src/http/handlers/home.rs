@@ -5,21 +5,22 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::models::{ConnectionLocation, Driver, DriverConfig, Project, ProjectStatus, User};
+use crate::privileges::{Privilege, PrivilegeSet};
 
 const RECENT_PROJECTS: u64 = 4;
 
 #[laravel::auth::page(home)]
 pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
-    let user = user.clone();
+    let privileges = PrivilegeSet::of(&user).await?;
 
     let project_count = Project::query()
         .filter(Project::is_not_draft())
-        .scope(|query| Project::accessible_by(query, &user))
+        .scope(|query| Project::accessible_by(query, &privileges))
         .count()
         .await?;
 
     let recent_projects = if project_count > 0 {
-        inertia::defer(async move || recent_projects(&user).await)
+        inertia::defer(async move || recent_projects(&privileges).await)
     } else {
         inertia::Prop::value(Vec::<RecentProject>::new())
     };
@@ -33,17 +34,24 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
     ))
 }
 
-async fn recent_projects(user: &User) -> laravel::Result<Vec<RecentProject>> {
+async fn recent_projects(privileges: &PrivilegeSet) -> laravel::Result<Vec<RecentProject>> {
     let projects = Project::query()
         .filter(Project::is_not_draft())
-        .scope(|query| Project::accessible_by(query, user))
+        .scope(|query| Project::accessible_by(query, privileges))
         .with(Project::driver_config)
         .order_by(Project::created_at.desc())
         .limit(RECENT_PROJECTS)
         .get()
         .await?;
 
-    Ok(projects.into_iter().map(RecentProject::from).collect())
+    Ok(projects
+        .into_iter()
+        .map(|project| {
+            let can_manage = privileges.allows(Privilege::ManageProject, Some(&project.key()), None);
+
+            RecentProject::of(project, can_manage)
+        })
+        .collect())
 }
 
 /// A project as the list of the home page shows it, without the secrets of its connection.
@@ -57,7 +65,7 @@ struct RecentProject {
     created_at: Timestamp,
     updated_at: Timestamp,
     driver_config: Option<ConnectionSummary>,
-    /// Whether the user may delete the project: every user, until the privileges arrive.
+    /// Whether the user may delete the project.
     can_manage: bool,
 }
 
@@ -79,8 +87,8 @@ struct DriverSummary {
     icon: String,
 }
 
-impl From<Project> for RecentProject {
-    fn from(project: Project) -> Self {
+impl RecentProject {
+    fn of(project: Project, can_manage: bool) -> Self {
         let driver_config = project.driver_config.as_ref().map(ConnectionSummary::from);
 
         RecentProject {
@@ -92,7 +100,7 @@ impl From<Project> for RecentProject {
             created_at: project.created_at,
             updated_at: project.updated_at,
             driver_config,
-            can_manage: true,
+            can_manage,
         }
     }
 }

@@ -28,9 +28,10 @@ use crate::ai::{instructions, title};
 use crate::exports::settings::ExportSettings;
 use crate::http::handlers::project_home::project_page;
 use crate::models::{
-    Conversation, ConversationMessage, DriverConfig, MemoryEntry, MessagePart, MessageStatus, Project, ProjectStatus,
-    Provider, Role, ToolState, User,
+    Conversation, ConversationMessage, DriverConfig, MemoryEntry, MessagePart, MessageStatus, Project, ProjectPolicy,
+    ProjectStatus, Provider, Role, ToolState, User,
 };
+use crate::privileges::TableAccess;
 use crate::ssh::Tunnels;
 use crate::tables::Schemas;
 
@@ -129,7 +130,7 @@ pub async fn page(
         return Err(laravel::abort(404));
     }
 
-    let (project, _) = project_page(project).await?;
+    let (project, _) = project_page(project, &user).await?;
     let messages: Vec<Value> = conversation.messages().await?.iter().map(ui_message).collect();
 
     Ok(inertia::render(
@@ -325,7 +326,12 @@ pub async fn chat(
     };
 
     let settings = AgentSettings::of(&user);
-    let access_mode = input.access_mode.unwrap_or_default();
+    // The agent never writes for a user who could not write themselves.
+    let access_mode = match input.access_mode.unwrap_or_default() {
+        AccessMode::ReadWrite if !user.can(ProjectPolicy::write_with_agent, &project).await? => AccessMode::ReadOnly,
+        access_mode => access_mode,
+    };
+    let access = TableAccess::of(&user, &project.key()).await?;
     let turn = Turn {
         instructions: instructions::for_project(
             &project,
@@ -340,7 +346,8 @@ pub async fn chat(
             .in_project(project.id)
             .with_files(&project.path, user.id)
             .with_export_settings(ExportSettings::of(&user))
-            .with_max_rows(settings.max_rows),
+            .with_max_rows(settings.max_rows)
+            .with_access(access),
         conversation,
         provider,
         model: input.model,
