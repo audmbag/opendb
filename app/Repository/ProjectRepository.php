@@ -19,8 +19,18 @@ readonly class ProjectRepository
         protected User $user
     ) {}
 
+    /**
+     * A draft the user left in the creation wizard gives its name back to the project the user starts again.
+     */
     public function storeInfo(mixed $data): Project
     {
+        $this->user->projects()
+            ->where('status', ProjectStatusEnum::DRAFT)
+            ->where('name', $data['name'])
+            ->when($data['id'] ?? false, fn ($query, string $id) => $query->whereKeyNot($id))
+            ->get()
+            ->each(fn (Project $draft) => $this->delete($draft));
+
         if ($data['id'] ?? false) {
             return $this->update(Project::findOrFail($data['id']), $data);
         }

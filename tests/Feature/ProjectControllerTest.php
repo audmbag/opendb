@@ -83,6 +83,37 @@ it('creates a project for the user who holds CREATE PROJECT', function () {
     expect($user->projects()->sole()->name)->toBe('Boutique');
 });
 
+it('gives the name of a draft left in the creation wizard back to the project the user starts again', function () {
+    $user = User::factory()->withPrivileges(PrivilegeEnum::CreateProject)->create();
+    $draft = Project::factory()->for($user)->draft()->create(['name' => 'Boutique']);
+
+    $this->actingAs($user)->postJson('/projects/store-infos', [
+        'name' => 'Boutique',
+        'description' => 'Une description',
+        'path' => sys_get_temp_dir(),
+    ])->assertOk();
+
+    expect(Project::find($draft->id))->toBeNull()
+        ->and($user->projects()->sole()->name)->toBe('Boutique');
+});
+
+it('keeps the name of an active project or of the draft of another user taken', function (bool $draft, bool $sameUser) {
+    $user = User::factory()->withPrivileges(PrivilegeEnum::CreateProject)->create();
+    $factory = Project::factory()->for($sameUser ? $user : User::factory());
+    $taken = ($draft ? $factory->draft() : $factory)->create(['name' => 'Boutique']);
+
+    $this->actingAs($user)->postJson('/projects/store-infos', [
+        'name' => 'Boutique',
+        'description' => 'Une description',
+        'path' => sys_get_temp_dir(),
+    ])->assertJsonValidationErrors('name');
+
+    expect($taken->fresh())->not->toBeNull();
+})->with([
+    'active project of the user' => [false, true],
+    'draft of another user' => [true, false],
+]);
+
 it('saves the connection of a new project without reading its tables, read by the next step', function () {
     $user = User::factory()->create();
     $project = Project::factory()->for($user)->create();
