@@ -35,6 +35,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useValueAsRef } from '@/hooks/use-value-as-ref';
+import { translateMessage } from '@/lib/i18n';
 import { trackEditorRun } from '@/lib/project-activity';
 import { formatSql, parameterNames, riskyStatements, statementAt, uppercaseSqlKeywords } from '@/lib/sql';
 import { cn } from '@/lib/utils';
@@ -526,7 +527,7 @@ export default function QueryConsole({
         const answer = await reviewer.ask(reviewUrl, {
             mode,
             sql: statement.text,
-            error: mode === 'fix' ? run?.error?.message : undefined,
+            error: mode === 'fix' && run?.error ? translateMessage(t, run.error.message) : undefined,
         });
 
         setReviewing(null);
@@ -900,7 +901,7 @@ export default function QueryConsole({
                                 <Alert
                                     variant="destructive"
                                     title={t('tables.console.statement_refused', { index: run.error.index })}
-                                    message={run.error.message}
+                                    message={translateMessage(t, run.error.message)}
                                     className="m-3 w-auto"
                                 >
                                     <code className="line-clamp-3 font-mono text-xs break-all opacity-80">

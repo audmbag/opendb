@@ -16,6 +16,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useConversation } from '@/hooks/use-conversation';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { cn } from '@/lib/utils';
 import type { CellValue } from '@/types/agent';
 import type { TableRequestError } from '../api';
@@ -89,6 +90,7 @@ export default function ResultView({ result, context }: Props) {
     const [loadingMore, setLoadingMore] = useState(false);
     const [exhausted, setExhausted] = useState(!result.truncated);
     const { startConversation } = useConversation();
+    const canExport = usePrivileges().canSomewhere('export');
 
     if (result.columns === null) {
         return (
@@ -245,7 +247,7 @@ export default function ResultView({ result, context }: Props) {
                             ))}
                         </DropdownMenuContent>
                     </DropdownMenu>
-                    {context && (
+                    {context && canExport && (
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                                 <Button

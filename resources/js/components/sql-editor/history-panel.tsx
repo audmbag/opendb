@@ -2,6 +2,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { CircleCheckIcon, CircleXIcon, ClipboardCopyIcon, HistoryIcon, SearchIcon, Trash2Icon } from 'lucide-react';
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { translateMessage } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/intl';
 import AlertDialog from '@/components/alert-dialog';
 import { EmptyState } from '@/components/empty-state';
@@ -194,7 +195,9 @@ function HistoryItem({ entry, onInsert }: { entry: HistoryEntry; onInsert: (sql:
                 </span>
                 <SqlSnippet sql={entry.sql} />
                 {entry.error ? (
-                    <span className="line-clamp-2 text-[11px] break-words text-destructive">{entry.error}</span>
+                    <span className="line-clamp-2 text-[11px] break-words text-destructive">
+                        {translateMessage(t, entry.error)}
+                    </span>
                 ) : (
                     <span className="text-[11px] text-muted-foreground tabular-nums">{details.join(' · ')}</span>
                 )}

@@ -174,10 +174,11 @@ pub async fn run(
 
     if let Some(results) = data["results"].as_array_mut() {
         for (result, ran) in results.iter_mut().zip(&console_run.results) {
-            // Read-only, a result is never changed.
+            // Read-only, or without UPDATE on its table, a result is never changed.
             let source = match &ran.columns {
                 Some(columns) if !config.read_only => {
                     source::detect_sql(&browser.schema, &ran.statement, &input.bindings, driver, columns)
+                        .filter(|source| browser.require(Privilege::Update, Some(&source.table)).is_ok())
                 }
                 _ => None,
             };

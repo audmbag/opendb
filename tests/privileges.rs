@@ -472,6 +472,32 @@ async fn the_sql_editor_runs_only_the_statements_the_privileges_allow(app: Appli
 }
 
 #[laravel::test]
+async fn a_result_of_the_sql_editor_is_editable_only_with_update(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open().await?;
+    let read = json!({ "sql": "select id, total from orders" });
+
+    shop.grant(&[Privilege::Select], Some("orders")).await?;
+
+    app.post(shop.url("/sql-editor/run"))
+        .acting_as(&shop.alice)
+        .json(read.clone())
+        .await
+        .assert_ok()
+        .assert_json_path("data.results.0.source", json!(null));
+
+    shop.grant(&[Privilege::Update], Some("orders")).await?;
+
+    app.post(shop.url("/sql-editor/run"))
+        .acting_as(&shop.alice)
+        .json(read)
+        .await
+        .assert_ok()
+        .assert_json_path("data.results.0.source.table", "orders");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_ssh_tunnel_is_shown_only_to_who_manages_the_project(app: Application) -> laravel::Result<()> {
     let shop = Shop::open().await?;
 
