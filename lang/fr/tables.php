@@ -339,6 +339,7 @@ return [
         'close_panel' => 'Fermer le panneau',
     ],
     'filters' => [
+        'title' => 'Filtres',
         'or' => 'ou',
         'and' => 'et',
         'operators' => [

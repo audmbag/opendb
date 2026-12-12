@@ -838,7 +838,7 @@ export default function Workspace({
                                 disabled={!structure}
                             >
                                 <FilterIcon />
-                                Filtres
+                                {t('tables.filters.title')}
                                 {activeFilters > 0 && (
                                     <span className="tabular-nums">
                                         {activeFilters}
