@@ -910,6 +910,9 @@ export default function QueryConsole({
                                     {run.results.length > 0 && (
                                         <p className="text-xs opacity-80">{t('tables.console.previous_ran')}</p>
                                     )}
+                                    {run.results.length === 0 && run.error.index > 1 && (
+                                        <p className="text-xs opacity-80">{t('tables.console.none_ran')}</p>
+                                    )}
                                     {reviewUrl && (
                                         <Button
                                             size="sm"

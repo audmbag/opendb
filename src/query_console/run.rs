@@ -119,7 +119,8 @@ impl From<sqlx::Error> for RunError {
     }
 }
 
-/// Run the statements of the script, one after the other until one fails.
+/// Run the statements of the script, one after the other until one fails. Every statement is checked before the first
+/// runs, so a statement the user may not run stops the script before anything changed.
 ///
 /// # Errors
 ///
@@ -129,6 +130,23 @@ pub async fn run(browser: &mut Browser, sql: &str, options: &RunOptions, limit: 
 
     if statements.is_empty() {
         return Err(RunError::Empty);
+    }
+
+    for (index, text) in statements.iter().enumerate() {
+        let Err(message) = check_statement(browser, text, options) else {
+            continue;
+        };
+
+        return Ok(ConsoleRun {
+            results: Vec::new(),
+            error: Some(StatementFailure {
+                index: index + 1,
+                statement: text.clone(),
+                message,
+            }),
+            transaction: None,
+            schema_changed: false,
+        });
     }
 
     // Read-only, nothing is kept either: the guard is not the only protection.
@@ -152,9 +170,11 @@ pub async fn run(browser: &mut Browser, sql: &str, options: &RunOptions, limit: 
     let mut schema_changed = false;
 
     for (index, text) in statements.iter().enumerate() {
-        let ran = match browser.assert_query_allowed(text) {
-            Ok(()) => run_statement(&mut browser.database, text, options, limit).await,
-            Err(denial) => Err(denial.message()),
+        let ran = match check_statement(browser, text, options) {
+            Ok(query) => execute(&mut browser.database, text, &query, limit)
+                .await
+                .map_err(|error| statement::error_message(&error)),
+            Err(message) => Err(message),
         };
 
         match ran {
@@ -248,13 +268,11 @@ fn every_parameter(text: &str) -> Bindings {
         .collect()
 }
 
-/// Run one statement after the guards of the console, and give what it gave, or why it failed.
-async fn run_statement(
-    database: &mut Database,
-    text: &str,
-    options: &RunOptions,
-    limit: usize,
-) -> Result<StatementResult, String> {
+/// The statement with the values of its parameters, once the guards of the console let it run: the privileges of the
+/// user, the commands kept for the administration, its parameters, and read-only. None of them asks the database.
+fn check_statement(browser: &Browser, text: &str, options: &RunOptions) -> Result<BoundQuery, String> {
+    browser.assert_query_allowed(text).map_err(|denial| denial.message())?;
+
     if let Some(refusal) = admin::refusal(text) {
         return Err(refusal);
     }
@@ -266,13 +284,11 @@ async fn run_statement(
             .to_string()
     })?;
 
-    if options.read_only && guards::assert_read_only(&query, database.driver()).is_err() {
+    if options.read_only && guards::assert_read_only(&query, browser.database.driver()).is_err() {
         return Err(json!({ "key": "tables.console.errors.read_only" }).to_string());
     }
 
-    execute(database, text, &query, limit)
-        .await
-        .map_err(|error| statement::error_message(&error))
+    Ok(query)
 }
 
 /// Run the statement and read its first rows, or the number of rows it changed.

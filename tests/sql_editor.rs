@@ -267,7 +267,7 @@ async fn a_read_only_project_runs_only_reads_in_the_editor_and_in_the_console(ap
             .json(json!({ "sql": "select count(*) as count from customers; delete from customers" }))
             .await
             .assert_ok()
-            .assert_json_path("data.results.0.rows", json!([[3]]))
+            .assert_json_path("data.results", json!([]))
             .assert_json_path("data.error.index", 2)
             .assert_json_path_where("data.error.message", |message: String| message.contains("read_only"));
     }

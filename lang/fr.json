@@ -2151,6 +2151,7 @@
     "tables.console.plan": "Plan",
     "tables.console.plan_tooltip": "Le plan d'exécution de la sélection, ou de l'instruction sous le curseur, sans l'exécuter",
     "tables.console.previous_ran": "Les instructions précédentes ont été exécutées, les suivantes non.",
+    "tables.console.none_ran": "Aucune instruction n'a été exécutée.",
     "tables.console.read_only_description": "Seules les lectures sont exécutées, et rien n'est conservé",
     "tables.console.reading": "lecture…",
     "tables.console.recent_queries": "Requêtes récentes",

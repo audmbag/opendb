@@ -463,7 +463,28 @@ async fn the_sql_editor_runs_only_the_statements_the_privileges_allow(app: Appli
         .json(json!({ "sql": "select count(*) as total from orders;\ndelete from orders;" }))
         .await
         .assert_ok()
-        .assert_json_path("data.results.0.rows", json!([[3]]))
+        .assert_json_path("data.results", json!([]))
+        .assert_json_path("data.error.index", 2);
+
+    assert_eq!(shop.orders().await?, 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_script_of_the_console_runs_nothing_when_one_of_its_statements_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let shop = Shop::open().await?;
+
+    shop.grant(&[Privilege::Select, Privilege::Insert], Some("orders")).await?;
+
+    app.post(shop.url("/database/query"))
+        .acting_as(&shop.alice)
+        .json(json!({ "sql": "insert into orders (id, total) values (4, 40);\ndrop table orders;" }))
+        .await
+        .assert_ok()
+        .assert_json_path("data.results", json!([]))
         .assert_json_path("data.error.index", 2);
 
     assert_eq!(shop.orders().await?, 3);

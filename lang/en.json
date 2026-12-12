@@ -2151,6 +2151,7 @@
     "tables.console.plan": "Plan",
     "tables.console.plan_tooltip": "The execution plan of the selection, or of the statement under the cursor, without running it",
     "tables.console.previous_ran": "The previous statements were run, the next ones were not.",
+    "tables.console.none_ran": "No statement was run.",
     "tables.console.read_only_description": "Only reads are run, and nothing is kept",
     "tables.console.reading": "reading…",
     "tables.console.recent_queries": "Recent queries",
