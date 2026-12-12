@@ -61,7 +61,7 @@ that your access to this table is disabled and suggest making it accessible in t
 AI agent access). Answer with the other tables only if it is useful and without claiming the answer is complete.";
 
 /// The English name of a language of the interface, `en` for any other.
-fn language_name(locale: Option<&str>) -> &'static str {
+pub fn language_name(locale: Option<&str>) -> &'static str {
     match locale.map(|locale| locale.get(..2).unwrap_or(locale)) {
         Some("fr") => "French",
         _ => "English",

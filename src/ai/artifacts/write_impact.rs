@@ -43,7 +43,7 @@ pub async fn affected_rows(
 /// Whether everything the statement changes can be rolled back. PostgreSQL and SQLite roll back all of it. MySQL only
 /// rolls back the tables of an engine with transactions, InnoDB: every table the statement names must be one, in the
 /// database of the project, and none may have a trigger, which could write elsewhere.
-async fn rolls_back(browser: &mut Browser, statement: &Statement) -> Result<bool, ArtifactError> {
+pub(crate) async fn rolls_back(browser: &mut Browser, statement: &Statement) -> Result<bool, ArtifactError> {
     if !matches!(browser.database.driver(), Driver::Mysql | Driver::Mariadb) {
         return Ok(true);
     }

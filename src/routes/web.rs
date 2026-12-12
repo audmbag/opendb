@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
     file_tree, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
-    project_memory, project_settings, providers, session, settings, tables, tool_forms,
+    project_memory, project_settings, providers, query_console, session, settings, sql_editor, tables, tool_forms,
 };
 
 pub fn routes(route: &mut Router) {
@@ -134,6 +134,39 @@ pub fn routes(route: &mut Router) {
             route.post("/tables/{table}/records", tables::store_record);
             route.post("/tables/{table}/changes/preview", tables::preview_changes);
             route.post("/tables/{table}/changes", tables::apply_changes);
+            // A script runs as long as its statements: it goes on until the database ends it, or the user stops it.
+            route
+                .post("/database/query", query_console::run)
+                .middleware(Timeout::none());
+            route
+                .post("/database/query/write", query_console::write)
+                .middleware(Timeout::none());
+
+            route.prefix("/sql-editor").group(|route| {
+                route.get("/", sql_editor::index);
+                route.post("/run", sql_editor::run).middleware(Timeout::none());
+                route.post("/export", sql_editor::export).middleware(Timeout::none());
+                route.post("/explain", sql_editor::explain);
+                route.post("/rows", sql_editor::rows).middleware(Timeout::none());
+                route.post("/cancel", sql_editor::cancel);
+                route.put("/read-only", sql_editor::read_only);
+                route.post("/review", sql_editor::review).middleware(Timeout::none());
+                route.get("/history", sql_editor::history);
+                route.delete("/history", sql_editor::clear_history);
+                route.get("/snippets", sql_editor::snippets);
+                route.put("/snippets", sql_editor::update_snippets);
+                // A file or a folder is named by its path in the folder of the editor, whose slashes stay in the URL:
+                // the path ends the URL, and a rename is a PATCH of it.
+                route.get("/files", sql_editor::files);
+                route.post("/files", sql_editor::store_file);
+                route.get("/files/{*file}", sql_editor::show_file);
+                route.put("/files/{*file}", sql_editor::update_file);
+                route.patch("/files/{*file}", sql_editor::rename_file);
+                route.delete("/files/{*file}", sql_editor::destroy_file);
+                route.post("/folders", sql_editor::store_folder);
+                route.patch("/folders/{*folder}", sql_editor::rename_folder);
+                route.delete("/folders/{*folder}", sql_editor::destroy_folder);
+            });
         });
     });
 

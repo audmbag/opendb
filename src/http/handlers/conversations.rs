@@ -89,7 +89,7 @@ pub async fn store(
 
 /// The provider holding the model, which must still be offered in the chat: a model the user has since turned off,
 /// or a provider disconnected, is refused.
-async fn selected_provider(provider: &str, model: &str) -> laravel::Result<Provider> {
+pub(crate) async fn selected_provider(provider: &str, model: &str) -> laravel::Result<Provider> {
     let provider = Provider::find(provider.to_string())
         .await?
         .filter(Provider::is_connected);

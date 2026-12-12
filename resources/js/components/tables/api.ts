@@ -29,7 +29,7 @@ export class TableRequestError extends Error {
  * @throws TableRequestError
  */
 export async function requestTableData<T>(
-    method: 'get' | 'post',
+    method: 'get' | 'post' | 'put' | 'patch' | 'delete',
     url: string,
     options: { data?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
@@ -55,36 +55,42 @@ function toRequestError(error: unknown): TableRequestError {
 
     if (error instanceof Error && 'response' in error) {
         const response = (error as Error & { response: { status: number; data: string } }).response;
-        let body: {
-            message?: string;
-            errors?: Record<string, string[]>;
-        } = {};
 
-        try {
-            body = JSON.parse(response.data);
-        } catch {
-            // An HTML error page: the status is all there is to tell.
-        }
-
-        // The server sends the key of a message with its parameters, or the database's own words. A refused value is
-        // named by its column, the last part of its field: `email`, or `changes.0.values.email`.
-        const translate = (field: string, text: string) =>
-            translateError(trans, /(?:^|\.values\.)([^.]+)$/.exec(field)?.[1] ?? field, text, null) ?? text;
-        const errors = Object.fromEntries(
-            Object.entries(body.errors ?? {}).map(([field, messages]) => [
-                field,
-                messages.map((message) => translate(field, message)),
-            ]),
-        );
-        const message =
-            Object.values(errors)[0]?.[0] ??
-            (body.message ? translate('', body.message) : null) ??
-            (response.status === 404
-                ? trans('tables.errors.table_missing')
-                : trans('tables.errors.status', { status: response.status }));
-
-        return new TableRequestError(message, errors, response.status);
+        return errorOfResponse(response.status, response.data);
     }
 
     return new TableRequestError(trans('tables.errors.unreachable'));
+}
+
+/**
+ * The error of a response of the server: the first message it gives, translated, or else its status.
+ */
+export function errorOfResponse(status: number, data: string): TableRequestError {
+    let body: {
+        message?: string;
+        errors?: Record<string, string[]>;
+    } = {};
+
+    try {
+        body = JSON.parse(data);
+    } catch {
+        // An HTML error page: the status is all there is to tell.
+    }
+
+    // The server sends the key of a message with its parameters, or the database's own words. A refused value is
+    // named by its column, the last part of its field: `email`, or `changes.0.values.email`.
+    const translate = (field: string, text: string) =>
+        translateError(trans, /(?:^|\.values\.)([^.]+)$/.exec(field)?.[1] ?? field, text, null) ?? text;
+    const errors = Object.fromEntries(
+        Object.entries(body.errors ?? {}).map(([field, messages]) => [
+            field,
+            messages.map((message) => translate(field, message)),
+        ]),
+    );
+    const message =
+        Object.values(errors)[0]?.[0] ??
+        (body.message ? translate('', body.message) : null) ??
+        (status === 404 ? trans('tables.errors.table_missing') : trans('tables.errors.status', { status: status }));
+
+    return new TableRequestError(message, errors, status);
 }

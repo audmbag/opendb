@@ -2,6 +2,7 @@
 
 pub mod answers;
 pub mod artifacts;
+pub mod assistant;
 pub mod catalog;
 pub mod failure;
 pub mod instructions;

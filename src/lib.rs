@@ -9,10 +9,12 @@ pub mod http;
 pub mod listeners;
 pub mod mail;
 pub mod models;
+pub mod query_console;
 pub mod query_plan;
 pub mod routes;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
+pub mod sql_editor;
 pub mod ssh;
 pub mod tables;
 pub mod testing;

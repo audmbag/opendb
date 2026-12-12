@@ -10,6 +10,7 @@ import CommandModal from '@/components/modals/command-modal';
 import ProjectSettingsDialog from '@/components/modals/project-settings-modal';
 import SelectFileModal from '@/components/modals/select-file-modal';
 import SettingsDialog from '@/components/modals/settings-modal';
+import ParametersDialog from '@/components/tables/console/parameters-dialog';
 import Toaster from '@/components/toaster';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { CommandModalProvider } from '@/hooks/use-command-modal';
@@ -21,7 +22,7 @@ import type { Project } from '@/types/models/project';
 
 /**
  * The frame of the pages of a project: its sidebar, the bar of its database above the page, the command palette, the
- * settings of the project and the cloning of its database.
+ * settings of the project, the cloning of its database, and the values asked for the parameters of a statement.
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
     const { t } = useLaravelReactI18n();
@@ -59,6 +60,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                             </SidebarInset>
                         </SidebarProvider>
                         <AlertDialog />
+                        <ParametersDialog />
                         <Toaster duration={5000} />
                         <CommandModal />
                         <SettingsDialog />

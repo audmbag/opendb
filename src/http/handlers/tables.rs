@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::http::handlers::project_home::project_page;
+use crate::http::handlers::sql_editor::completion;
 use crate::models::{DriverConfig, Project};
 use crate::ssh::Tunnels;
 use crate::tables::changes::{self, Change, ChangesError, MAX_CHANGES};
@@ -35,7 +36,8 @@ pub struct RecordKey {
 }
 
 /// The Tables page, with the table opened when one is named. Opening it reads the schema of the database again, so
-/// that a table made elsewhere shows up. A database that doesn't answer leaves the list empty, with its reason.
+/// that a table made elsewhere shows up. A database that doesn't answer leaves the list empty, with its reason. The
+/// columns of every table, for the completion of the consoles, are sent once the page is shown.
 pub async fn index(
     project: Project,
     Params(opened): Params<OpenedTable>,
@@ -46,27 +48,30 @@ pub async fn index(
     let config = config.ok_or_else(|| laravel::abort(404))?;
     let disabled_tables = config.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
 
-    let (tables, table_structure, connection_error) = match Browser::open(&config, &tunnels, &schemas, true).await {
-        Ok(browser) => {
-            let tables = structure::summaries(&browser.schema, disabled_tables);
-            let table_structure = match &opened.table {
-                Some(name) => match browser.table(name) {
-                    Ok(table) => Some(structure::structure(&browser.schema, table)),
-                    Err(_) => {
-                        browser.close().await;
+    let (tables, table_structure, schema, connection_error) =
+        match Browser::open(&config, &tunnels, &schemas, true).await {
+            Ok(browser) => {
+                let tables = structure::summaries(&browser.schema, disabled_tables);
+                let table_structure = match &opened.table {
+                    Some(name) => match browser.table(name) {
+                        Ok(table) => Some(structure::structure(&browser.schema, table)),
+                        Err(_) => {
+                            browser.close().await;
 
-                        return Err(laravel::abort(404));
-                    }
-                },
-                None => None,
-            };
+                            return Err(laravel::abort(404));
+                        }
+                    },
+                    None => None,
+                };
 
-            browser.close().await;
+                let schema = browser.schema.clone();
 
-            (tables, table_structure, None)
-        }
-        Err(error) => (Vec::new(), None, Some(error.to_string())),
-    };
+                browser.close().await;
+
+                (tables, table_structure, Some(schema), None)
+            }
+            Err(error) => (Vec::new(), None, None, Some(error.to_string())),
+        };
 
     Ok(inertia::render(
         "projects/tables/index",
@@ -76,6 +81,7 @@ pub async fn index(
             "table" => opened.table,
             "structure" => table_structure,
             "connectionError" => connection_error,
+            "completion" => inertia::defer(async move || completion(schema.as_deref())),
         },
     ))
 }
@@ -348,7 +354,7 @@ async fn browse<T: Serialize>(
 }
 
 /// The data, or the error of the database shaped as a validation error, so that the page shows it where it belongs.
-fn respond<T: Serialize>(result: Result<T, TableError>) -> laravel::Result<Json<Value>> {
+pub(crate) fn respond<T: Serialize>(result: Result<T, TableError>) -> laravel::Result<Json<Value>> {
     let message = |key: &str, params: Value| json!({ "key": key, "params": params }).to_string();
 
     match result {

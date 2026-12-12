@@ -445,12 +445,12 @@ fn castable(name: &str) -> Option<String> {
     (plain && !matches!(name, "UNKNOWN" | "VOID" | "TEXT")).then(|| name.to_owned())
 }
 
-fn sqlite_value(row: &SqliteRow, index: usize) -> Result<Json, sqlx::Error> {
+pub(crate) fn sqlite_value(row: &SqliteRow, index: usize) -> Result<Json, sqlx::Error> {
     decode(row, index, Read::Dynamic).map(json_value)
 }
 
 /// A value of MySQL as the grid shows it: numbers as numbers, dates and times as their text, bytes in hexadecimal.
-fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
+pub(crate) fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
     let raw = row.try_get_raw(index)?;
 
     if raw.is_null() {
@@ -483,7 +483,7 @@ fn mysql_value(row: &MySqlRow, index: usize) -> Result<Json, sqlx::Error> {
 }
 
 /// Bytes as text when they are readable, in hexadecimal otherwise.
-fn readable(bytes: Vec<u8>) -> Json {
+pub(crate) fn readable(bytes: Vec<u8>) -> Json {
     match String::from_utf8(bytes) {
         Ok(text)
             if !text
@@ -499,7 +499,7 @@ fn readable(bytes: Vec<u8>) -> Json {
 
 /// A value of PostgreSQL out of a statement that is not a SELECT, such as EXPLAIN or SHOW, which give text, numbers
 /// and JSON. Another type is named rather than read.
-fn postgres_value(row: &PgRow, index: usize) -> Result<Json, sqlx::Error> {
+pub(crate) fn postgres_value(row: &PgRow, index: usize) -> Result<Json, sqlx::Error> {
     let raw = row.try_get_raw(index)?;
 
     if raw.is_null() {

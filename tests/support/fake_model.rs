@@ -80,7 +80,9 @@ impl FakeModel {
         .await
     }
 
-    /// The bodies of the requests received, the streamed ones only.
+    /// The bodies of the requests received, the streamed ones only. The tasks of the agent outside the chat stream
+    /// nothing, so some tests never read them.
+    #[allow(dead_code)]
     pub fn streamed_requests(&self) -> Vec<Value> {
         self.requests
             .lock()

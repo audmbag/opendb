@@ -84,6 +84,10 @@ type Props = {
     active: boolean;
     focus: TableFocus | null;
     onOpenTable: (table: string, focus?: Omit<TableFocus, 'nonce'>) => void;
+    /**
+     * Opens a console in a new tab, with the statement given.
+     */
+    onOpenConsole: (sql: string) => void;
 };
 
 type Tab = 'data' | 'structure' | 'definition';
@@ -111,6 +115,7 @@ export default function Workspace({
     active,
     focus,
     onOpenTable,
+    onOpenConsole,
 }: Props) {
     const { t, tChoice } = useLaravelReactI18n();
     const [view, setView] = useState<TableView>(initialView);
@@ -441,7 +446,11 @@ export default function Workspace({
                             </Button>
 
                             <div className="ml-auto flex items-center gap-1">
-                                <ViewQueryButton sql={page?.sql ?? null} active={active} />
+                                <ViewQueryButton
+                                    sql={page?.sql ?? null}
+                                    active={active}
+                                    onOpenInConsole={onOpenConsole}
+                                />
                                 <Button
                                     variant="ghost"
                                     size="icon-sm"

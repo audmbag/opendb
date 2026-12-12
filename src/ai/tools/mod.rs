@@ -612,6 +612,13 @@ impl Toolbox {
         }
     }
 
+    /// Only these tools of the mode, for a short task of the agent outside the chat.
+    pub fn only(mut self, tools: &[AgentTool]) -> Self {
+        self.tools.retain(|tool| tools.contains(tool));
+
+        self
+    }
+
     /// The tools giving the model at most this many rows of a query.
     pub fn with_max_rows(mut self, max_rows: usize) -> Self {
         self.max_rows = max_rows;

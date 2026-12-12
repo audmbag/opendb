@@ -2,6 +2,8 @@
 //! does not always send them as the object the tools ask for: what can be understood is read, and the rest is refused
 //! with a message the model can correct itself from.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value};
 
 const INVALID_BINDINGS: &str = "`bindings` must be a JSON object holding the parameters of the query (e.g. {\"id\": 1}), \
@@ -53,6 +55,40 @@ impl BoundQuery {
         sql
     }
 
+    /// A statement the user wrote, whose `:name` parameters take the values given by name, NULL for none. A `?` is no
+    /// parameter: it is an operator of PostgreSQL, and the user names their parameters.
+    ///
+    /// # Errors
+    ///
+    /// The names of the parameters without a value, in the order they first appear.
+    pub fn named(sql: &str, bindings: &HashMap<String, Option<String>>) -> Result<Self, Vec<String>> {
+        let sql = sql.trim().trim_end_matches([';', ' ', '\t', '\r', '\n']).to_owned();
+        let placeholders: Vec<Placeholder> = placeholders(&sql)
+            .into_iter()
+            .filter(|placeholder| placeholder.name.is_some())
+            .collect();
+        let mut missing: Vec<String> = Vec::new();
+        let mut values = Vec::with_capacity(placeholders.len());
+
+        for name in placeholders.iter().filter_map(|placeholder| placeholder.name.as_ref()) {
+            match bindings.get(name) {
+                Some(value) => values.push(value.clone().map_or(Value::Null, Value::String)),
+                None if !missing.contains(name) => missing.push(name.clone()),
+                None => {}
+            }
+        }
+
+        if !missing.is_empty() {
+            return Err(missing);
+        }
+
+        Ok(Self {
+            sql,
+            placeholders,
+            values,
+        })
+    }
+
     /// The query written between two texts, such as a subquery, with the same values: its placeholders move along, and
     /// nothing of the texts is ever read as one.
     pub fn within(&self, before: &str, after: &str) -> Self {
@@ -75,6 +111,19 @@ impl BoundQuery {
     pub fn text(&self) -> &str {
         &self.sql
     }
+}
+
+/// The names of the `:name` parameters of a statement, without their colon, in the order they first appear.
+pub fn parameter_names(sql: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+
+    for name in placeholders(sql).into_iter().filter_map(|placeholder| placeholder.name) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+
+    names
 }
 
 /// The values of the placeholders, in their order.

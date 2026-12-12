@@ -1,10 +1,11 @@
-import { Head } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { DatabaseIcon, DatabaseZapIcon, Table2Icon, Trash2Icon } from 'lucide-react';
+import { DatabaseIcon, DatabaseZapIcon, SquareTerminalIcon, Table2Icon, Trash2Icon } from 'lucide-react';
 import { Activity, useEffect, useState } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
 import AlertDialog from '@/components/alert-dialog';
 import { EmptyState } from '@/components/empty-state';
+import QueryConsole from '@/components/tables/console/query-console';
 import { tablesUrl } from '@/components/tables/routes';
 import TableList from '@/components/tables/table-list';
 import TableTabs from '@/components/tables/table-tabs';
@@ -29,19 +30,26 @@ type Props = {
      * Why the database could not be read, when it doesn't answer: the list of tables is then empty.
      */
     connectionError: string | null;
+    /**
+     * The columns of every table, completed in the consoles once deferred.
+     */
+    completion?: Record<string, string[]>;
 };
 
 /**
  * A tab of a table owns the stores of its changes and of its grid: they live as long as the tab.
  */
-type OpenTab = {
-    id: string;
-    table: string;
-    initialView: TableView;
-    focus: TableFocus | null;
-    changes: TableChangesStore;
-    grid: TableGridStore;
-};
+type OpenTab =
+    | {
+          id: string;
+          kind: 'table';
+          table: string;
+          initialView: TableView;
+          focus: TableFocus | null;
+          changes: TableChangesStore;
+          grid: TableGridStore;
+      }
+    | { id: string; kind: 'console'; number: number; initialSql: string };
 
 /**
  * The tables opened in tabs are remembered for the next visit of the project.
@@ -50,15 +58,18 @@ const tabsKey = (projectId: string) => `opendb:table-tabs:${projectId}`;
 
 let tabSequence = 0;
 
+const newTabId = (kind: OpenTab['kind']) => `${kind}-${Date.now().toString(36)}-${++tabSequence}`;
+
 const tableTab = (
     table: string,
     initialView: TableView = DEFAULT_VIEW,
     focus: Omit<TableFocus, 'nonce'> | null = null,
 ): OpenTab => {
-    const id = `table-${Date.now().toString(36)}-${++tabSequence}`;
+    const id = newTabId('table');
 
     return {
         id,
+        kind: 'table',
         table,
         initialView,
         focus: focus ? { ...focus, nonce: Date.now() } : null,
@@ -89,28 +100,34 @@ function restoreTabs(projectId: string, tables: TableSummary[], current: string 
 }
 
 /**
- * The Tables page: the tables of the database in a tree, and the ones opened in tabs that keep their state, each with
- * its rows, its structure and its definition.
+ * The Tables page: the tables of the database in a tree, the ones opened in tabs that keep their state, each with its
+ * rows, its structure and its definition, and consoles to run SQL.
  */
-export default function TablesIndex({ project, tables, table, structure, connectionError }: Props) {
+export default function TablesIndex({ project, tables, table, structure, connectionError, completion }: Props) {
     const { t, tChoice } = useLaravelReactI18n();
     const [tabs, setTabs] = useState<OpenTab[]>(() => restoreTabs(project.id, tables, table));
     const [activeId, setActiveId] = useState<string | null>(
-        () => tabs.find((tab) => tab.table === table)?.id ?? tabs[0]?.id ?? null,
+        () => tabs.find((tab) => tab.kind === 'table' && tab.table === table)?.id ?? tabs[0]?.id ?? null,
     );
+    const [schemaVersion, setSchemaVersion] = useState(0);
 
     const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
-    const activeTable = activeTab?.table ?? null;
+    const activeTable = activeTab?.kind === 'table' ? activeTab.table : null;
+    const driver = project.driver_config?.driver_id ?? '';
+    const tableNames = tables.map((item) => item.name);
 
     useEffect(() => {
         try {
-            localStorage.setItem(tabsKey(project.id), JSON.stringify(tabs.map((tab) => tab.table)));
+            localStorage.setItem(
+                tabsKey(project.id),
+                JSON.stringify(tabs.flatMap((tab) => (tab.kind === 'table' ? [tab.table] : []))),
+            );
         } catch {
             // The tabs are only remembered when the browser allows it.
         }
     }, [project.id, tabs]);
 
-    // Without a tab, the address shows the list of tables.
+    // Without a table shown, like in a console, the address shows the list of tables.
     useEffect(() => {
         if (!activeTable) {
             window.history.replaceState(window.history.state, '', tablesUrl(project.id));
@@ -118,13 +135,15 @@ export default function TablesIndex({ project, tables, table, structure, connect
     }, [activeTable, project.id]);
 
     const openTable = (name: string, focus?: Omit<TableFocus, 'nonce'>) => {
-        const existing = tabs.find((tab) => tab.table === name);
+        const existing = tabs.find((tab) => tab.kind === 'table' && tab.table === name);
 
         if (existing) {
             if (focus) {
                 setTabs((current) =>
                     current.map((tab) =>
-                        tab.id === existing.id ? { ...tab, focus: { ...focus, nonce: Date.now() } } : tab,
+                        tab.id === existing.id && tab.kind === 'table'
+                            ? { ...tab, focus: { ...focus, nonce: Date.now() } }
+                            : tab,
                     ),
                 );
             }
@@ -144,13 +163,29 @@ export default function TablesIndex({ project, tables, table, structure, connect
         setActiveId(tab.id);
     };
 
+    const openConsole = (initialSql = '') => {
+        const count = tabs.filter((tab) => tab.kind === 'console').length;
+        const tab: OpenTab = { id: newTabId('console'), kind: 'console', number: count + 1, initialSql };
+
+        setTabs((current) => [...current, tab]);
+        setActiveId(tab.id);
+    };
+
+    /**
+     * Read the tables of the database again, and the columns the consoles complete, once a statement changed them.
+     */
+    const reloadTables = () => {
+        setSchemaVersion((version) => version + 1);
+        router.reload({ only: ['tables', 'completion'] });
+    };
+
     /**
      * Close the tabs, after the user agreed to lose the changes some of them have not applied.
      */
     const closeTabs = async (ids: string[]) => {
         const pending = tabs
             .filter((tab) => ids.includes(tab.id))
-            .map((tab) => ({ tab, count: pendingChangesCount(tab.changes.getState()) }))
+            .map((tab) => ({ tab, count: tab.kind === 'table' ? pendingChangesCount(tab.changes.getState()) : 0 }))
             .filter(({ count }) => count > 0);
 
         if (pending.length > 0) {
@@ -159,7 +194,7 @@ export default function TablesIndex({ project, tables, table, structure, connect
                 description: tChoice(
                     'tables.discard.description',
                     pending.reduce((total, item) => total + item.count, 0),
-                    { tables: pending.map(({ tab }) => tab.table).join(', ') },
+                    { tables: pending.map(({ tab }) => (tab.kind === 'table' ? tab.table : '')).join(', ') },
                 ),
                 icon: Trash2Icon,
                 variant: 'destructive',
@@ -193,6 +228,13 @@ export default function TablesIndex({ project, tables, table, structure, connect
         panelIds: ['tables-list', 'tables-workspace'],
     });
 
+    const tabTitle = (tab: OpenTab): string =>
+        tab.kind === 'table'
+            ? tab.table
+            : tab.number === 1
+              ? t('tables.console.title')
+              : t('tables.console.numbered_title', { number: tab.number });
+
     if (connectionError !== null) {
         return (
             <>
@@ -210,7 +252,7 @@ export default function TablesIndex({ project, tables, table, structure, connect
 
     return (
         <>
-            <Head title={activeTable ?? t('projects.menu.tables')} />
+            <Head title={activeTab ? tabTitle(activeTab) : t('projects.menu.tables')} />
 
             <ResizablePanelGroup
                 orientation="horizontal"
@@ -229,15 +271,21 @@ export default function TablesIndex({ project, tables, table, structure, connect
                         projectId={project.id}
                         tables={tables}
                         current={activeTable}
-                        openTables={tabs.map((tab) => tab.table)}
-                        schemaVersion={0}
+                        openTables={tabs.flatMap((tab) => (tab.kind === 'table' ? [tab.table] : []))}
+                        schemaVersion={schemaVersion}
                         onOpen={openTable}
+                        onOpenConsole={() => openConsole()}
                     />
                 </ResizablePanel>
                 <ResizableHandle withHandle className="cursor-col-resize bg-transparent" />
                 <ResizablePanel id="tables-workspace" className="flex min-w-0 flex-col">
                     <TableTabs
-                        tabs={tabs.map((tab) => ({ id: tab.id, title: tab.table, changes: tab.changes }))}
+                        tabs={tabs.map((tab) => ({
+                            id: tab.id,
+                            kind: tab.kind,
+                            title: tabTitle(tab),
+                            changes: tab.kind === 'table' ? tab.changes : null,
+                        }))}
                         activeId={activeId}
                         onSelect={setActiveId}
                         onClose={(id) => closeTabs([id])}
@@ -251,20 +299,34 @@ export default function TablesIndex({ project, tables, table, structure, connect
                         return (
                             <Activity key={tab.id} mode={selected ? 'visible' : 'hidden'}>
                                 <div className="flex min-h-0 flex-1 flex-col">
-                                    <TableChangesContext.Provider value={tab.changes}>
-                                        <TableGridContext.Provider value={tab.grid}>
-                                            <Workspace
+                                    {tab.kind === 'console' ? (
+                                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg rounded-t-none border bg-background">
+                                            <QueryConsole
                                                 projectId={project.id}
-                                                driver={project.driver_config?.driver_id ?? ''}
-                                                table={tab.table}
-                                                initialView={tab.initialView}
-                                                initialStructure={tab.table === table ? structure : null}
-                                                active={selected}
-                                                focus={tab.focus}
-                                                onOpenTable={openTable}
+                                                driver={driver}
+                                                tables={tableNames}
+                                                completion={completion}
+                                                initialSql={tab.initialSql}
+                                                onSchemaChanged={reloadTables}
                                             />
-                                        </TableGridContext.Provider>
-                                    </TableChangesContext.Provider>
+                                        </div>
+                                    ) : (
+                                        <TableChangesContext.Provider value={tab.changes}>
+                                            <TableGridContext.Provider value={tab.grid}>
+                                                <Workspace
+                                                    projectId={project.id}
+                                                    driver={driver}
+                                                    table={tab.table}
+                                                    initialView={tab.initialView}
+                                                    initialStructure={tab.table === table ? structure : null}
+                                                    active={selected}
+                                                    focus={tab.focus}
+                                                    onOpenTable={openTable}
+                                                    onOpenConsole={openConsole}
+                                                />
+                                            </TableGridContext.Provider>
+                                        </TableChangesContext.Provider>
+                                    )}
                                 </div>
                             </Activity>
                         );
@@ -282,17 +344,23 @@ export default function TablesIndex({ project, tables, table, structure, connect
                                           })
                                         : t('tables.empty.none_description')
                                 }
-                                actions={
-                                    tables.length
+                                actions={[
+                                    ...(tables.length
                                         ? [
                                               {
                                                   label: t('tables.empty.open', { table: tables[0].name }),
-                                                  variant: 'outline',
+                                                  variant: 'outline' as const,
                                                   onClick: () => openTable(tables[0].name),
                                               },
                                           ]
-                                        : []
-                                }
+                                        : []),
+                                    {
+                                        label: t('tables.list.open_console'),
+                                        icon: SquareTerminalIcon,
+                                        variant: 'ghost' as const,
+                                        onClick: () => openConsole(),
+                                    },
+                                ]}
                             />
                         </div>
                     )}

@@ -1,6 +1,7 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { Table2Icon, XIcon } from 'lucide-react';
+import { FileCodeIcon, SquareTerminalIcon, Table2Icon, XIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { cn } from '@/lib/utils';
@@ -9,11 +10,22 @@ import { pendingChangesCount } from '@/store/use-table-changes-store';
 
 export type TabItem = {
     id: string;
+    kind: 'table' | 'console' | 'file';
     title: string;
     /**
      * The changes of the table waiting to be applied, shown as a dot on its tab.
      */
     changes: TableChangesStore | null;
+    /**
+     * A state shown after the title, like a file being saved.
+     */
+    indicator?: ReactNode;
+};
+
+const ICONS = {
+    table: Table2Icon,
+    console: SquareTerminalIcon,
+    file: FileCodeIcon,
 };
 
 type Props = {
@@ -23,6 +35,7 @@ type Props = {
     onClose: (id: string) => void;
     onCloseOthers: (id: string) => void;
     onCloseAll: () => void;
+    onRename?: (id: string) => void;
     label?: string;
 };
 
@@ -39,9 +52,23 @@ function PendingDot({ store }: { store: TableChangesStore }) {
  * The tables and consoles opened at once, each tab keeping its state while another one is shown.
  * A middle click closes a tab, as in a browser.
  */
-export default function TableTabs({ tabs, activeId, onSelect, onClose, onCloseOthers, onCloseAll, label }: Props) {
+export default function TableTabs({
+    tabs,
+    activeId,
+    onSelect,
+    onClose,
+    onCloseOthers,
+    onCloseAll,
+    onRename,
+    label,
+}: Props) {
     const { t } = useLaravelReactI18n();
     const listRef = useRef<HTMLDivElement>(null);
+    /**
+     * The tab to rename once its menu is closed: the menu gives the focus back to the tab when it closes, which
+     * would take it away from the field the rename opens.
+     */
+    const renameAfterClose = useRef<string | null>(null);
 
     useEffect(() => {
         listRef.current
@@ -68,7 +95,7 @@ export default function TableTabs({ tabs, activeId, onSelect, onClose, onCloseOt
         >
             {tabs.map((tab) => {
                 const selected = tab.id === activeId;
-                const Icon = Table2Icon;
+                const Icon = ICONS[tab.kind];
 
                 return (
                     <ContextMenu key={tab.id} modal={false}>
@@ -117,6 +144,7 @@ export default function TableTabs({ tabs, activeId, onSelect, onClose, onCloseOt
                                 />
                                 <span className="min-w-0 truncate">{tab.title}</span>
                                 {tab.changes && <PendingDot store={tab.changes} />}
+                                {tab.indicator}
                                 <button
                                     type="button"
                                     tabIndex={-1}
@@ -134,7 +162,25 @@ export default function TableTabs({ tabs, activeId, onSelect, onClose, onCloseOt
                                 </button>
                             </div>
                         </ContextMenuTrigger>
-                        <ContextMenuContent className="w-52">
+                        <ContextMenuContent
+                            className="w-52"
+                            onCloseAutoFocus={(event) => {
+                                if (onRename && renameAfterClose.current) {
+                                    event.preventDefault();
+                                    onRename(renameAfterClose.current);
+                                    renameAfterClose.current = null;
+                                }
+                            }}
+                        >
+                            {onRename && (
+                                <ContextMenuItem
+                                    onSelect={() => {
+                                        renameAfterClose.current = tab.id;
+                                    }}
+                                >
+                                    {t('tables.workspace.rename')}
+                                </ContextMenuItem>
+                            )}
                             <ContextMenuItem onSelect={() => onClose(tab.id)}>{t('common.close')}</ContextMenuItem>
                             <ContextMenuItem onSelect={() => onCloseOthers(tab.id)} disabled={tabs.length === 1}>
                                 {t('tables.tabs.close_others')}

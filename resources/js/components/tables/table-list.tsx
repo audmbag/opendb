@@ -8,10 +8,12 @@ import {
     LinkIcon,
     ListTreeIcon,
     SearchIcon,
+    SquareTerminalIcon,
     Table2Icon,
 } from 'lucide-react';
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
+import Button from '@/components/form/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { Kbd } from '@/components/ui/kbd';
 import { cn } from '@/lib/utils';
@@ -33,6 +35,7 @@ type Props = {
      */
     schemaVersion: number;
     onOpen: (table: string) => void;
+    onOpenConsole?: () => void;
     /**
      * A click on a column, like the SQL editor inserting its name at the cursor. Without it, the columns are not buttons.
      */
@@ -216,6 +219,7 @@ export default function TableList({
     openTables,
     schemaVersion,
     onOpen,
+    onOpenConsole,
     onColumnSelect,
     columnsOnly = false,
 }: Props) {
@@ -581,6 +585,17 @@ export default function TableList({
                     {t('projects.menu.tables')}
                     <span className="text-xs font-normal text-muted-foreground tabular-nums">{tables.length}</span>
                 </h2>
+                {onOpenConsole && (
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={onOpenConsole}
+                        aria-label={t('tables.list.open_console')}
+                        tooltip={t('tables.list.open_console')}
+                    >
+                        <SquareTerminalIcon />
+                    </Button>
+                )}
             </div>
 
             <label className="relative mx-2 mb-2 flex items-center">
