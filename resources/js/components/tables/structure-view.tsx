@@ -1,9 +1,18 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { ArrowRightIcon, KeyRoundIcon } from 'lucide-react';
+import { ArrowRightIcon, KeyRoundIcon, WorkflowIcon } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import Button from '@/components/form/button';
 import { Badge } from '@/components/reui/badge';
+import { schemaUrl } from '@/components/schema-viewer/routes';
+import type { SchemaExport } from '@/components/schema-viewer/types';
+import { Skeleton } from '@/components/ui/skeleton';
+import { requestTableData } from './api';
 import type { TableStructure } from './types';
 
+const SchemaCanvas = lazy(() => import('@/components/schema-viewer/schema-canvas'));
+
 type Props = {
+    projectId: string;
     structure: TableStructure;
     onOpenTable: (table: string) => void;
 };
@@ -33,10 +42,47 @@ function TableLink({ table, onOpen }: { table: string; onOpen: (table: string) =
 }
 
 /**
+ * The diagram of the table and its neighbours, drawn only when asked for: its layout is the costliest part of the page.
+ * The tables hidden from the agent are drawn, like the list of tables shows them.
+ */
+function RelationsDiagram({ projectId, table }: { projectId: string; table: string }) {
+    const [schema, setSchema] = useState<SchemaExport | null>(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+
+        requestTableData<SchemaExport>(
+            'get',
+            schemaUrl(projectId, table, { withRelatedTables: true, withAgentHiddenTables: true }),
+            {
+                signal: controller.signal,
+            },
+        )
+            .then(setSchema)
+            .catch(() => null);
+
+        return () => controller.abort();
+    }, [projectId, table]);
+
+    return (
+        <div className="h-120 overflow-hidden rounded-lg border">
+            {schema ? (
+                <Suspense fallback={<Skeleton className="size-full rounded-none" />}>
+                    <SchemaCanvas schema={schema} />
+                </Suspense>
+            ) : (
+                <Skeleton className="size-full rounded-none" />
+            )}
+        </div>
+    );
+}
+
+/**
  * The columns of the table with their constraints, its indexes, and the tables it is linked to.
  */
-export default function StructureView({ structure, onOpenTable }: Props) {
+export default function StructureView({ projectId, structure, onOpenTable }: Props) {
     const { t } = useLaravelReactI18n();
+    const [showDiagram, setShowDiagram] = useState(false);
     const columns = structure.columns;
     const relations = structure.foreignKeys.length + structure.incomingReferences.length;
 
@@ -177,6 +223,16 @@ export default function StructureView({ structure, onOpenTable }: Props) {
                         ))}
                     </ul>
                 )}
+
+                {relations > 0 &&
+                    (showDiagram ? (
+                        <RelationsDiagram projectId={projectId} table={structure.name} />
+                    ) : (
+                        <Button variant="outline" size="sm" className="self-start" onClick={() => setShowDiagram(true)}>
+                            <WorkflowIcon />
+                            {t('tables.structure.show_diagram')}
+                        </Button>
+                    ))}
             </Section>
         </div>
     );

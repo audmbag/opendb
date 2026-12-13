@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
-    file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
+    erd, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
     project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor, tables,
     tool_forms, users,
 };
@@ -164,6 +164,11 @@ pub fn routes(route: &mut Router) {
             route.get("/chat/{conversation}", conversations::page);
             route.get("/files", project_files::index);
             route.post("/disconnect", project_home::disconnect);
+            route.get("/schema/database", erd::database_schema);
+            route.get("/schema/table/{table}", erd::table_schema);
+            route.get("/erd", erd::index);
+            route.put("/erd/layout", erd::save_layout);
+            route.post("/erd/export", erd::export);
             route.get("/tables/{table?}", tables::index);
             route.get("/tables/{table}/rows", tables::rows);
             route.get("/tables/{table}/count", tables::count);

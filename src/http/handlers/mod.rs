@@ -5,6 +5,7 @@ pub mod cloning;
 pub mod conversation_search;
 pub mod conversations;
 pub mod driver_config;
+pub mod erd;
 pub mod file_tree;
 pub mod grants;
 pub mod home;

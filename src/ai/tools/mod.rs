@@ -48,6 +48,7 @@ pub enum AgentTool {
     DatabaseSchema,
     FocusTable,
     ListTables,
+    ShowSchemaDiagram,
     ShowQueryResults,
     ShowKpis,
     ShowChart,
@@ -70,11 +71,12 @@ pub enum AgentTool {
 }
 
 impl AgentTool {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::ReadQuery,
         Self::DatabaseSchema,
         Self::FocusTable,
         Self::ListTables,
+        Self::ShowSchemaDiagram,
         Self::ShowQueryResults,
         Self::ShowKpis,
         Self::ShowChart,
@@ -124,6 +126,7 @@ impl AgentTool {
             Self::DatabaseSchema => "DatabaseSchema",
             Self::FocusTable => "FocusTable",
             Self::ListTables => "ListTables",
+            Self::ShowSchemaDiagram => "ShowSchemaDiagram",
             Self::ShowQueryResults => "ShowQueryResults",
             Self::ShowKpis => "ShowKpis",
             Self::ShowChart => "ShowChart",
@@ -183,6 +186,10 @@ impl AgentTool {
                 orders of the week\", \"list the inactive customers\"), especially when the result can exceed a few \
                 dozen rows. Do not add a LIMIT: the interface paginates. If you must analyze the values yourself to \
                 answer, use ReadQuery instead. The `title` parameter is a short title displayed above the table."
+                .to_owned(),
+            Self::ShowSchemaDiagram => "Displays a visual diagram of the database schema in the interface, as an \
+                artifact. This tool returns NO data to analyze: only use it when the user explicitly asks to SEE a \
+                diagram or a visual schema."
                 .to_owned(),
             Self::ShowKpis => "Displays metric cards (KPIs) in the interface, as an artifact. Each card runs its own \
                 SELECT query, which must return ONE single value (one row, one column, e.g. `SELECT COUNT(*) FROM orders \
@@ -318,6 +325,20 @@ impl AgentTool {
                     "type": "boolean",
                     "default": false,
                     "description": "Whether the tables related to the target table must be loaded too.",
+                },
+            }),
+            Self::ShowSchemaDiagram => json!({
+                "focusedTable": {
+                    "type": ["object", "null"],
+                    "description": "A nullable object which, when set, centers the diagram on a single table. Leave it null to display the complete diagram of the database.",
+                    "properties": {
+                        "tableName": { "type": "string", "description": "The name of the target table." },
+                        "withRelatedTables": {
+                            "type": "boolean",
+                            "description": "Whether the tables related by a foreign key, in both directions, must also appear in the diagram.",
+                        },
+                    },
+                    "required": ["tableName", "withRelatedTables"],
                 },
             }),
             Self::ShowQueryResults => json!({
@@ -797,6 +818,7 @@ impl Toolbox {
             Some(AgentTool::DatabaseSchema) => self.database_schema().await,
             Some(AgentTool::FocusTable) => self.focus_table(&arguments).await,
             Some(AgentTool::ListTables) => self.list_tables().await,
+            Some(AgentTool::ShowSchemaDiagram) => self.show_schema_diagram(&arguments).await,
             Some(AgentTool::ShowQueryResults) => Ok(artifact_output(self.show_query_results(&arguments).await)),
             Some(AgentTool::ShowKpis) => Ok(artifact_output(self.show_kpis(&arguments).await)),
             Some(AgentTool::ShowChart) => Ok(artifact_output(self.show_chart(&arguments).await)),
@@ -1323,6 +1345,78 @@ impl Toolbox {
         let tables: Vec<TableOutline> = related.into_iter().map(|table| self.outline(table)).collect();
 
         Ok(json!(tables).to_string())
+    }
+
+    /// The tables the diagram of the interface shows: all of them, or one table with, when asked, those linked to it
+    /// by a foreign key. The diagram itself is drawn by the page: the model only learns which tables it shows.
+    async fn show_schema_diagram(&mut self, arguments: &Value) -> Result<String, String> {
+        let failure = |error: String| json!({ "success": false, "error": error }).to_string();
+        let focused = &arguments["focusedTable"];
+
+        if focused.is_null() || focused.as_object().is_some_and(serde_json::Map::is_empty) {
+            let schema = self.schema().await?;
+            let names: Vec<&str> = self
+                .visible_tables(&schema)
+                .into_iter()
+                .map(|table| table.name.as_str())
+                .collect();
+            let count = names.len();
+
+            return Ok(json!({
+                "success": true,
+                "focusedTable": null,
+                "withRelatedTables": false,
+                "displayedTables": names,
+                "displayedTablesCount": count,
+            })
+            .to_string());
+        }
+
+        let Some(name) = focused["tableName"].as_str() else {
+            return Ok(failure(
+                "When `focusedTable` is set, it must hold the `tableName` key with the exact name of the target table."
+                    .to_owned(),
+            ));
+        };
+        let Some(with_related_tables) = focused["withRelatedTables"].as_bool() else {
+            return Ok(failure(
+                "When `focusedTable` is set with a `tableName`, it must also hold the `withRelatedTables` key with a \
+                 boolean value."
+                    .to_owned(),
+            ));
+        };
+
+        if let Err(error) = guards::assert_table_allowed(name, self.hidden_tables()) {
+            return Ok(failure(error));
+        }
+
+        let schema = self.schema().await?;
+
+        if schema.table(name).is_none() {
+            return Ok(failure(message("database.errors.focused_table_missing", &[])));
+        }
+
+        let displayed: Vec<String> = if with_related_tables {
+            let tables = crate::erd::tables(&schema, self.hidden_tables());
+
+            crate::erd::focus(&tables, name, 1)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|table| table.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let count = displayed.len();
+
+        Ok(json!({
+            "success": true,
+            "focusedTable": name,
+            "withRelatedTables": with_related_tables,
+            "displayedTables": displayed,
+            "displayedTablesCount": count,
+        })
+        .to_string())
     }
 
     /// The SELECT of the arguments of a call, refused when it reaches a hidden table or the privileges of the user do

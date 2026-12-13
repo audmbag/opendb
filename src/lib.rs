@@ -3,6 +3,7 @@ mod app;
 pub mod cloning;
 pub mod config;
 mod console;
+pub mod erd;
 pub mod events;
 pub mod exports;
 pub mod http;

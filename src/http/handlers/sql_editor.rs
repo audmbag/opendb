@@ -815,7 +815,7 @@ fn created_or_error<T: serde::Serialize>(result: Result<T, FileError>) -> larave
 }
 
 /// The error of a file, with its status, shaped as a validation error so that the page shows it where it belongs.
-fn file_error(field: &str, error: &FileError) -> laravel::Result<Json<Value>> {
+pub(crate) fn file_error(field: &str, error: &FileError) -> laravel::Result<Json<Value>> {
     if error.status == 422 {
         let mut errors = laravel::validation::InvalidInput::new();
 

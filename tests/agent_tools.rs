@@ -149,6 +149,73 @@ async fn focusing_a_table_loads_the_tables_related_to_it_in_both_directions(_app
 }
 
 #[laravel::test]
+async fn the_diagram_tool_names_the_tables_it_shows_but_those_hidden_from_the_agent(
+    _app: Application,
+) -> laravel::Result<()> {
+    let mut tools = toolbox(shop_config(false).await?).await?;
+
+    let whole: Value = serde_json::from_str(&tools.call("ShowSchemaDiagram", &json!({ "focusedTable": null })).await)?;
+    assert_eq!(
+        whole,
+        json!({
+            "success": true,
+            "focusedTable": null,
+            "withRelatedTables": false,
+            "displayedTables": ["customers", "orders"],
+            "displayedTablesCount": 2,
+        })
+    );
+
+    let focused: Value = serde_json::from_str(
+        &tools
+            .call(
+                "ShowSchemaDiagram",
+                &json!({ "focusedTable": { "tableName": "orders", "withRelatedTables": true } }),
+            )
+            .await,
+    )?;
+    assert_eq!(focused["displayedTables"], json!(["customers", "orders"]));
+
+    let missing: Value = serde_json::from_str(
+        &tools
+            .call("ShowSchemaDiagram", &json!({ "focusedTable": { "tableName": "orders" } }))
+            .await,
+    )?;
+    assert_eq!(missing["success"], false);
+
+    tools.close().await;
+
+    let mut tools = toolbox(shop_config(true).await?).await?;
+
+    let whole: Value = serde_json::from_str(&tools.call("ShowSchemaDiagram", &json!({})).await)?;
+    assert_eq!(whole["displayedTables"], json!(["orders"]));
+
+    let focused: Value = serde_json::from_str(
+        &tools
+            .call(
+                "ShowSchemaDiagram",
+                &json!({ "focusedTable": { "tableName": "orders", "withRelatedTables": true } }),
+            )
+            .await,
+    )?;
+    assert_eq!(focused["displayedTables"], json!(["orders"]));
+
+    let hidden: Value = serde_json::from_str(
+        &tools
+            .call(
+                "ShowSchemaDiagram",
+                &json!({ "focusedTable": { "tableName": "customers", "withRelatedTables": false } }),
+            )
+            .await,
+    )?;
+    assert_eq!(hidden["success"], false);
+
+    tools.close().await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_read_query_gives_its_rows_and_refuses_what_could_write(_app: Application) -> laravel::Result<()> {
     let mut tools = toolbox(shop_config(true).await?).await?;
 

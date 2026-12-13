@@ -638,7 +638,11 @@ export default function Workspace({
 
                 {tab === 'structure' &&
                     (structure ? (
-                        <StructureView structure={structure} onOpenTable={(next) => onOpenTable(next)} />
+                        <StructureView
+                            projectId={projectId}
+                            structure={structure}
+                            onOpenTable={(next) => onOpenTable(next)}
+                        />
                     ) : (
                         <Skeleton className="m-4 h-64" />
                     ))}

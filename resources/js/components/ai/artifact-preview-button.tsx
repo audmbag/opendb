@@ -5,6 +5,7 @@ import KpisPreview from '@/components/ai/artifacts/kpis-preview';
 import QueryResultsPreview from '@/components/ai/artifacts/query-results-preview';
 import RecordPreview from '@/components/ai/artifacts/record-preview';
 import TableProfilePreview from '@/components/ai/artifacts/table-profile-preview';
+import SchemaDiagramPreview from '@/components/ai/schema-diagram-preview';
 import { AgentTools } from '@/types/agent';
 import type {
     ChartToolUIPart,
@@ -15,6 +16,7 @@ import type {
     ProfileTableToolUIPart,
     QueryResultsToolUIPart,
     RecordToolUIPart,
+    ShemaDiagramToolUIPart,
 } from '@/types/agent';
 
 type Props = {
@@ -33,6 +35,8 @@ export function ArtifactPreview({
     isMessageSaved: boolean;
 }) {
     switch (artifactable.type) {
+        case AgentTools.ShowSchemaDiagram:
+            return <SchemaDiagramPreview part={artifactable as ShemaDiagramToolUIPart} />;
         case AgentTools.ShowQueryResults:
             return <QueryResultsPreview part={artifactable as QueryResultsToolUIPart} enabled={isMessageSaved} />;
         case AgentTools.ShowKpis:
@@ -53,7 +57,7 @@ export function ArtifactPreview({
 }
 
 /**
- * The artifacts of a message, below its text. The diagram of the schema comes with the diagram of the database.
+ * The artifacts of a message, below its text.
  */
 export default function ArtifactPreviewButton({ artifactables, isMessageSaved }: Props) {
     return (

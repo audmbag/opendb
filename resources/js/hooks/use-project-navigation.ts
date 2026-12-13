@@ -1,8 +1,9 @@
 import { usePage } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import type { LucideIcon } from 'lucide-react';
-import { Code2Icon, MessageSquareTextIcon, Table2Icon } from 'lucide-react';
+import { Code2Icon, GitCompareArrowsIcon, MessageSquareTextIcon, Table2Icon } from 'lucide-react';
 import { useMemo } from 'react';
+import { erdUrl as erdAddress } from '@/components/schema-viewer/routes';
 import { sqlEditorUrl as sqlEditorAddress } from '@/components/sql-editor/routes';
 import type { Project } from '@/types/models/project';
 
@@ -14,8 +15,7 @@ export type ProjectPage = {
 };
 
 /**
- * The pages of the current project, shown in its sidebar. Empty outside of a project. The diagram joins them once it
- * comes.
+ * The pages of the current project, shown in its sidebar. Empty outside of a project.
  */
 export function useProjectNavigation(): ProjectPage[] {
     const { t } = useLaravelReactI18n();
@@ -34,6 +34,7 @@ export function useProjectNavigation(): ProjectPage[] {
         const chatUrl = `/${project.id}`;
         const tablesUrl = `/${project.id}/tables`;
         const sqlEditorUrl = sqlEditorAddress(project.id);
+        const erdUrl = erdAddress(project.id);
 
         return [
             {
@@ -53,6 +54,12 @@ export function useProjectNavigation(): ProjectPage[] {
                 icon: Code2Icon,
                 href: sqlEditorUrl,
                 isActive: currentUrl === sqlEditorUrl,
+            },
+            {
+                label: t('projects.menu.erd'),
+                icon: GitCompareArrowsIcon,
+                href: erdUrl,
+                isActive: currentUrl === erdUrl,
             },
         ];
     }, [project, currentUrl, t]);
