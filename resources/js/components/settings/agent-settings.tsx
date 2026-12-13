@@ -18,6 +18,8 @@ const ACCESS_MODES = ['read-only', 'read-write'] as const;
 
 const EFFORTS = ['default', 'high'] as const;
 
+const SCHEMA_APPLY_MODES = ['draft', 'additions', 'auto'] as const;
+
 /**
  * How the fields are named in the messages of the server.
  */
@@ -26,11 +28,12 @@ const ATTRIBUTES: Partial<Record<keyof UserSettings['agent'], string>> = {
     effort: 'attributes.effort',
     maxSteps: 'attributes.max_steps',
     maxRows: 'attributes.max_rows',
+    schemaApplyMode: 'attributes.schema_apply_mode',
 };
 
 /**
- * How the agent behaves by default: the mode and effort of a new conversation, and the limits of its work. The way
- * the assistant of the diagram applies its changes comes with the diagram.
+ * How the agent behaves by default: the mode and effort of a new conversation, the way the assistant of the diagram
+ * applies its changes, and the limits of its work.
  */
 export default function AgentSettings() {
     const { t } = useLaravelReactI18n();
@@ -43,6 +46,10 @@ export default function AgentSettings() {
     const efforts = EFFORTS.map((value) => ({
         value,
         label: t(`ai.efforts.${value}`),
+    }));
+    const schemaApplyModes = SCHEMA_APPLY_MODES.map((value) => ({
+        value,
+        label: t(`erd.assistant.mode.${value}`),
     }));
 
     const form = useHttp<UserSettings['agent'], { message: string }>({
@@ -101,6 +108,20 @@ export default function AgentSettings() {
                         value={form.data.effort}
                         onValueChange={(value) => form.setData('effort', value as UserSettings['agent']['effort'])}
                         error={errors.effort}
+                    />
+                </SettingRow>
+                <SettingRow
+                    label={t('settings.agent.schema_apply_mode')}
+                    description={t('settings.agent.schema_apply_mode_description')}
+                >
+                    <Select
+                        name="schemaApplyMode"
+                        items={schemaApplyModes}
+                        value={form.data.schemaApplyMode}
+                        onValueChange={(value) =>
+                            form.setData('schemaApplyMode', value as UserSettings['agent']['schemaApplyMode'])
+                        }
+                        error={errors.schemaApplyMode}
                     />
                 </SettingRow>
                 <SettingRow

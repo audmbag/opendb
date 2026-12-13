@@ -12,19 +12,22 @@ use std::sync::Arc;
 
 use genai::chat::Tool;
 use laravel::cache;
+use laravel::db::{AnyConnection, DatabaseManager};
 use laravel::str::{Ulid, Uuid};
 use serde_json::{Value, json};
 use sqlparser::ast::Statement;
 
 use crate::ai::artifacts::{self, ArtifactError, SelectQuery};
 use crate::ai::instructions::AccessMode;
-use crate::ai::settings::AgentSettings;
+use crate::ai::settings::{AgentSettings, SchemaApplyMode};
 use crate::ai::tools::bindings::BoundQuery;
 use crate::ai::tools::create_record::{Submission, submission_key};
 use crate::ai::tools::english::message;
 use crate::ai::tools::files::{ProjectFiles, WORKSPACE_DIRECTORY};
 use crate::cloning::connection::Database;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
+use crate::erd;
+use crate::erd::assistant::planner::Planner;
 use crate::exports::settings::ExportSettings;
 use crate::exports::{self, Compression, Destination, EXPORTS_DIRECTORY, ExportFormat, Parts};
 use crate::mail::{self, MAX_RECIPIENTS, OutgoingMail};
@@ -68,6 +71,8 @@ pub enum AgentTool {
     WriteFile,
     CopyFile,
     DeleteFile,
+    /// The changes of structure of the assistant of the diagram, which only it calls.
+    ProposeSchemaChanges,
 }
 
 impl AgentTool {
@@ -146,11 +151,15 @@ impl AgentTool {
             Self::DeleteFile => "DeleteFile",
             Self::WriteQuery => "WriteQuery",
             Self::CreateRecord => "CreateRecord",
+            Self::ProposeSchemaChanges => erd::assistant::TOOL,
         }
     }
 
     pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.name() == name)
+        Self::ALL
+            .into_iter()
+            .chain([Self::ProposeSchemaChanges])
+            .find(|tool| tool.name() == name)
     }
 
     /// What the tool does, as the model reads it. `max_rows` is the number of rows a query may give the model.
@@ -297,11 +306,16 @@ impl AgentTool {
                 (as a list or a table). If the user cancelled the form or if the creation failed, say it clearly with \
                 the reason."
                 .to_owned(),
+            Self::ProposeSchemaChanges => erd::assistant::tool().description.unwrap_or_default(),
         }
     }
 
     /// The parameters of the tool, as a JSON schema, the defaults of the exports being those of the user.
     fn parameters(self, export: ExportSettings) -> Value {
+        if self == Self::ProposeSchemaChanges {
+            return erd::assistant::tool().schema.unwrap_or_default();
+        }
+
         if self.is_file_tool() {
             let (properties, required) = files::parameters(self.name());
 
@@ -618,6 +632,16 @@ pub struct Toolbox {
     access: TableAccess,
     /// The tables out of the agent's sight: those the user disabled for it, and those they hold no privilege on.
     hidden: Vec<String>,
+    /// The changes of structure of the assistant of the diagram.
+    designer: Option<SchemaDesigner>,
+}
+
+/// What the assistant of the diagram needs to change the structure: when its changes run, and the connection the
+/// designer of tables writes them with, opened at the first call that needs it.
+struct SchemaDesigner {
+    mode: SchemaApplyMode,
+    database: Arc<DatabaseManager>,
+    connection: Option<AnyConnection>,
 }
 
 impl Toolbox {
@@ -640,7 +664,26 @@ impl Toolbox {
                 .and_then(|config| config.disabled_tables.as_deref().cloned())
                 .unwrap_or_default(),
             config,
+            designer: None,
         }
+    }
+
+    /// The tools of the assistant of the diagram: it reads the structure, and changes it with the designer of tables,
+    /// at once or once the user applies its draft, as the mode says.
+    pub fn for_schema_designer(mut self, mode: SchemaApplyMode, database: Arc<DatabaseManager>) -> Self {
+        self.tools = vec![
+            AgentTool::ListTables,
+            AgentTool::FocusTable,
+            AgentTool::DatabaseSchema,
+            AgentTool::ProposeSchemaChanges,
+        ];
+        self.designer = Some(SchemaDesigner {
+            mode,
+            database,
+            connection: None,
+        });
+
+        self
     }
 
     /// The tools of the agent of a user, who never does more than the user may: a table they hold no privilege on is
@@ -789,6 +832,12 @@ impl Toolbox {
             }
             AgentTool::SendMail => Some(json!({ "key": "ai.approvals.form_input", "params": {} }).to_string()),
             AgentTool::ManageMailRecipients => self.recipient_approval(&arguments).await,
+            AgentTool::ProposeSchemaChanges => {
+                let mode = self.designer.as_ref()?.mode;
+                let planner = self.planner().await.ok()?;
+
+                erd::assistant::approval(&planner, &erd::assistant::changes_of(&arguments), mode).await
+            }
             _ => None,
         }
     }
@@ -831,6 +880,7 @@ impl Toolbox {
             Some(AgentTool::WriteQuery) => self.write_query(&arguments).await,
             Some(AgentTool::CreateRecord) => self.create_record(call_id, &arguments).await,
             Some(AgentTool::UpdateProjectMemory) => self.update_project_memory(&arguments).await,
+            Some(AgentTool::ProposeSchemaChanges) => self.propose_schema_changes(&arguments).await,
             Some(
                 tool @ (AgentTool::ListFiles
                 | AgentTool::ReadFile
@@ -862,6 +912,54 @@ impl Toolbox {
         }
 
         Ok(self.browser.as_mut().expect("the browser was just opened"))
+    }
+
+    /// The planner of the changes of structure, on the database as the user reaches it.
+    async fn planner(&mut self) -> Result<Planner<'_>, String> {
+        let driver = self.driver()?;
+
+        self.browser().await?;
+
+        let config = self.config.as_ref().ok_or(NO_DATABASE)?;
+        let designer = self.designer.as_mut().ok_or("The structure cannot be changed here.")?;
+
+        if designer.connection.is_none() {
+            let connection = config
+                .settings()
+                .connect(&designer.database, &self.tunnels)
+                .await
+                .map_err(|error| error.to_string())?;
+
+            designer.connection = Some(connection);
+        }
+
+        Ok(Planner {
+            browser: self.browser.as_ref().ok_or(NO_DATABASE)?,
+            connection: designer.connection.as_ref().ok_or(NO_DATABASE)?,
+            driver,
+            hidden: &self.hidden,
+        })
+    }
+
+    /// Run the changes of structure the user applied, or that run at once, and read the schema again: the agent and the
+    /// diagram see them.
+    async fn propose_schema_changes(&mut self, arguments: &Value) -> Result<String, String> {
+        let changes = erd::assistant::changes_of(arguments);
+        let output = {
+            let planner = self.planner().await?;
+
+            erd::assistant::apply(&planner, &changes).await
+        };
+        let config = self.config.as_ref().ok_or(NO_DATABASE)?;
+        let schemas = Arc::clone(&self.schemas);
+
+        if let Some(browser) = self.browser.as_mut() {
+            let _ = browser.refresh(config, &schemas).await;
+        }
+
+        self.find_hidden();
+
+        Ok(output)
     }
 
     async fn schema(&mut self) -> Result<Arc<DatabaseSchema>, String> {
@@ -1608,6 +1706,10 @@ impl Toolbox {
     pub async fn close(self) {
         if let Some(browser) = self.browser {
             browser.close().await;
+        }
+
+        if let Some(connection) = self.designer.and_then(|designer| designer.connection) {
+            connection.close().await;
         }
     }
 }

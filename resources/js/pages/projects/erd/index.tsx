@@ -15,6 +15,7 @@ import {
     SlidersHorizontalIcon,
     SparklesIcon,
     Table2Icon,
+    WandSparklesIcon,
     XIcon,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -23,6 +24,12 @@ import { toast } from 'sonner';
 import { EmptyState } from '@/components/empty-state';
 import Button from '@/components/form/button';
 import AddForeignKeyDialog from '@/components/schema-viewer/add-foreign-key-dialog';
+import { schemaWithDraft } from '@/components/schema-viewer/assistant/draft';
+import DraftBar from '@/components/schema-viewer/assistant/draft-bar';
+import ErdAssistantPanel from '@/components/schema-viewer/assistant/erd-assistant-panel';
+import { erdAssistantPreviewUrl } from '@/components/schema-viewer/assistant/routes';
+import type { SchemaChangePreview, SchemaChangeResult } from '@/components/schema-viewer/assistant/types';
+import { useSchemaAssistant } from '@/components/schema-viewer/assistant/use-schema-assistant';
 import { findingsByTable, implicitRelationships } from '@/components/schema-viewer/diagnostics';
 import DiagnosticsPopover from '@/components/schema-viewer/diagnostics-popover';
 import { erdEndpoint } from '@/components/schema-viewer/routes';
@@ -138,9 +145,10 @@ function neighbourhood(schema: SchemaExport, table: string): Set<string> {
 export default function ErdIndex({ project, tables, schema, layout, connectionError, diagnostics }: Props) {
     const { t } = useLaravelReactI18n();
     const { startConversation } = useConversation();
-    // The structure is only changed with the privileges that change it.
+    // The structure is only changed with the privileges that change it, which the assistant of the diagram needs too.
     const { canOnProject, canSomewhere } = usePrivileges();
     const canCreateTable = canOnProject('create');
+    const changesStructure = (['create', 'alter', 'drop', 'index'] as const).some(canSomewhere);
     const canAlter = useCallback((table: string) => canOnProject('alter', table), [canOnProject]);
     const [designedTable, setDesignedTable] = useState<{ table: string | null } | null>(null);
     const [newRelation, setNewRelation] = useState<{ source: ColumnEnd; target: ColumnEnd } | null>(null);
@@ -166,6 +174,11 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
     const [showFindings, setShowFindings] = useState(true);
     const [showImplicit, setShowImplicit] = useState(true);
     const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+    const [isAssistantOpen, setIsAssistantOpen] = useState(false);
+    // The draft of the changes waiting for the user, read by the server for the tool call proposing them.
+    const [draftPreview, setDraftPreview] = useState<{ toolCallId: string; preview: SchemaChangePreview } | null>(null);
+    // The draft the user applied stays drawn until the diagram is read again with the changes.
+    const [applyingPreview, setApplyingPreview] = useState<SchemaChangePreview | null>(null);
 
     useEffect(() => () => clearTimeout(saveTimer.current), []);
 
@@ -173,18 +186,154 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
     const tableNames = useMemo(() => tables.map((item) => item.name), [tables]);
 
     /**
+     * Read the tables, the diagram and its diagnostic again after a change of structure.
+     */
+    const reloadSchema = useCallback(
+        (onSuccess?: () => void) =>
+            router.reload({
+                only: ['tables', 'schema', 'diagnostics'],
+                onSuccess: () => {
+                    setSchemaVersion((version) => version + 1);
+                    onSuccess?.();
+                },
+            }),
+        [],
+    );
+
+    /**
+     * Once the assistant ran changes, the diagram is read again and the tables changed brought into the view.
+     */
+    const finishAssistantAnswer = useCallback(
+        (result: SchemaChangeResult | null) => {
+            if (!result) {
+                setApplyingPreview(null);
+
+                return;
+            }
+
+            const changed = [
+                ...new Set(
+                    (result.applied ?? [])
+                        .filter((change) => change.kind !== 'drop_table')
+                        .map((change) => change.table)
+                        .filter((table): table is string => !!table),
+                ),
+            ];
+
+            if (result.success) {
+                toast.success(t('erd.assistant.applied'));
+            } else {
+                toast.error(t('erd.assistant.apply_failed'), {
+                    description: [
+                        result.error,
+                        result.applied?.length
+                            ? t('erd.assistant.partially_applied', {
+                                  tables: result.applied
+                                      .map((change) => change.table)
+                                      .filter(Boolean)
+                                      .join(', '),
+                              })
+                            : null,
+                    ]
+                        .filter(Boolean)
+                        .join(' '),
+                });
+            }
+
+            reloadSchema(() => {
+                setApplyingPreview(null);
+
+                // One table changed is selected; several are framed together.
+                const [first, ...others] = changed;
+
+                if (first) {
+                    if (!others.length) {
+                        setSelectedTable(first);
+                    }
+
+                    setCenteredTable({ name: first, others, requestId: Date.now() });
+                }
+            });
+        },
+        [reloadSchema, t],
+    );
+
+    const assistant = useSchemaAssistant({ projectId: project.id, onFinished: finishAssistantAnswer });
+    const { proposal } = assistant;
+
+    /**
+     * The changes proposed by the assistant, read against the database to be drawn as a draft.
+     */
+    useEffect(() => {
+        if (!proposal) {
+            return;
+        }
+
+        const controller = new AbortController();
+
+        requestTableData<SchemaChangePreview>('post', erdAssistantPreviewUrl(project.id), {
+            data: { changes: proposal.changes },
+            signal: controller.signal,
+        })
+            .then((preview) => {
+                setDraftPreview({ toolCallId: proposal.toolCallId, preview });
+
+                // Every table of the draft is framed, the dropped ones too.
+                const [first, ...others] = [
+                    ...preview.draft.tables.map((table) => table.name),
+                    ...preview.draft.dropped,
+                ];
+
+                if (first) {
+                    setCenteredTable({ name: first, others, requestId: Date.now() });
+                }
+            })
+            .catch(
+                (exception: TableRequestError) =>
+                    !exception.cancelled &&
+                    setDraftPreview({
+                        toolCallId: proposal.toolCallId,
+                        preview: {
+                            valid: false,
+                            destructive: false,
+                            changes: [],
+                            errors: [{ change: '', field: null, message: exception.first() }],
+                            statements: [],
+                            failure: null,
+                            draft: { tables: [], dropped: [] },
+                        },
+                    }),
+            );
+
+        return () => controller.abort();
+    }, [project.id, proposal]);
+
+    const proposalPreview = proposal && draftPreview?.toolCallId === proposal.toolCallId ? draftPreview.preview : null;
+    const draft = proposal ? (proposalPreview?.draft ?? null) : (applyingPreview?.draft ?? null);
+
+    /**
+     * The schema with the draft of the assistant drawn over it.
+     */
+    const drawnSchema = useMemo(() => schemaWithDraft(schema, draft), [draft, schema]);
+
+    const answerProposal = (approved: boolean) => {
+        setApplyingPreview(approved ? proposalPreview : null);
+        assistant.respond(approved);
+    };
+
+    /**
      * The tables drawn: the isolated table with its neighbours, or every table the user did not hide. A new array
      * only when one of them changes, since each one lays the diagram out again.
      */
     const shownSchema = useMemo(() => {
         if (isolatedTable) {
-            const names = neighbourhood(schema, isolatedTable);
+            const names = neighbourhood(drawnSchema, isolatedTable);
 
-            return schema.filter((table) => names.has(table.name));
+            return drawnSchema.filter((table) => names.has(table.name));
         }
 
-        return hiddenTables.size ? schema.filter((table) => !hiddenTables.has(table.name)) : schema;
-    }, [schema, hiddenTables, isolatedTable]);
+        return hiddenTables.size ? drawnSchema.filter((table) => !hiddenTables.has(table.name)) : drawnSchema;
+    }, [drawnSchema, hiddenTables, isolatedTable]);
 
     const findingCounts = useMemo(
         () => (showFindings ? findingsByTable(diagnostics) : undefined),
@@ -318,18 +467,6 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
 
     const askChat = useCallback((text: string) => startConversation({ text, files: [] }), [startConversation]);
 
-    /**
-     * Read the tables, the diagram and its diagnostic again after a change of structure, then show the table changed.
-     */
-    const reloadSchema = (changedTable: string) =>
-        router.reload({
-            only: ['tables', 'schema', 'diagnostics'],
-            onSuccess: () => {
-                setSchemaVersion((version) => version + 1);
-                showTable(changedTable);
-            },
-        });
-
     const connectColumns = useCallback(
         (source: ColumnEnd, target: ColumnEnd) => setNewRelation({ source, target }),
         [],
@@ -377,7 +514,7 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({
         id: 'project-erd-layout',
         storage: localStorage,
-        panelIds: ['erd-tables', 'erd-diagram'],
+        panelIds: isAssistantOpen ? ['erd-tables', 'erd-diagram', 'erd-assistant'] : ['erd-tables', 'erd-diagram'],
     });
 
     if (connectionError !== null) {
@@ -454,6 +591,18 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                             </span>
                         )}
                         <div className="ml-auto flex flex-wrap items-center gap-2">
+                            {changesStructure && (
+                                <Button
+                                    variant={isAssistantOpen ? 'secondary' : 'outline'}
+                                    size="sm"
+                                    aria-pressed={isAssistantOpen}
+                                    tooltip={t('erd.assistant.open')}
+                                    onClick={() => setIsAssistantOpen((open) => !open)}
+                                >
+                                    <WandSparklesIcon />
+                                    {t('erd.assistant.label')}
+                                </Button>
+                            )}
                             {canCreateTable && (
                                 <Button variant="outline" size="sm" onClick={() => setDesignedTable({ table: null })}>
                                     <PlusIcon />
@@ -554,7 +703,18 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                     </div>
 
                     <div className="relative min-h-0 flex-1">
-                        {!schema.length ? (
+                        {(proposal || applyingPreview) && (
+                            <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-2">
+                                <DraftBar
+                                    preview={proposal ? proposalPreview : applyingPreview}
+                                    driver={driver}
+                                    isResponding={!proposal}
+                                    onApply={() => answerProposal(true)}
+                                    onReject={() => answerProposal(false)}
+                                />
+                            </div>
+                        )}
+                        {!drawnSchema.length ? (
                             <EmptyState
                                 icon={DatabaseIcon}
                                 title={t('erd.empty.none')}
@@ -615,6 +775,19 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                                                 findings={diagnostics?.findings.filter(
                                                     (finding) => finding.table === inspectedTable.name,
                                                 )}
+                                                onCreateRelation={
+                                                    canSomewhere('alter')
+                                                        ? (finding) =>
+                                                              finding.references &&
+                                                              setNewRelation({
+                                                                  source: {
+                                                                      table: finding.table,
+                                                                      column: finding.column,
+                                                                  },
+                                                                  target: finding.references,
+                                                              })
+                                                        : undefined
+                                                }
                                                 onShowTable={showTable}
                                                 onClose={() => setSelectedTable(null)}
                                                 actions={
@@ -681,6 +854,20 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                         )}
                     </div>
                 </ResizablePanel>
+                {isAssistantOpen && (
+                    <>
+                        <ResizableHandle className="bg-transparent" />
+                        <ResizablePanel
+                            id="erd-assistant"
+                            defaultSize="380px"
+                            minSize="300px"
+                            maxSize="50%"
+                            className="flex min-w-0 flex-col overflow-hidden rounded-lg border bg-background"
+                        >
+                            <ErdAssistantPanel assistant={assistant} onClose={() => setIsAssistantOpen(false)} />
+                        </ResizablePanel>
+                    </>
+                )}
             </ResizablePanelGroup>
 
             {newRelation && (
@@ -692,7 +879,9 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                     onClose={() => setNewRelation(null)}
                     onDone={() => {
                         setNewRelation(null);
-                        reloadSchema(newRelation.source.table);
+                        const table = newRelation.source.table;
+
+                        reloadSchema(() => showTable(table));
                     }}
                 />
             )}
@@ -706,7 +895,7 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                     onClose={() => setDesignedTable(null)}
                     onDone={(name) => {
                         setDesignedTable(null);
-                        reloadSchema(name);
+                        reloadSchema(() => showTable(name));
                     }}
                 />
             )}

@@ -9,6 +9,7 @@ use regex::Regex;
 
 use crate::cloning::expression;
 use crate::designer::{ColumnDesign, DefaultKind};
+use crate::models::Driver;
 
 pub const TYPES: [&str; 25] = [
     "string",
@@ -118,6 +119,113 @@ pub fn from_database(column: &Column) -> ReadType {
         } else {
             Vec::new()
         },
+    }
+}
+
+/// The type of a column as the database shows it once [`define`] wrote it, as the schema of the diagram reads it:
+/// the `column_type` of MySQL and MariaDB, the `format_type` of PostgreSQL, the declared type of SQLite. A column
+/// left as it is keeps the type the database gave it.
+pub fn shown_type(column: &ColumnDesign, driver: Driver) -> String {
+    if let Some(declared) = &column.db_type {
+        return declared.clone();
+    }
+
+    let length = column.length.unwrap_or(255);
+    let precision = column.precision.unwrap_or(10);
+    let scale = column.scale.unwrap_or(0);
+    // A float of more than 24 bits of precision is a double everywhere.
+    let single_float = column.precision.unwrap_or(53) <= 24;
+    let kind = column.kind.as_str();
+
+    match driver {
+        Driver::Sqlite => match kind {
+            "string" | "char" | "uuid" | "ulid" | "enum" => "varchar".to_owned(),
+            // SQLite writes the names of its own types in capitals, whatever their case in the statement.
+            "text" | "mediumText" | "longText" | "json" | "jsonb" => "TEXT".to_owned(),
+            "year" => "INTEGER".to_owned(),
+            kind if is_integer(kind) => "INTEGER".to_owned(),
+            "decimal" => "numeric".to_owned(),
+            "float" => "float".to_owned(),
+            "double" => "double".to_owned(),
+            "boolean" => "tinyint(1)".to_owned(),
+            "dateTime" | "timestamp" => "datetime".to_owned(),
+            "binary" => "BLOB".to_owned(),
+            kind => kind.to_lowercase(),
+        },
+        Driver::Pgsql => match kind {
+            "string" => format!("character varying({length})"),
+            "char" => format!("character({length})"),
+            "text" | "mediumText" | "longText" => "text".to_owned(),
+            "tinyInteger" | "smallInteger" => "smallint".to_owned(),
+            "mediumInteger" | "integer" | "year" => "integer".to_owned(),
+            "bigInteger" => "bigint".to_owned(),
+            "decimal" => format!("numeric({precision},{scale})"),
+            "float" if single_float => "real".to_owned(),
+            "float" | "double" => "double precision".to_owned(),
+            "dateTime" | "timestamp" => "timestamp(0) without time zone".to_owned(),
+            "time" => "time(0) without time zone".to_owned(),
+            "ulid" => "character varying(26)".to_owned(),
+            "binary" => "bytea".to_owned(),
+            "enum" => "character varying(255)".to_owned(),
+            kind => kind.to_lowercase(),
+        },
+        Driver::Mysql | Driver::Mariadb => {
+            let mariadb = driver == Driver::Mariadb;
+
+            match kind {
+                "string" => format!("varchar({length})"),
+                "char" => format!("char({length})"),
+                "mediumText" => "mediumtext".to_owned(),
+                "longText" => "longtext".to_owned(),
+                kind if is_integer(kind) => {
+                    let name = match kind {
+                        "tinyInteger" => "tinyint",
+                        "smallInteger" => "smallint",
+                        "mediumInteger" => "mediumint",
+                        "integer" => "int",
+                        _ => "bigint",
+                    };
+                    let unsigned = column.unsigned;
+                    // MariaDB still shows the display width MySQL 8 dropped.
+                    let width = match (mariadb, name, unsigned) {
+                        (false, ..) => String::new(),
+                        (true, "tinyint", false) => "(4)".to_owned(),
+                        (true, "tinyint", true) => "(3)".to_owned(),
+                        (true, "smallint", false) => "(6)".to_owned(),
+                        (true, "smallint", true) => "(5)".to_owned(),
+                        (true, "mediumint", false) => "(9)".to_owned(),
+                        (true, "mediumint", true) => "(8)".to_owned(),
+                        (true, "int", false) => "(11)".to_owned(),
+                        (true, "int", true) => "(10)".to_owned(),
+                        (true, ..) => "(20)".to_owned(),
+                    };
+
+                    format!("{name}{width}{}", if unsigned { " unsigned" } else { "" })
+                }
+                "decimal" => format!("decimal({precision},{scale})"),
+                "float" if single_float => "float".to_owned(),
+                "float" | "double" => "double".to_owned(),
+                "boolean" => "tinyint(1)".to_owned(),
+                // Laravel Rust writes a timestamp of MySQL as a datetime, which reaches beyond 2038.
+                "dateTime" | "timestamp" => "datetime".to_owned(),
+                "year" if mariadb => "year(4)".to_owned(),
+                "json" | "jsonb" if mariadb => "longtext".to_owned(),
+                "jsonb" => "json".to_owned(),
+                "uuid" if !mariadb => "char(36)".to_owned(),
+                "ulid" => "char(26)".to_owned(),
+                "binary" => "blob".to_owned(),
+                "enum" => format!(
+                    "enum({})",
+                    column
+                        .options
+                        .iter()
+                        .map(|option| format!("'{}'", option.replace('\'', "''")))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                kind => kind.to_lowercase(),
+            }
+        }
     }
 }
 
@@ -258,5 +366,48 @@ mod tests {
         assert_eq!(bare_name("varchar(255)"), "varchar");
         assert_eq!(bare_name("timestamp(0) without time zone"), "timestamp");
         assert_eq!(bare_name("double precision"), "double precision");
+    }
+
+    /// The whole list, checked against each engine, is in tests/erd_assistant.rs.
+    #[test]
+    fn a_column_is_shown_with_the_type_each_engine_gives_it() {
+        let column = |kind: &str, unsigned: bool| ColumnDesign {
+            original: None,
+            changed: false,
+            name: "value".to_owned(),
+            kind: kind.to_owned(),
+            length: None,
+            precision: Some(8),
+            scale: Some(2),
+            unsigned,
+            nullable: false,
+            default_kind: DefaultKind::None,
+            default: None,
+            auto_increment: false,
+            options: vec!["a".to_owned(), "it's".to_owned()],
+            db_type: None,
+        };
+
+        assert_eq!(shown_type(&column("decimal", false), Driver::Sqlite), "numeric");
+        assert_eq!(shown_type(&column("integer", false), Driver::Sqlite), "INTEGER");
+        assert_eq!(shown_type(&column("decimal", false), Driver::Pgsql), "numeric(8,2)");
+        assert_eq!(
+            shown_type(&column("string", false), Driver::Pgsql),
+            "character varying(255)"
+        );
+        assert_eq!(
+            shown_type(&column("bigInteger", true), Driver::Mysql),
+            "bigint unsigned"
+        );
+        assert_eq!(shown_type(&column("integer", false), Driver::Mariadb), "int(11)");
+        assert_eq!(shown_type(&column("enum", false), Driver::Mysql), "enum('a','it''s')");
+        assert_eq!(shown_type(&column("timestamp", false), Driver::Mysql), "datetime");
+
+        let kept = ColumnDesign {
+            db_type: Some("geometry".to_owned()),
+            ..column("text", false)
+        };
+
+        assert_eq!(shown_type(&kept, Driver::Mysql), "geometry");
     }
 }

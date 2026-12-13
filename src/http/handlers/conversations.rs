@@ -22,7 +22,7 @@ use crate::ai::instructions::AccessMode;
 use crate::ai::settings::AgentSettings;
 use crate::ai::target::Effort;
 use crate::ai::tools::Toolbox;
-use crate::ai::turn::{Start, Turn};
+use crate::ai::turn::{Agent, Start, Turn};
 use crate::ai::ui_stream::UiStream;
 use crate::ai::{instructions, title};
 use crate::exports::settings::ExportSettings;
@@ -332,27 +332,30 @@ pub async fn chat(
         access_mode => access_mode,
     };
     let access = TableAccess::of(&user, &project.key()).await?;
+    let conversation_id = conversation.id;
     let turn = Turn {
-        instructions: instructions::for_project(
-            &project,
-            connection.as_ref(),
-            &user,
-            access_mode,
-            input.locale.as_deref(),
-            &MemoryEntry::content(project.id).await?,
-        ),
-        toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into())
-            .in_conversation(conversation.id)
-            .in_project(project.id)
-            .with_files(&project.path, user.id)
-            .with_export_settings(ExportSettings::of(&user))
-            .with_max_rows(settings.max_rows)
-            .with_access(access),
         conversation,
-        provider,
-        model: input.model,
-        effort: input.effort,
-        max_steps: settings.max_steps,
+        agent: Agent {
+            instructions: instructions::for_project(
+                &project,
+                connection.as_ref(),
+                &user,
+                access_mode,
+                input.locale.as_deref(),
+                &MemoryEntry::content(project.id).await?,
+            ),
+            toolbox: Toolbox::new(access_mode, connection, tunnels.into(), schemas.into())
+                .in_conversation(conversation_id)
+                .in_project(project.id)
+                .with_files(&project.path, user.id)
+                .with_export_settings(ExportSettings::of(&user))
+                .with_max_rows(settings.max_rows)
+                .with_access(access),
+            provider,
+            model: input.model,
+            effort: input.effort,
+            max_steps: settings.max_steps,
+        },
     };
     let (sender, mut receiver) = mpsc::unbounded_channel();
 
@@ -382,7 +385,7 @@ enum Prompt {
 
 /// What the user decided for the calls waiting for their approval, by id, when the page sends the last answer of the
 /// agent back with their decisions rather than a new message.
-fn approval_decisions(messages: &[UiMessageInput]) -> Option<HashMap<String, bool>> {
+pub(crate) fn approval_decisions(messages: &[UiMessageInput]) -> Option<HashMap<String, bool>> {
     let last = messages.last().filter(|message| message.role == "assistant")?;
     let decisions: HashMap<String, bool> = last
         .parts
@@ -433,7 +436,7 @@ async fn paused_answer(conversation: &Conversation, decisions: HashMap<String, b
 }
 
 /// The text of a message of the page, its text parts one after the other.
-fn text_of(parts: &[Value]) -> String {
+pub(crate) fn text_of(parts: &[Value]) -> String {
     parts
         .iter()
         .filter(|part| part["type"] == "text")
@@ -443,7 +446,7 @@ fn text_of(parts: &[Value]) -> String {
 }
 
 /// The files joined to a message of the page, their bytes in a `data:` URL: at most 3, of 10 MB each.
-fn files_of(parts: &[Value]) -> laravel::Result<Vec<MessagePart>> {
+pub(crate) fn files_of(parts: &[Value]) -> laravel::Result<Vec<MessagePart>> {
     let Ok(files) = parts
         .iter()
         .filter(|part| part["type"] == "file")

@@ -1,5 +1,6 @@
 //! A turn of a conversation: the agent answers the last message of the user, with the whole conversation as its
-//! history, calling its tools as long as it needs them. The history is read from the database, never from the page.
+//! history, calling its tools as long as it needs them. The history of a conversation is read from the database, never
+//! from the page; an exchange that is not saved, like the one of the assistant of the diagram, gives its own.
 
 use std::collections::HashMap;
 
@@ -12,7 +13,7 @@ use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::stream::StreamExt;
 
-use crate::ai::answers::Running;
+use crate::ai::answers::{Answer, Running};
 use crate::ai::failure;
 use crate::ai::target::Effort;
 use crate::ai::tools::Toolbox;
@@ -21,8 +22,8 @@ use crate::models::{
     Conversation, ConversationMessage, MessagePart, MessageStatus, Provider, Role, TokenUsage, ToolPart, ToolState,
 };
 
-pub struct Turn {
-    pub conversation: Conversation,
+/// The agent that answers: the model, what it is told and the tools it calls.
+pub struct Agent {
     pub provider: Provider,
     pub model: String,
     pub effort: Effort,
@@ -30,6 +31,44 @@ pub struct Turn {
     pub toolbox: Toolbox,
     /// The calls to the model the answer may take, as the user chose in their settings.
     pub max_steps: usize,
+}
+
+/// A turn of a saved conversation.
+pub struct Turn {
+    pub conversation: Conversation,
+    pub agent: Agent,
+}
+
+/// An answer that paused for the approval of some of its calls, as it was kept.
+#[derive(Clone, Debug)]
+pub struct PausedAnswer {
+    pub parts: Vec<MessagePart>,
+    /// The provider that wrote it, which alone reads its replay again.
+    pub provider: Option<String>,
+    pub usage: Option<TokenUsage>,
+    /// The messages of the answer as its provider wrote them.
+    pub replay: Option<Vec<ChatMessage>>,
+}
+
+impl PausedAnswer {
+    /// The calls of the answer waiting for the user to approve them.
+    pub fn waiting_calls(&self) -> impl Iterator<Item = &ToolPart> {
+        self.parts.iter().filter_map(|part| match part {
+            MessagePart::Tool(tool) if tool.state == ToolState::ApprovalRequested => Some(tool),
+            _ => None,
+        })
+    }
+}
+
+/// An answer that ended, as it is kept.
+pub struct Ended {
+    pub status: MessageStatus,
+    pub parts: Vec<MessagePart>,
+    pub provider: String,
+    pub model: String,
+    pub usage: Option<TokenUsage>,
+    /// The messages of an answer that paused, as its provider wrote them.
+    pub replay: Option<Vec<ChatMessage>>,
 }
 
 /// Where the answer starts from.
@@ -75,12 +114,8 @@ const UNANSWERED_CALL: &str = "The user did not answer the approval request of t
 nothing was changed.";
 
 impl Turn {
-    /// Stream the answer of the agent, the model being called again with the answers of the tools it called, until it
-    /// writes its final text, takes all its steps, or calls a tool the user must approve first: the answer then pauses,
-    /// and goes on once the user decides. An answer the user stops keeps what was written until then, and is saved as
-    /// cancelled; an answer the page stops reading goes on until its end. An answer the provider fails to finish is not
-    /// saved, the user asking it again, unless a tool already ran: what it changed stays known.
-    pub async fn answer(mut self, running: Running, mut stream: UiStream, start: Start) -> laravel::Result<()> {
+    /// Stream the answer of the agent to the conversation, the whole conversation as its history, and save it.
+    pub async fn answer(self, running: Running, mut stream: UiStream, start: Start) -> laravel::Result<()> {
         let (paused, decisions) = match start {
             Start::New => (None, HashMap::new()),
             Start::Resume { paused, decisions } => (Some(*paused), decisions),
@@ -92,7 +127,82 @@ impl Turn {
             .into_iter()
             .filter(|message| paused.as_ref().is_none_or(|paused| paused.id != message.id))
             .collect();
-        let mut request = ChatRequest::from_messages(history(&earlier))
+        let resume = paused.as_ref().map(|message| PausedAnswer {
+            parts: message.parts.0.clone(),
+            provider: message.provider.clone(),
+            usage: message.usage.as_ref().map(|usage| usage.0.clone()),
+            replay: message.replay.as_ref().map(|replay| replay.0.clone()),
+        });
+        let history = history(earlier.iter().map(|message| (message.role, message.parts.as_slice())));
+        let ended = self
+            .agent
+            .answer(
+                history,
+                &running.answer,
+                &mut stream,
+                resume.map(|paused| (paused, decisions)),
+            )
+            .await?;
+
+        let Some(ended) = ended else {
+            return Ok(());
+        };
+
+        let parts = Json(ended.parts);
+        let status = ended.status;
+        let replay = ended.replay.map(Json);
+        let usage = ended.usage.map(Json);
+
+        match paused {
+            Some(mut message) => {
+                update!(message {
+                    parts,
+                    status,
+                    provider: Some(ended.provider),
+                    model: Some(ended.model),
+                    usage,
+                    replay,
+                })
+                .await?;
+            }
+            None => {
+                create!(ConversationMessage {
+                    conversation_id: self.conversation.id,
+                    role: Role::Assistant,
+                    parts,
+                    status,
+                    provider: Some(ended.provider),
+                    model: Some(ended.model),
+                    usage,
+                    replay,
+                })
+                .await?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Agent {
+    /// Stream the answer of the agent after the history, the model being called again with the answers of the tools
+    /// it called, until it writes its final text, takes all its steps, or calls a tool the user must approve first: the
+    /// answer then pauses, and goes on once the user decides, from the paused answer and what they decided for each of
+    /// its calls, by id. An answer the user stops keeps what was written until then, and ends as cancelled; an answer
+    /// the page stops reading goes on until its end. An answer the provider fails to finish gives nothing to keep, the
+    /// user asking it again, unless a tool already ran: what it changed stays known.
+    ///
+    /// # Errors
+    ///
+    /// When no client of the providers can be made.
+    pub async fn answer(
+        mut self,
+        history: Vec<ChatMessage>,
+        answer: &Answer,
+        stream: &mut UiStream,
+        resume: Option<(PausedAnswer, HashMap<String, bool>)>,
+    ) -> laravel::Result<Option<Ended>> {
+        let mut request = ChatRequest::from_messages(history)
             .with_system(&self.instructions)
             .with_tools(self.toolbox.definitions());
         let options = self
@@ -105,24 +215,25 @@ impl Turn {
         let mut usage = TokenUsage::default();
         let mut replay: Vec<ChatMessage> = Vec::new();
         let mut steps = 0;
+        let resumed = resume.is_some();
 
         stream.start();
 
-        if let Some(paused) = &paused {
-            replay = self.paused_replay(paused);
+        if let Some((paused, decisions)) = resume {
+            replay = self.paused_replay(&paused);
             steps = replay
                 .iter()
                 .filter(|message| message.role == ChatRole::Assistant)
                 .count();
-            usage = paused.usage.as_ref().map(|usage| usage.0.clone()).unwrap_or_default();
+            usage = paused.usage.clone().unwrap_or_default();
 
             for message in &replay {
                 request = request.append_message(message.clone());
             }
 
-            stream.continue_from(paused.parts.0.clone());
+            stream.continue_from(paused.parts.clone());
 
-            for response in self.run_decided(&paused.parts, &decisions, &running, &mut stream).await {
+            for response in self.run_decided(&paused, &decisions, answer, stream).await {
                 let response = ChatMessage::from(response);
 
                 request = request.append_message(response.clone());
@@ -131,7 +242,7 @@ impl Turn {
         }
 
         let outcome = loop {
-            if running.answer.is_cancelled() {
+            if answer.is_cancelled() {
                 break Outcome::Cancelled;
             }
 
@@ -146,10 +257,7 @@ impl Turn {
 
             steps += 1;
 
-            let content = match self
-                .step(&client, &request, &options, &running, &mut stream, &mut usage)
-                .await
-            {
+            let content = match self.step(&client, &request, &options, answer, stream, &mut usage).await {
                 StepOutcome::CalledTools(content) => content,
                 StepOutcome::Answered => break Outcome::Completed,
                 StepOutcome::Cancelled => break Outcome::Cancelled,
@@ -176,7 +284,7 @@ impl Turn {
 
                 let output = tokio::select! {
                     output = self.toolbox.call_with_id(&call.call_id, &call.fn_name, &call.fn_arguments) => output,
-                    () = running.answer.cancelled() => {
+                    () = answer.cancelled() => {
                         for stopped in calls[index..].iter().chain(waiting.iter().map(|(call, _)| *call)) {
                             stream.tool_error(&stopped.call_id, STOPPED_CALL);
                         }
@@ -193,7 +301,7 @@ impl Turn {
                 replay.push(response);
             }
 
-            if running.answer.is_cancelled() {
+            if answer.is_cancelled() {
                 break Outcome::Cancelled;
             }
 
@@ -222,8 +330,8 @@ impl Turn {
                 tracing::warn!(provider = %self.provider.id, model = %self.model, "the answer failed: {error}");
                 stream.fail(failure::message(&error));
 
-                if paused.is_none() && !stream.has_run_tools() {
-                    return Ok(());
+                if !resumed && !stream.has_run_tools() {
+                    return Ok(None);
                 }
 
                 MessageStatus::Completed
@@ -231,60 +339,28 @@ impl Turn {
         };
 
         let has_usage = usage.input_tokens.is_some() || usage.output_tokens.is_some();
-        let parts = Json(stream.take_parts());
-        let replay = (status == MessageStatus::Paused).then_some(Json(replay));
-        let usage = has_usage.then_some(Json(usage));
 
-        match paused {
-            Some(mut message) => {
-                update!(message {
-                    parts,
-                    status,
-                    provider: Some(self.provider.id.clone()),
-                    model: Some(self.model.clone()),
-                    usage,
-                    replay,
-                })
-                .await?;
-            }
-            None => {
-                create!(ConversationMessage {
-                    conversation_id: self.conversation.id,
-                    role: Role::Assistant,
-                    parts,
-                    status,
-                    provider: Some(self.provider.id.clone()),
-                    model: Some(self.model.clone()),
-                    usage,
-                    replay,
-                })
-                .await?;
-            }
-        }
-
-        Ok(())
+        Ok(Some(Ended {
+            status,
+            parts: stream.take_parts(),
+            provider: self.provider.id,
+            model: self.model,
+            usage: has_usage.then_some(usage),
+            replay: (status == MessageStatus::Paused).then_some(replay),
+        }))
     }
 
     /// What the paused answer said until it paused, without the answers of the calls waiting for the user: as its
     /// provider wrote it when it goes on with the same provider, rebuilt from its parts otherwise, since another
     /// provider cannot read what the first one returned.
-    fn paused_replay(&self, paused: &ConversationMessage) -> Vec<ChatMessage> {
+    fn paused_replay(&self, paused: &PausedAnswer) -> Vec<ChatMessage> {
         if let Some(replay) = &paused.replay
             && paused.provider.as_deref() == Some(self.provider.id.as_str())
         {
-            return replay.0.clone();
+            return replay.clone();
         }
 
-        let waiting: Vec<&str> = paused
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                MessagePart::Tool(tool) if tool.state == ToolState::ApprovalRequested => {
-                    Some(tool.tool_call_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
+        let waiting: Vec<&str> = paused.waiting_calls().map(|tool| tool.tool_call_id.as_str()).collect();
 
         assistant_entries(&paused.parts)
             .into_iter()
@@ -302,18 +378,12 @@ impl Turn {
     /// Run the calls the user approved, and answer those they rejected, in the order the model called them.
     async fn run_decided(
         &mut self,
-        parts: &[MessagePart],
+        paused: &PausedAnswer,
         decisions: &HashMap<String, bool>,
-        running: &Running,
+        answer: &Answer,
         stream: &mut UiStream,
     ) -> Vec<ToolResponse> {
-        let waiting: Vec<&ToolPart> = parts
-            .iter()
-            .filter_map(|part| match part {
-                MessagePart::Tool(tool) if tool.state == ToolState::ApprovalRequested => Some(tool),
-                _ => None,
-            })
-            .collect();
+        let waiting: Vec<&ToolPart> = paused.waiting_calls().collect();
         let mut responses = Vec::new();
 
         for (index, call) in waiting.iter().enumerate() {
@@ -330,7 +400,7 @@ impl Turn {
 
             let output = tokio::select! {
                 output = self.toolbox.call_with_id(id, call.tool_name(), &call.input) => output,
-                () = running.answer.cancelled() => {
+                () = answer.cancelled() => {
                     for stopped in &waiting[index..] {
                         stream.tool_error(&stopped.tool_call_id, STOPPED_CALL);
                         responses.push(ToolResponse::new(&stopped.tool_call_id, STOPPED_CALL));
@@ -353,11 +423,10 @@ impl Turn {
         client: &Client,
         request: &ChatRequest,
         options: &ChatOptions,
-        running: &Running,
+        answer: &Answer,
         stream: &mut UiStream,
         usage: &mut TokenUsage,
     ) -> StepOutcome {
-        let answer = &running.answer;
         let target = self.provider.service_target(&self.model);
 
         let response = tokio::select! {
@@ -430,19 +499,26 @@ enum Entry {
 /// The conversation as the model reads it: a message of the user with the files joined to it, an answer of the agent
 /// with its rounds of tool calls. A message without text, such as an answer stopped before its first word, is left
 /// out, and the messages of a same role following each other are joined: some providers refuse both.
-pub fn history(messages: &[ConversationMessage]) -> Vec<ChatMessage> {
+pub fn history<'a>(messages: impl IntoIterator<Item = (Role, &'a [MessagePart])>) -> Vec<ChatMessage> {
     let mut entries: Vec<Entry> = Vec::new();
 
-    for message in messages {
-        match message.role {
+    for (role, parts) in messages {
+        match role {
             Role::User => {
-                let text = message.text();
+                let text = parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        MessagePart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
 
                 if text.trim().is_empty() {
                     continue;
                 }
 
-                let files: Vec<ContentPart> = message.parts.iter().filter_map(file_content).collect();
+                let files: Vec<ContentPart> = parts.iter().filter_map(file_content).collect();
 
                 match entries.last_mut() {
                     Some(Entry::User {
@@ -457,7 +533,7 @@ pub fn history(messages: &[ConversationMessage]) -> Vec<ChatMessage> {
                 }
             }
             Role::Assistant => {
-                for entry in assistant_entries(&message.parts) {
+                for entry in assistant_entries(parts) {
                     match (entries.last_mut(), entry) {
                         (Some(Entry::Assistant { text: joined }), Entry::Assistant { text }) => {
                             joined.push_str("\n\n");

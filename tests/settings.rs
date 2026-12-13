@@ -156,11 +156,18 @@ async fn the_agent_settings_are_saved_and_shared_with_every_page(app: Applicatio
         .assert_inertia()
         .equals("auth.user.settings.agent.accessMode", "read-only")
         .equals("auth.user.settings.agent.maxSteps", 15)
-        .equals("auth.user.settings.agent.maxRows", 200);
+        .equals("auth.user.settings.agent.maxRows", 200)
+        .equals("auth.user.settings.agent.schemaApplyMode", "draft");
 
     app.put("/settings/agent")
         .acting_as(&user)
-        .json(json!({ "accessMode": "read-write", "effort": "high", "maxSteps": 30, "maxRows": 500 }))
+        .json(json!({ "accessMode": "read-only", "effort": "high", "maxSteps": 30, "maxRows": 500, "schemaApplyMode": "always" }))
+        .await
+        .assert_unprocessable();
+
+    app.put("/settings/agent")
+        .acting_as(&user)
+        .json(json!({ "accessMode": "read-write", "effort": "high", "maxSteps": 30, "maxRows": 500, "schemaApplyMode": "additions" }))
         .await
         .assert_ok()
         .assert_json_path("message", "settings.messages.agent_saved");
@@ -170,7 +177,7 @@ async fn the_agent_settings_are_saved_and_shared_with_every_page(app: Applicatio
 
     assert_eq!(
         saved["agent"],
-        json!({ "accessMode": "read-write", "effort": "high", "maxSteps": 30, "maxRows": 500 })
+        json!({ "accessMode": "read-write", "effort": "high", "maxSteps": 30, "maxRows": 500, "schemaApplyMode": "additions" })
     );
     assert_eq!(saved["export"]["format"], "csv");
 

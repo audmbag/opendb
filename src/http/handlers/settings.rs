@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::ai::instructions::AccessMode;
-use crate::ai::settings::AgentSettings;
+use crate::ai::settings::{AgentSettings, SchemaApplyMode};
 use crate::ai::target::Effort;
 use crate::exports::settings::ExportSettings;
 use crate::exports::{Compression, ExportFormat};
@@ -59,6 +59,9 @@ pub struct AgentInput {
         between(10.0, 1000.0).message(r#"{"key":"validation.between.numeric","params":{"min":10,"max":1000}}"#),
     )]
     pub max_rows: usize,
+    /// When the changes of the assistant of the diagram run; the default one for a page that does not send it.
+    #[serde(default)]
+    pub schema_apply_mode: SchemaApplyMode,
 }
 
 /// Save how the agent behaves by default, the other settings of the user kept as they are.
@@ -71,6 +74,7 @@ pub async fn update_agent(
         effort: input.effort,
         max_steps: input.max_steps,
         max_rows: input.max_rows,
+        schema_apply_mode: input.schema_apply_mode,
     };
     let settings = agent.saved_in(user.settings.as_ref());
 

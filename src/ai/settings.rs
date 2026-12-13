@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 
+use laravel::prelude::Enum;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +17,28 @@ use crate::models::User;
 pub const STEPS: RangeInclusive<usize> = 3..=50;
 pub const ROWS: RangeInclusive<usize> = 10..=1000;
 
+/// When the changes of structure asked by the assistant of the diagram run: once the user applies the draft drawn in
+/// the diagram, at once for what only adds to the structure, or always at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "lowercase")]
+pub enum SchemaApplyMode {
+    #[default]
+    Draft,
+    Additions,
+    Auto,
+}
+
+impl SchemaApplyMode {
+    /// Whether changes wait for the user, `destructive` telling that some of them drop or change what exists.
+    pub fn requires_approval(self, destructive: bool) -> bool {
+        match self {
+            Self::Draft => true,
+            Self::Additions => destructive,
+            Self::Auto => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSettings {
@@ -23,6 +46,7 @@ pub struct AgentSettings {
     pub effort: Effort,
     pub max_steps: usize,
     pub max_rows: usize,
+    pub schema_apply_mode: SchemaApplyMode,
 }
 
 impl Default for AgentSettings {
@@ -32,6 +56,7 @@ impl Default for AgentSettings {
             effort: Effort::Default,
             max_steps: 15,
             max_rows: 200,
+            schema_apply_mode: SchemaApplyMode::Draft,
         }
     }
 }
@@ -52,6 +77,7 @@ impl AgentSettings {
             effort: decoded(value("effort")).unwrap_or(defaults.effort),
             max_steps: within(value("maxSteps"), &STEPS).unwrap_or(defaults.max_steps),
             max_rows: within(value("maxRows"), &ROWS).unwrap_or(defaults.max_rows),
+            schema_apply_mode: decoded(value("schemaApplyMode")).unwrap_or(defaults.schema_apply_mode),
         }
     }
 
@@ -91,7 +117,7 @@ mod tests {
     #[test]
     fn a_value_missing_or_out_of_its_range_falls_back_to_its_default() {
         let settings = json!({
-            "agent": { "accessMode": "read-write", "effort": "extreme", "maxSteps": 500, "maxRows": 50 },
+            "agent": { "accessMode": "read-write", "effort": "extreme", "maxSteps": 500, "maxRows": 50, "schemaApplyMode": "auto" },
         });
 
         assert_eq!(
@@ -101,6 +127,7 @@ mod tests {
                 effort: Effort::Default,
                 max_steps: 15,
                 max_rows: 50,
+                schema_apply_mode: SchemaApplyMode::Auto,
             }
         );
         assert_eq!(AgentSettings::read(None), AgentSettings::default());

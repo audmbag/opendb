@@ -23,7 +23,8 @@ export const ToolHeader = ({
 
     return (
         <CollapsibleTrigger className={cn('flex w-full items-center justify-between gap-4 p-3', className)} {...props}>
-            <div className="flex items-center gap-2">
+            {/* The status goes under the name when the panel is too narrow for both, like the assistant of the diagram. */}
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-left">
                 {toolMetadata ? (
                     <toolMetadata.icon className={cn('size-4 text-muted-foreground')} />
                 ) : (

@@ -29,9 +29,9 @@ pub struct TableName {
 
 /// What the endpoints need to reach the database of the project.
 pub struct Services {
-    tunnels: Inject<Tunnels>,
-    schemas: Inject<Schemas>,
-    database: Inject<DatabaseManager>,
+    pub tunnels: Inject<Tunnels>,
+    pub schemas: Inject<Schemas>,
+    pub database: Inject<DatabaseManager>,
 }
 
 /// The structure of the table, as the designer edits it.
@@ -464,7 +464,7 @@ fn body(request: &Request) -> Value {
         .unwrap_or_default()
 }
 
-async fn project_config(project: &Project) -> laravel::Result<DriverConfig> {
+pub(crate) async fn project_config(project: &Project) -> laravel::Result<DriverConfig> {
     DriverConfig::query()
         .filter(DriverConfig::project_id.eq(project.id))
         .first_or_fail()
@@ -473,7 +473,7 @@ async fn project_config(project: &Project) -> laravel::Result<DriverConfig> {
 
 /// Run the work on the database of the project, as the user reaches it, then close the connections. After a change of
 /// structure, the schema kept for the pages is read again.
-async fn on_database<T: Serialize>(
+pub(crate) async fn on_database<T: Serialize>(
     project: &Project,
     user: &User,
     services: &Services,

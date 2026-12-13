@@ -13,6 +13,7 @@ use crate::ai::assistant::{self, AssistantError};
 use crate::ai::instructions::language_name;
 use crate::ai::tools::english;
 use crate::ai::tools::{AgentTool, Toolbox};
+use crate::designer::agent_input::{self, column, foreign_key, index, key_type, objects, same_key_type, strings};
 use crate::designer::{TableDesign, catalog, reader, validator};
 use crate::models::{Driver, Provider};
 
@@ -148,48 +149,9 @@ choices worth checking. Never list the columns: the form shows them.",
 }
 
 fn tool() -> Tool {
-    let column = json!({
-        "type": "object",
-        "properties": {
-            "name": { "type": "string", "description": "Name of the column." },
-            "type": { "type": "string", "enum": catalog::TYPES, "description": "Type of the column." },
-            "length": { "type": "integer", "description": "Length of a string or char column (255 by default)." },
-            "precision": { "type": "integer", "description": "Total digits of a decimal column." },
-            "scale": { "type": "integer", "description": "Digits after the point of a decimal column." },
-            "unsigned": { "type": "boolean", "description": "Unsigned number (MySQL and MariaDB)." },
-            "nullable": { "type": "boolean", "description": "Accepts NULL. False by default." },
-            "default": { "type": "string", "description": "Default value, or the SQL expression when defaultKind is \"expression\"." },
-            "defaultKind": {
-                "type": "string",
-                "enum": validator::DEFAULT_KINDS,
-                "description": "\"value\" (the default when a default is given), \"current\" for CURRENT_TIMESTAMP, \"expression\" for an SQL expression."
-            },
-            "autoIncrement": { "type": "boolean", "description": "Auto-incremented integer: it alone is the primary key." },
-            "options": { "type": "array", "items": { "type": "string" }, "description": "Values of an enum column." },
-        },
-        "required": ["name"],
-    });
-    let index = json!({
-        "type": "object",
-        "properties": {
-            "columns": { "type": "array", "items": { "type": "string" } },
-            "unique": { "type": "boolean" },
-            "name": { "type": "string", "description": "Leave empty for the default name." },
-        },
-        "required": ["columns"],
-    });
-    let foreign_key = json!({
-        "type": "object",
-        "properties": {
-            "columns": { "type": "array", "items": { "type": "string" }, "description": "Columns of this table." },
-            "referencesTable": { "type": "string" },
-            "referencesColumns": { "type": "array", "items": { "type": "string" } },
-            "onDelete": { "type": "string", "enum": validator::FOREIGN_KEY_ACTIONS },
-            "onUpdate": { "type": "string", "enum": validator::FOREIGN_KEY_ACTIONS },
-            "name": { "type": "string", "description": "Leave empty for the default name." },
-        },
-        "required": ["columns", "referencesTable", "referencesColumns"],
-    });
+    let column = agent_input::column_schema(false);
+    let index = agent_input::index_schema();
+    let foreign_key = agent_input::foreign_key_schema();
 
     Tool::new(TOOL)
         .with_description(
@@ -264,12 +226,7 @@ async fn propose(
         "foreignKeys": objects(arguments.get("foreignKeys")).into_iter().map(foreign_key).collect::<Vec<_>>(),
     });
 
-    let design = validator::validate(&input, None).map_err(|errors| {
-        errors
-            .into_iter()
-            .map(|(field, message)| format!("{field}: {}", english_message(&field, &message)))
-            .collect::<Vec<_>>()
-    })?;
+    let design = validator::validate(&input, None).map_err(agent_input::english_errors)?;
 
     let mut errors = Vec::new();
 
@@ -338,133 +295,6 @@ async fn propose(
     if errors.is_empty() { Ok(design) } else { Err(errors) }
 }
 
-/// Whether a column can reference another one on MySQL and MariaDB: two integers of the same size and sign. Other types
-/// are left to the database.
-fn same_key_type(kind: &str, unsigned: bool, referenced: &str, referenced_unsigned: bool) -> bool {
-    if !catalog::is_integer(kind) && !catalog::is_integer(referenced) {
-        return true;
-    }
-
-    kind == referenced && unsigned == referenced_unsigned
-}
-
-fn key_type(kind: &str, unsigned: bool) -> String {
-    if unsigned {
-        format!("{kind} unsigned")
-    } else {
-        kind.to_owned()
-    }
-}
-
-/// A validation message in English, its field named by the last part of its path.
-fn english_message(field: &str, message: &str) -> String {
-    let attribute = field
-        .rsplit('.')
-        .find(|part| part.parse::<usize>().is_err())
-        .unwrap_or(field);
-
-    match serde_json::from_str::<Value>(message) {
-        Ok(Value::Object(object)) => {
-            let key = object.get("key").and_then(Value::as_str).unwrap_or_default();
-            let params: Vec<(String, String)> = object
-                .get("params")
-                .and_then(Value::as_object)
-                .map(|params| {
-                    params
-                        .iter()
-                        .map(|(name, value)| {
-                            (
-                                name.clone(),
-                                value.as_str().map_or_else(|| value.to_string(), str::to_owned),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut replacements: Vec<(&str, &str)> = vec![("attribute", attribute)];
-
-            replacements.extend(params.iter().map(|(name, value)| (name.as_str(), value.as_str())));
-
-            english::message(key, &replacements)
-        }
-        _ => english::message(message, &[("attribute", attribute)]),
-    }
-}
-
-fn objects(value: Option<&Value>) -> Vec<&Map<String, Value>> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_object).collect())
-        .unwrap_or_default()
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default()
-}
-
-/// A column of the designer from the few attributes the agent gives: a default value without a kind is a value, and
-/// every other attribute takes the value of the form of the designer.
-fn column(column: &Map<String, Value>) -> Value {
-    let default = match column.get("default") {
-        Some(Value::Bool(flag)) => Some(if *flag { "1".to_owned() } else { "0".to_owned() }),
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(Value::Number(number)) => Some(number.to_string()),
-        _ => None,
-    };
-    let flag = |name: &str| column.get(name).and_then(Value::as_bool).unwrap_or(false);
-
-    json!({
-        "original": null,
-        "changed": false,
-        "name": column.get("name").cloned().unwrap_or(Value::Null),
-        "type": column.get("type").cloned().unwrap_or(Value::Null),
-        "length": column.get("length").cloned().unwrap_or(Value::Null),
-        "precision": column.get("precision").cloned().unwrap_or(Value::Null),
-        "scale": column.get("scale").cloned().unwrap_or(Value::Null),
-        "unsigned": flag("unsigned"),
-        "nullable": flag("nullable"),
-        "defaultKind": column
-            .get("defaultKind")
-            .cloned()
-            .unwrap_or_else(|| json!(if default.is_none() { "none" } else { "value" })),
-        "default": default,
-        "autoIncrement": flag("autoIncrement"),
-        "options": strings(column.get("options")),
-    })
-}
-
-fn index(index: &Map<String, Value>) -> Value {
-    json!({
-        "original": null,
-        "name": index.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()),
-        "columns": strings(index.get("columns")),
-        "unique": index.get("unique").and_then(Value::as_bool).unwrap_or(false),
-    })
-}
-
-fn foreign_key(foreign_key: &Map<String, Value>) -> Value {
-    let action = |name: &str| {
-        foreign_key
-            .get(name)
-            .and_then(Value::as_str)
-            .map(str::to_lowercase)
-            .filter(|action| !action.is_empty() && action != "no action")
-    };
-
-    json!({
-        "original": null,
-        "name": foreign_key.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()),
-        "columns": strings(foreign_key.get("columns")),
-        "referencesTable": foreign_key.get("referencesTable").cloned().unwrap_or(Value::Null),
-        "referencesColumns": strings(foreign_key.get("referencesColumns")),
-        "onDelete": action("onDelete"),
-        "onUpdate": action("onUpdate"),
-    })
-}
-
 /// The indexes without the plain ones whose columns start the primary key or another index: the database already reads
 /// those columns with it, like `customer_id` with a unique index on `customer_id, product_id`. Of two identical plain
 /// indexes, the first is kept.
@@ -526,13 +356,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             [indexes[1].clone(), indexes[3].clone()]
         );
-    }
-
-    #[test]
-    fn integers_reference_integers_of_the_same_size_and_sign() {
-        assert!(same_key_type("bigInteger", true, "bigInteger", true));
-        assert!(!same_key_type("integer", true, "bigInteger", true));
-        assert!(!same_key_type("bigInteger", false, "bigInteger", true));
-        assert!(same_key_type("uuid", false, "char", false));
     }
 }

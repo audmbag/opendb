@@ -5,13 +5,18 @@ export type AgentAccessModeSetting = 'read-only' | 'read-write';
 
 export type AgentEffortSetting = 'default' | 'high';
 
+/**
+ * When the changes of structure of the assistant of the diagram run: once the user applies its draft, at once for what
+ * only adds, or always at once.
+ */
+export type SchemaApplyModeSetting = 'draft' | 'additions' | 'auto';
+
 export type ExportFormatSetting = 'sql' | 'csv';
 
 export type ExportCompressionSetting = 'none' | 'zip' | 'gzip' | 'tar';
 
 /**
- * The global settings of the user, saved on the server and read by the agent. Those of the assistant of the diagram come
- * with the diagram.
+ * The global settings of the user, saved on the server and read by the agent and by the assistant of the diagram.
  */
 export interface UserSettings {
     agent: {
@@ -19,6 +24,7 @@ export interface UserSettings {
         effort: AgentEffortSetting;
         maxSteps: number;
         maxRows: number;
+        schemaApplyMode: SchemaApplyModeSetting;
     };
     export: {
         format: ExportFormatSetting;

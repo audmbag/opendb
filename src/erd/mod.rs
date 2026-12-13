@@ -2,6 +2,7 @@
 //! moved, its export as text, and the problems the doctor finds in it. The shapes are those of the export of Truss,
 //! which opendb used.
 
+pub mod assistant;
 pub mod doctor;
 pub mod export;
 pub mod layout;

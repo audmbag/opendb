@@ -34,7 +34,8 @@ impl Answer {
         }
     }
 
-    fn stop(&self) {
+    /// Stop the answer: it keeps what was written until then.
+    pub fn stop(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.cancel.notify_one();
     }

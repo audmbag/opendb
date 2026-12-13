@@ -2,6 +2,7 @@
 //! copy it or drop it. The statements are written by the schema builder of Laravel Rust for the engine of the project,
 //! as opendb wrote them with the one of Laravel.
 
+pub mod agent_input;
 pub mod assistant;
 pub mod builder;
 pub mod catalog;

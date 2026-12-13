@@ -4,9 +4,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config, erd,
-    file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
-    project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor, table_design,
-    tables, tool_forms, users,
+    erd_assistant, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files,
+    project_home, project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor,
+    table_design, tables, tool_forms, users,
 };
 use crate::http::middleware::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
@@ -169,6 +169,12 @@ pub fn routes(route: &mut Router) {
             route.get("/erd", erd::index);
             route.put("/erd/layout", erd::save_layout);
             route.post("/erd/export", erd::export);
+            // The assistant answers as long as the model writes; a message may join 3 pictures of 10 MB, in Base64.
+            route
+                .post("/erd/assistant/chat", erd_assistant::chat)
+                .middleware(Timeout::none())
+                .middleware(LimitBody::megabytes(48));
+            route.post("/erd/assistant/preview", erd_assistant::preview);
             route.post("/tables", table_design::store);
             route.post("/tables/preview", table_design::preview_create);
             route
