@@ -4,23 +4,39 @@ import {
     BotOffIcon,
     ChevronRightIcon,
     CopyIcon,
+    CopyPlusIcon,
+    EraserIcon,
     KeyRoundIcon,
     LinkIcon,
     ListTreeIcon,
+    PencilRulerIcon,
+    PlusIcon,
     SearchIcon,
     SquareTerminalIcon,
     Table2Icon,
+    TextCursorInputIcon,
+    Trash2Icon,
 } from 'lucide-react';
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import Button from '@/components/form/button';
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
+import {
+    ContextMenu,
+    ContextMenuContent,
+    ContextMenuItem,
+    ContextMenuSeparator,
+    ContextMenuTrigger,
+} from '@/components/ui/context-menu';
 import { Kbd } from '@/components/ui/kbd';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { cn } from '@/lib/utils';
 import { tableEndpoint } from '@/components/tables/routes';
+import type { Privilege } from '@/types/models/privilege';
 import type { TableRequestError } from './api';
 import { requestTableData } from './api';
 import type { TableOutline, TableSummary } from './types';
+
+export type TableAction = 'open' | 'design' | 'rename' | 'duplicate' | 'truncate' | 'drop';
 
 type Props = {
     projectId: string;
@@ -35,6 +51,12 @@ type Props = {
      */
     schemaVersion: number;
     onOpen: (table: string) => void;
+    /**
+     * The actions on the tables, in their context menu. The SQL editor and the ERD, which only read the tree, leave
+     * them out.
+     */
+    onAction?: (action: TableAction, table: string) => void;
+    onCreateTable?: () => void;
     onOpenConsole?: () => void;
     /**
      * A click on a column, like the SQL editor inserting its name at the cursor. Without it, the columns are not buttons.
@@ -219,6 +241,8 @@ export default function TableList({
     openTables,
     schemaVersion,
     onOpen,
+    onAction,
+    onCreateTable,
     onOpenConsole,
     onColumnSelect,
     columnsOnly = false,
@@ -585,6 +609,17 @@ export default function TableList({
                     {t('projects.menu.tables')}
                     <span className="text-xs font-normal text-muted-foreground tabular-nums">{tables.length}</span>
                 </h2>
+                {onCreateTable && (
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={onCreateTable}
+                        aria-label={t('tables.create')}
+                        tooltip={t('tables.create')}
+                    >
+                        <PlusIcon />
+                    </Button>
+                )}
                 {onOpenConsole && (
                     <Button
                         variant="ghost"
@@ -650,25 +685,73 @@ export default function TableList({
                         )}
                     </div>
                 </ContextMenuTrigger>
-                {menuTable && <TableContextMenu table={menuTable} onOpen={() => onOpen(menuTable)} />}
+                {menuTable && (
+                    <TableContextMenu
+                        table={menuTable}
+                        onAction={(action) => (action === 'open' ? onOpen(menuTable) : onAction?.(action, menuTable))}
+                        withActions={onAction !== undefined}
+                    />
+                )}
             </ContextMenu>
         </nav>
     );
 }
 
-function TableContextMenu({ table, onOpen }: { table: string; onOpen: () => void }) {
+function TableContextMenu({
+    table,
+    onAction,
+    withActions,
+}: {
+    table: string;
+    onAction: (action: TableAction) => void;
+    withActions: boolean;
+}) {
     const { t } = useLaravelReactI18n();
+    // The actions the privileges of the user on the table refuse are left out, as the server would refuse them.
+    const { canOnProject } = usePrivileges();
+    const can = (privilege: Privilege) => withActions && canOnProject(privilege, table);
 
     return (
         <ContextMenuContent className="w-56">
-            <ContextMenuItem onSelect={onOpen}>
+            <ContextMenuItem onSelect={() => onAction('open')}>
                 <Table2Icon />
                 {t('tables.list.open')}
             </ContextMenuItem>
+            {can('alter') && (
+                <ContextMenuItem onSelect={() => onAction('design')}>
+                    <PencilRulerIcon />
+                    {t('tables.workspace.edit_structure')}
+                </ContextMenuItem>
+            )}
+            {can('alter') && (
+                <ContextMenuItem onSelect={() => onAction('rename')}>
+                    <TextCursorInputIcon />
+                    {t('tables.workspace.rename')}
+                </ContextMenuItem>
+            )}
+            {withActions && canOnProject('create') && (
+                <ContextMenuItem onSelect={() => onAction('duplicate')}>
+                    <CopyPlusIcon />
+                    {t('tables.workspace.duplicate')}
+                </ContextMenuItem>
+            )}
             <ContextMenuItem onSelect={() => navigator.clipboard.writeText(table)}>
                 <CopyIcon />
                 {t('tables.list.copy_name')}
             </ContextMenuItem>
+            {can('drop') && (
+                <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem variant="destructive" onSelect={() => onAction('truncate')}>
+                        <EraserIcon />
+                        {t('tables.list.truncate')}
+                    </ContextMenuItem>
+                    <ContextMenuItem variant="destructive" onSelect={() => onAction('drop')}>
+                        <Trash2Icon />
+                        {t('common.delete')}
+                    </ContextMenuItem>
+                </>
+            )}
         </ContextMenuContent>
     );
 }

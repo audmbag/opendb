@@ -23,6 +23,7 @@ pub mod roles;
 pub mod session;
 pub mod settings;
 pub mod sql_editor;
+pub mod table_design;
 pub mod tables;
 pub mod tool_forms;
 pub mod users;

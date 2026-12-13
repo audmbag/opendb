@@ -1,19 +1,34 @@
 import { Head, router } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { DatabaseIcon, DatabaseZapIcon, SquareTerminalIcon, Table2Icon, Trash2Icon } from 'lucide-react';
+import {
+    DatabaseIcon,
+    DatabaseZapIcon,
+    EraserIcon,
+    PlusIcon,
+    SquareTerminalIcon,
+    Table2Icon,
+    Trash2Icon,
+} from 'lucide-react';
 import { Activity, useEffect, useState } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
+import { toast } from 'sonner';
 import AlertDialog from '@/components/alert-dialog';
 import { EmptyState } from '@/components/empty-state';
+import type { TableRequestError } from '@/components/tables/api';
+import { requestTableData } from '@/components/tables/api';
 import QueryConsole from '@/components/tables/console/query-console';
-import { tablesUrl } from '@/components/tables/routes';
+import TableDesigner from '@/components/tables/designer/table-designer';
+import TableNameDialog from '@/components/tables/dialogs/table-name-dialog';
+import { tableEndpoint, tablesUrl, tableUrl } from '@/components/tables/routes';
 import TableList from '@/components/tables/table-list';
+import type { TableAction } from '@/components/tables/table-list';
 import TableTabs from '@/components/tables/table-tabs';
 import type { TableStructure, TableSummary, TableView } from '@/components/tables/types';
 import { DEFAULT_VIEW, parseViewQuery } from '@/components/tables/view';
 import Workspace from '@/components/tables/workspace';
 import type { TableFocus } from '@/components/tables/workspace';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { formatInteger } from '@/lib/intl';
 import { createTableChangesStore, pendingChangesCount, TableChangesContext } from '@/store/use-table-changes-store';
 import type { TableChangesStore } from '@/store/use-table-changes-store';
@@ -46,10 +61,19 @@ type OpenTab =
           table: string;
           initialView: TableView;
           focus: TableFocus | null;
+          /**
+           * Changes when the rows of the table changed outside its tab, once it is emptied.
+           */
+          dataVersion: number;
           changes: TableChangesStore;
           grid: TableGridStore;
       }
     | { id: string; kind: 'console'; number: number; initialSql: string };
+
+type Dialog =
+    | { type: 'designer'; table: string | null }
+    | { type: 'name'; mode: 'rename' | 'duplicate'; table: string }
+    | null;
 
 /**
  * The tables opened in tabs are remembered for the next visit of the project.
@@ -73,6 +97,7 @@ const tableTab = (
         table,
         initialView,
         focus: focus ? { ...focus, nonce: Date.now() } : null,
+        dataVersion: 0,
         changes: createTableChangesStore(id),
         grid: createTableGridStore(),
     };
@@ -101,15 +126,20 @@ function restoreTabs(projectId: string, tables: TableSummary[], current: string 
 
 /**
  * The Tables page: the tables of the database in a tree, the ones opened in tabs that keep their state, each with its
- * rows, its structure and its definition, and consoles to run SQL.
+ * rows, its structure and its definition, consoles to run SQL, and the tables created and changed by hand.
  */
 export default function TablesIndex({ project, tables, table, structure, connectionError, completion }: Props) {
     const { t, tChoice } = useLaravelReactI18n();
+    // What the privileges of the user refuse on the whole database is left out, like the server would refuse it.
+    const { canOnProject } = usePrivileges();
+    const canCreateTable = canOnProject('create');
     const [tabs, setTabs] = useState<OpenTab[]>(() => restoreTabs(project.id, tables, table));
     const [activeId, setActiveId] = useState<string | null>(
         () => tabs.find((tab) => tab.kind === 'table' && tab.table === table)?.id ?? tabs[0]?.id ?? null,
     );
     const [schemaVersion, setSchemaVersion] = useState(0);
+    const [addressVersion, setAddressVersion] = useState(0);
+    const [dialog, setDialog] = useState<Dialog>(null);
 
     const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
     const activeTable = activeTab?.kind === 'table' ? activeTab.table : null;
@@ -132,7 +162,7 @@ export default function TablesIndex({ project, tables, table, structure, connect
         if (!activeTable) {
             window.history.replaceState(window.history.state, '', tablesUrl(project.id));
         }
-    }, [activeTable, project.id]);
+    }, [activeTable, project.id, addressVersion]);
 
     const openTable = (name: string, focus?: Omit<TableFocus, 'nonce'>) => {
         const existing = tabs.find((tab) => tab.kind === 'table' && tab.table === name);
@@ -172,12 +202,19 @@ export default function TablesIndex({ project, tables, table, structure, connect
     };
 
     /**
-     * Read the tables of the database again, and the columns the consoles complete, once a statement changed them.
+     * Read the tables of the database again, and the columns the consoles complete, once a statement changed them,
+     * then give the address back to the shown tab. What follows the change, like opening the table created, waits for
+     * the new list: a tab is never shown for a table the list does not have yet.
      */
-    const reloadTables = () => {
-        setSchemaVersion((version) => version + 1);
-        router.reload({ only: ['tables', 'completion'] });
-    };
+    const reloadTables = (then?: () => void) =>
+        router.reload({
+            only: ['tables', 'completion'],
+            onSuccess: () => {
+                setSchemaVersion((version) => version + 1);
+                then?.();
+            },
+            onFinish: () => setAddressVersion((version) => version + 1),
+        });
 
     /**
      * Close the tabs, after the user agreed to lose the changes some of them have not applied.
@@ -207,6 +244,10 @@ export default function TablesIndex({ project, tables, table, structure, connect
             }
         }
 
+        removeTabs(ids);
+    };
+
+    const removeTabs = (ids: string[]) => {
         if (activeId && ids.includes(activeId)) {
             const index = tabs.findIndex((tab) => tab.id === activeId);
             const next =
@@ -220,6 +261,108 @@ export default function TablesIndex({ project, tables, table, structure, connect
         }
 
         setTabs((current) => current.filter((tab) => !ids.includes(tab.id)));
+    };
+
+    /**
+     * The tab of a table renamed follows it under its new name.
+     */
+    const retarget = (from: string, to: string) =>
+        setTabs((current) =>
+            current.map((tab) => (tab.kind === 'table' && tab.table === from ? { ...tab, table: to } : tab)),
+        );
+
+    /**
+     * The rows of the table are read again in its tab, once they changed outside it.
+     */
+    const touchRows = (name: string) =>
+        setTabs((current) =>
+            current.map((tab) =>
+                tab.kind === 'table' && tab.table === name ? { ...tab, dataVersion: tab.dataVersion + 1 } : tab,
+            ),
+        );
+
+    /**
+     * The address must not name a table that changed its name or no longer exists when the list is read again.
+     */
+    const forgetTableAddress = () => window.history.replaceState(window.history.state, '', tablesUrl(project.id));
+
+    const runAction = async (action: TableAction, name: string) => {
+        switch (action) {
+            case 'open':
+                openTable(name);
+
+                return;
+            case 'design':
+                setDialog({ type: 'designer', table: name });
+
+                return;
+            case 'rename':
+            case 'duplicate':
+                setDialog({ type: 'name', mode: action, table: name });
+
+                return;
+            case 'truncate': {
+                const confirmed = await AlertDialog.call({
+                    title: t('tables.truncate.title', { table: name }),
+                    description: t('tables.truncate.description'),
+                    icon: EraserIcon,
+                    variant: 'destructive',
+                    confirmText: t('tables.truncate.confirm'),
+                    cancelText: t('common.cancel'),
+                });
+
+                if (!confirmed) {
+                    return;
+                }
+
+                try {
+                    const { deleted } = await requestTableData<{ deleted: number }>(
+                        'post',
+                        tableEndpoint(project.id, name, 'truncate'),
+                    );
+
+                    toast.success(t('tables.truncate.done', { table: name }), {
+                        description: tChoice('tables.truncate.deleted_rows', deleted, {
+                            count: formatInteger(deleted),
+                        }),
+                    });
+                    touchRows(name);
+                } catch (exception) {
+                    toast.error(t('tables.truncate.failed', { table: name }), {
+                        description: (exception as TableRequestError).first(),
+                    });
+                }
+
+                return;
+            }
+            case 'drop': {
+                const confirmed = await AlertDialog.call({
+                    title: t('tables.drop.title', { table: name }),
+                    description: t('tables.drop.description'),
+                    icon: Trash2Icon,
+                    variant: 'destructive',
+                    confirmText: t('tables.drop.confirm'),
+                    cancelText: t('common.cancel'),
+                });
+
+                if (!confirmed) {
+                    return;
+                }
+
+                try {
+                    await requestTableData('delete', tableUrl(project.id, name));
+
+                    toast.success(t('tables.drop.done', { table: name }));
+                    forgetTableAddress();
+                    removeTabs(tabs.filter((tab) => tab.kind === 'table' && tab.table === name).map((tab) => tab.id));
+                    reloadTables();
+                } catch (exception) {
+                    toast.error(t('tables.drop.failed', { table: name }), {
+                        description: (exception as TableRequestError).first(),
+                    });
+                }
+            }
+        }
     };
 
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -274,6 +417,8 @@ export default function TablesIndex({ project, tables, table, structure, connect
                         openTables={tabs.flatMap((tab) => (tab.kind === 'table' ? [tab.table] : []))}
                         schemaVersion={schemaVersion}
                         onOpen={openTable}
+                        onAction={runAction}
+                        onCreateTable={canCreateTable ? () => setDialog({ type: 'designer', table: null }) : undefined}
                         onOpenConsole={() => openConsole()}
                     />
                 </ResizablePanel>
@@ -307,10 +452,10 @@ export default function TablesIndex({ project, tables, table, structure, connect
                                                 tables={tableNames}
                                                 completion={completion}
                                                 initialSql={tab.initialSql}
-                                                onSchemaChanged={reloadTables}
+                                                onSchemaChanged={() => reloadTables()}
                                             />
                                         </div>
-                                    ) : (
+                                    ) : tableNames.includes(tab.table) ? (
                                         <TableChangesContext.Provider value={tab.changes}>
                                             <TableGridContext.Provider value={tab.grid}>
                                                 <Workspace
@@ -321,11 +466,31 @@ export default function TablesIndex({ project, tables, table, structure, connect
                                                     initialStructure={tab.table === table ? structure : null}
                                                     active={selected}
                                                     focus={tab.focus}
+                                                    schemaVersion={schemaVersion}
+                                                    dataVersion={tab.dataVersion}
+                                                    addressVersion={addressVersion}
                                                     onOpenTable={openTable}
+                                                    onAction={runAction}
                                                     onOpenConsole={openConsole}
+                                                    onSchemaChanged={() => reloadTables()}
                                                 />
                                             </TableGridContext.Provider>
                                         </TableChangesContext.Provider>
+                                    ) : (
+                                        <div className="flex flex-1 items-center justify-center rounded-lg rounded-t-none border bg-background p-6">
+                                            <EmptyState
+                                                icon={Table2Icon}
+                                                title={t('tables.missing.title')}
+                                                description={t('tables.missing.description', { table: tab.table })}
+                                                actions={[
+                                                    {
+                                                        label: t('tables.missing.close_tab'),
+                                                        variant: 'outline',
+                                                        onClick: () => removeTabs([tab.id]),
+                                                    },
+                                                ]}
+                                            />
+                                        </div>
                                     )}
                                 </div>
                             </Activity>
@@ -354,6 +519,16 @@ export default function TablesIndex({ project, tables, table, structure, connect
                                               },
                                           ]
                                         : []),
+                                    ...(canCreateTable
+                                        ? [
+                                              {
+                                                  label: t('tables.create'),
+                                                  icon: PlusIcon,
+                                                  variant: tables.length ? ('ghost' as const) : ('default' as const),
+                                                  onClick: () => setDialog({ type: 'designer', table: null }),
+                                              },
+                                          ]
+                                        : []),
                                     {
                                         label: t('tables.list.open_console'),
                                         icon: SquareTerminalIcon,
@@ -366,6 +541,54 @@ export default function TablesIndex({ project, tables, table, structure, connect
                     )}
                 </ResizablePanel>
             </ResizablePanelGroup>
+
+            {dialog?.type === 'designer' && (
+                <TableDesigner
+                    projectId={project.id}
+                    driver={driver}
+                    tables={tableNames}
+                    table={dialog.table}
+                    onClose={() => setDialog(null)}
+                    onDone={(name) => {
+                        const previous = dialog.table;
+
+                        setDialog(null);
+
+                        if (previous !== null && previous !== name) {
+                            forgetTableAddress();
+                        }
+
+                        reloadTables(() => {
+                            if (previous === null) {
+                                openTable(name);
+                            } else if (previous !== name) {
+                                retarget(previous, name);
+                            }
+                        });
+                    }}
+                />
+            )}
+
+            {dialog?.type === 'name' && (
+                <TableNameDialog
+                    projectId={project.id}
+                    table={dialog.table}
+                    mode={dialog.mode}
+                    onClose={() => setDialog(null)}
+                    onDone={(name) => {
+                        setDialog(null);
+
+                        if (dialog.mode === 'rename') {
+                            toast.success(t('tables.renamed', { from: dialog.table, to: name }));
+                            forgetTableAddress();
+                            reloadTables(() => retarget(dialog.table, name));
+                        } else {
+                            toast.success(t('tables.created', { table: name }));
+                            reloadTables(() => openTable(name));
+                        }
+                    }}
+                />
+            )}
         </>
     );
 }

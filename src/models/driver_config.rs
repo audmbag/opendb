@@ -351,7 +351,11 @@ impl ConnectionSettings {
     }
 
     /// A connection to the database, through its SSH tunnel when it has one.
-    async fn connect(&self, database: &DatabaseManager, tunnels: &Tunnels) -> Result<AnyConnection, ConnectionError> {
+    pub async fn connect(
+        &self,
+        database: &DatabaseManager,
+        tunnels: &Tunnels,
+    ) -> Result<AnyConnection, ConnectionError> {
         let forwarded = self.forward(tunnels).await?;
 
         database

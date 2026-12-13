@@ -22,6 +22,9 @@ pub struct Script {
     pub failure: Option<(u16, &'static str)>,
     /// A tool the model calls first, with its arguments as JSON: the text comes once the tool answered.
     pub tool_call: Option<(&'static str, &'static str)>,
+    /// The tools the model calls at once in a request that is not streamed, with their arguments as JSON: `title`
+    /// comes once they answered.
+    pub tool_calls: Vec<(&'static str, String)>,
 }
 
 pub struct FakeModel {
@@ -80,6 +83,15 @@ impl FakeModel {
         .await
     }
 
+    /// The bodies of every request received.
+    #[allow(dead_code)]
+    pub fn requests(&self) -> Vec<Value> {
+        self.requests
+            .lock()
+            .map(|requests| requests.clone())
+            .unwrap_or_default()
+    }
+
     /// The bodies of the requests received, the streamed ones only. The tasks of the agent outside the chat stream
     /// nothing, so some tests never read them.
     #[allow(dead_code)]
@@ -130,6 +142,32 @@ fn response(script: &Script, body: &Value) -> String {
         );
     }
 
+    let tool_answered = body["messages"]
+        .as_array()
+        .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+
+    if body["stream"] != true && !script.tool_calls.is_empty() && !tool_answered {
+        let calls: Vec<Value> = script
+            .tool_calls
+            .iter()
+            .enumerate()
+            .map(|(index, (name, arguments))| {
+                json!({ "id": format!("call_{}", index + 1), "type": "function", "function": { "name": name, "arguments": arguments } })
+            })
+            .collect();
+        let completion = json!({
+            "id": "tools",
+            "object": "chat.completion",
+            "choices": [{ "index": 0, "message": { "role": "assistant", "content": null, "tool_calls": calls }, "finish_reason": "tool_calls" }],
+        })
+        .to_string();
+
+        return format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{completion}",
+            completion.len()
+        );
+    }
+
     if body["stream"] != true {
         let completion = json!({
             "id": "title",
@@ -145,9 +183,6 @@ fn response(script: &Script, body: &Value) -> String {
     }
 
     let mut events = String::new();
-    let tool_answered = body["messages"]
-        .as_array()
-        .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
 
     if let Some((name, arguments)) = script.tool_call.filter(|_| !tool_answered) {
         for delta in [

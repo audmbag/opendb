@@ -3,10 +3,10 @@ use laravel::http::middleware::{LimitBody, PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config,
-    erd, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
-    project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor, tables,
-    tool_forms, users,
+    agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config, erd,
+    file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files, project_home,
+    project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor, table_design,
+    tables, tool_forms, users,
 };
 use crate::http::middleware::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
@@ -169,6 +169,23 @@ pub fn routes(route: &mut Router) {
             route.get("/erd", erd::index);
             route.put("/erd/layout", erd::save_layout);
             route.post("/erd/export", erd::export);
+            route.post("/tables", table_design::store);
+            route.post("/tables/preview", table_design::preview_create);
+            route
+                .post("/tables/ai/design", table_design::design)
+                .middleware(Timeout::none());
+            route.get("/tables/{table}/design", table_design::show);
+            route.post("/tables/{table}/design/preview", table_design::preview_update);
+            route.put("/tables/{table}/design", table_design::update);
+            route.post(
+                "/tables/{table}/columns/move/preview",
+                table_design::preview_column_move,
+            );
+            route.post("/tables/{table}/columns/move", table_design::move_column);
+            route.post("/tables/{table}/rename", table_design::rename);
+            route.post("/tables/{table}/duplicate", table_design::duplicate);
+            route.post("/tables/{table}/truncate", table_design::truncate);
+            route.delete("/tables/{table}", table_design::destroy);
             route.get("/tables/{table?}", tables::index);
             route.get("/tables/{table}/rows", tables::rows);
             route.get("/tables/{table}/count", tables::count);

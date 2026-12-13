@@ -55,6 +55,25 @@ export const tableEndpoint = (
         | 'record-form'
         | 'records'
         | 'changes'
-        | 'changes/preview',
+        | 'changes/preview'
+        | 'design'
+        | 'design/preview'
+        | 'columns/move'
+        | 'columns/move/preview'
+        | 'rename'
+        | 'duplicate'
+        | 'truncate',
     query: QueryParams = {},
 ): string => `/${projectId}/tables/${encodeURIComponent(table)}/${endpoint}${queryString(query)}`;
+
+/**
+ * The address of a table itself, which drops it.
+ */
+export const tableUrl = (projectId: string, table: string): string =>
+    `/${projectId}/tables/${encodeURIComponent(table)}`;
+
+/**
+ * An endpoint about the tables of the project: creating one, the statements creating it, or the assistant designing it.
+ */
+export const tablesEndpoint = (projectId: string, endpoint: '' | 'preview' | 'ai/design' = ''): string =>
+    `/${projectId}/tables${endpoint === '' ? '' : `/${endpoint}`}`;

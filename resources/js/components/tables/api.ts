@@ -10,6 +10,10 @@ export class TableRequestError extends Error {
         public readonly errors: Record<string, string[]> = {},
         public readonly status = 0,
         public readonly cancelled = false,
+        /**
+         * The statement the database refused, when a change of structure fails.
+         */
+        public readonly statement: string | null = null,
     ) {
         super(message);
     }
@@ -69,6 +73,7 @@ export function errorOfResponse(status: number, data: string): TableRequestError
     let body: {
         message?: string;
         errors?: Record<string, string[]>;
+        statement?: string;
     } = {};
 
     try {
@@ -78,9 +83,15 @@ export function errorOfResponse(status: number, data: string): TableRequestError
     }
 
     // The server sends the key of a message with its parameters, or the database's own words. A refused value is
-    // named by its column, the last part of its field: `email`, or `changes.0.values.email`.
+    // named by its column, the last part of its field: `email`, or `changes.0.values.email`. A field of the designer
+    // is named by its last word: `name` for `columns.0.name`.
     const translate = (field: string, text: string) =>
-        translateError(trans, /(?:^|\.values\.)([^.]+)$/.exec(field)?.[1] ?? field, text, null) ?? text;
+        translateError(
+            trans,
+            /(?:^|\.values\.)([^.]+)$/.exec(field)?.[1] ?? /([^.\d][^.]*)(?:\.\d+)?$/.exec(field)?.[1] ?? field,
+            text,
+            null,
+        ) ?? text;
     const errors = Object.fromEntries(
         Object.entries(body.errors ?? {}).map(([field, messages]) => [
             field,
@@ -92,5 +103,5 @@ export function errorOfResponse(status: number, data: string): TableRequestError
         (body.message ? translate('', body.message) : null) ??
         (status === 404 ? trans('tables.errors.table_missing') : trans('tables.errors.status', { status: status }));
 
-    return new TableRequestError(message, errors, status);
+    return new TableRequestError(message, errors, status, false, body.statement || null);
 }

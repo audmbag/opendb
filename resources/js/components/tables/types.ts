@@ -161,3 +161,81 @@ export type ConsoleRun = {
      */
     transaction?: 'committed' | 'rolled_back' | null;
 };
+
+export type DesignColumnType =
+    | 'string'
+    | 'char'
+    | 'text'
+    | 'mediumText'
+    | 'longText'
+    | 'tinyInteger'
+    | 'smallInteger'
+    | 'mediumInteger'
+    | 'integer'
+    | 'bigInteger'
+    | 'decimal'
+    | 'float'
+    | 'double'
+    | 'boolean'
+    | 'date'
+    | 'dateTime'
+    | 'timestamp'
+    | 'time'
+    | 'year'
+    | 'json'
+    | 'jsonb'
+    | 'uuid'
+    | 'ulid'
+    | 'binary'
+    | 'enum'
+    | 'custom';
+
+export type DefaultKind = 'none' | 'value' | 'current' | 'expression';
+
+/**
+ * A column of the designer. `original` is its name in the database, null for a new column; `changed` tells that
+ * its definition must be written again.
+ */
+export type ColumnDesign = {
+    original: string | null;
+    changed: boolean;
+    name: string;
+    type: DesignColumnType;
+    dbType?: string;
+    length: number | null;
+    precision: number | null;
+    scale: number | null;
+    unsigned: boolean;
+    nullable: boolean;
+    defaultKind: DefaultKind;
+    default: string | null;
+    autoIncrement: boolean;
+    options: string[];
+};
+
+export type IndexDesign = {
+    original: string | null;
+    name: string | null;
+    columns: string[];
+    unique: boolean;
+};
+
+export type ForeignKeyAction = 'cascade' | 'restrict' | 'set null' | 'set default' | 'no action';
+
+export type ForeignKeyDesign = {
+    original: string | null;
+    name: string | null;
+    columns: string[];
+    referencesTable: string;
+    referencesColumns: string[];
+    onDelete: ForeignKeyAction | null;
+    onUpdate: ForeignKeyAction | null;
+};
+
+export type TableDesign = {
+    name: string;
+    columns: ColumnDesign[];
+    primaryKey: string[];
+    indexes: IndexDesign[];
+    foreignKeys: ForeignKeyDesign[];
+};

@@ -1,15 +1,22 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import {
     ChevronDownIcon,
+    CopyPlusIcon,
+    EllipsisIcon,
+    EraserIcon,
     FilterIcon,
     FormInputIcon,
+    PencilRulerIcon,
     PlusIcon,
     RefreshCwIcon,
     SearchXIcon,
     Table2Icon,
+    TextCursorInputIcon,
+    Trash2Icon,
     XIcon,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
 import { toast } from 'sonner';
 import { describeKey } from '@/components/ai/artifacts/record/format';
@@ -31,6 +38,7 @@ import RecordPanel from '@/components/tables/record-panel';
 import { tablesUrl } from '@/components/tables/routes';
 import SelectionActionBar from '@/components/tables/selection-action-bar';
 import StructureView from '@/components/tables/structure-view';
+import type { TableAction } from '@/components/tables/table-list';
 import type { Filter, FilterMatch, TableColumn, TableStructure, TableView } from '@/components/tables/types';
 import { useTableStructure } from '@/components/tables/use-table-structure';
 import { newFilterId, nextSorts, viewQuery } from '@/components/tables/view';
@@ -40,6 +48,7 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
@@ -53,6 +62,7 @@ import { cn } from '@/lib/utils';
 import { useTableChangesApi, useTableChangesStore } from '@/store/use-table-changes-store';
 import { useTableGridApi } from '@/store/use-table-grid-store';
 import type { CellValue, RecordKey } from '@/types/agent';
+import { DefaultDrivers } from '@/types/databases';
 
 /**
  * A request to show some rows of the table: the tab opens on them, for instance when a foreign key is followed.
@@ -83,11 +93,28 @@ type Props = {
      */
     active: boolean;
     focus: TableFocus | null;
+    /**
+     * Changes when the structure of the database changed: the structure of the table is read again.
+     */
+    schemaVersion: number;
+    /**
+     * Changes when the rows changed outside the grid, once the table is emptied.
+     */
+    dataVersion: number;
+    /**
+     * Changes when the address must be written again, after Inertia replaced it with the one of a reload.
+     */
+    addressVersion: number;
     onOpenTable: (table: string, focus?: Omit<TableFocus, 'nonce'>) => void;
+    onAction: (action: TableAction, table: string) => void;
     /**
      * Opens a console in a new tab, with the statement given.
      */
     onOpenConsole: (sql: string) => void;
+    /**
+     * Called once the structure of the table changed from the tab, to read the structure of the database again.
+     */
+    onSchemaChanged: () => void;
 };
 
 type Tab = 'data' | 'structure' | 'definition';
@@ -114,13 +141,21 @@ export default function Workspace({
     initialStructure,
     active,
     focus,
+    schemaVersion,
+    dataVersion,
+    addressVersion,
     onOpenTable,
+    onAction,
     onOpenConsole,
+    onSchemaChanged,
 }: Props) {
     const { t, tChoice } = useLaravelReactI18n();
     const [view, setView] = useState<TableView>(initialView);
-    const [refreshKey, setRefreshKey] = useState(0);
-    const structure = useTableStructure(projectId, table, initialStructure, 0);
+    // The rows are read again on a refresh of the tab, and when they changed outside it.
+    const [localRefresh, setLocalRefresh] = useState(0);
+    const refreshKey = localRefresh + dataVersion;
+    const setRefreshKey = (next: number) => setLocalRefresh(next - dataVersion);
+    const structure = useTableStructure(projectId, table, initialStructure, schemaVersion);
     const [tab, setTab] = useState<Tab>('data');
     const [panel, setPanel] = useState<SidePanel>(null);
     const [filtersOpen, setFiltersOpen] = useState(() => view.filters.length > 0);
@@ -144,6 +179,47 @@ export default function Workspace({
     const canEditSavedRows = hasPrimaryKey && canOnProject('update', table);
     const canDeleteSavedRows = hasPrimaryKey && canOnProject('delete', table);
     const canInsert = canOnProject('insert', table);
+    const canAlter = canOnProject('alter', table);
+    // The actions on the whole table the privileges of the user allow, like in the context menu of the list.
+    const tableActions = (
+        [
+            {
+                action: 'design',
+                label: 'tables.workspace.edit_structure',
+                icon: PencilRulerIcon,
+                group: 'structure',
+                allowed: canAlter,
+            },
+            {
+                action: 'rename',
+                label: 'tables.workspace.rename',
+                icon: TextCursorInputIcon,
+                group: 'structure',
+                allowed: canAlter,
+            },
+            {
+                action: 'duplicate',
+                label: 'tables.workspace.duplicate',
+                icon: CopyPlusIcon,
+                group: 'structure',
+                allowed: canOnProject('create'),
+            },
+            {
+                action: 'truncate',
+                label: 'tables.truncate.confirm',
+                icon: EraserIcon,
+                group: 'danger',
+                allowed: canOnProject('drop', table),
+            },
+            {
+                action: 'drop',
+                label: 'tables.drop.confirm',
+                icon: Trash2Icon,
+                group: 'danger',
+                allowed: canOnProject('drop', table),
+            },
+        ] satisfies { action: TableAction; label: string; icon: LucideIcon; group: string; allowed: boolean }[]
+    ).filter((item) => item.allowed);
     const { widths, resize } = useColumnWidths(projectId, table, columns);
 
     // The address keeps the view of the shown tab, so a reload or a shared link opens the same rows.
@@ -153,7 +229,7 @@ export default function Workspace({
         }
 
         window.history.replaceState(window.history.state, '', tablesUrl(projectId, table, viewQuery(view)));
-    }, [active, projectId, table, view]);
+    }, [active, addressVersion, projectId, table, view]);
 
     // Row numbers change meaning with the page: the selection would point at another row.
     useEffect(() => {
@@ -421,6 +497,39 @@ export default function Workspace({
                             <TabsTrigger value="definition">DDL</TabsTrigger>
                         </TabsList>
                     </Tabs>
+
+                    {tableActions.length > 0 && (
+                        <div className="ml-auto flex items-center gap-1 pb-2">
+                            <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        aria-label={t('tables.workspace.actions')}
+                                        tooltip={t('tables.workspace.actions')}
+                                    >
+                                        <EllipsisIcon />
+                                    </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-56">
+                                    {tableActions.map((item, index) => (
+                                        <Fragment key={item.action}>
+                                            {index > 0 && item.group !== tableActions[index - 1].group && (
+                                                <DropdownMenuSeparator />
+                                            )}
+                                            <DropdownMenuItem
+                                                variant={item.group === 'danger' ? 'destructive' : undefined}
+                                                onSelect={() => onAction(item.action, table)}
+                                            >
+                                                <item.icon />
+                                                {t(item.label)}
+                                            </DropdownMenuItem>
+                                        </Fragment>
+                                    ))}
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        </div>
+                    )}
                 </header>
 
                 {tab === 'data' && (
@@ -642,6 +751,16 @@ export default function Workspace({
                             projectId={projectId}
                             structure={structure}
                             onOpenTable={(next) => onOpenTable(next)}
+                            onEditStructure={canAlter ? () => onAction('design', table) : undefined}
+                            driver={driver}
+                            onColumnMoved={
+                                canAlter && driver !== DefaultDrivers.POSTGRESQL
+                                    ? () => {
+                                          setRefreshKey(refreshKey + 1);
+                                          onSchemaChanged();
+                                      }
+                                    : undefined
+                            }
                         />
                     ) : (
                         <Skeleton className="m-4 h-64" />

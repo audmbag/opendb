@@ -10,6 +10,8 @@ import {
     FocusIcon,
     LayoutGridIcon,
     MessageSquareIcon,
+    PencilRulerIcon,
+    PlusIcon,
     SlidersHorizontalIcon,
     SparklesIcon,
     Table2Icon,
@@ -20,6 +22,7 @@ import { useDefaultLayout } from 'react-resizable-panels';
 import { toast } from 'sonner';
 import { EmptyState } from '@/components/empty-state';
 import Button from '@/components/form/button';
+import AddForeignKeyDialog from '@/components/schema-viewer/add-foreign-key-dialog';
 import { findingsByTable, implicitRelationships } from '@/components/schema-viewer/diagnostics';
 import DiagnosticsPopover from '@/components/schema-viewer/diagnostics-popover';
 import { erdEndpoint } from '@/components/schema-viewer/routes';
@@ -29,6 +32,7 @@ import { SchemaTableMenuContext } from '@/components/schema-viewer/table-menu';
 import type { SchemaTableMenu } from '@/components/schema-viewer/table-menu';
 import TableVisibilityFilter from '@/components/schema-viewer/table-visibility-filter';
 import type {
+    ColumnEnd,
     Point,
     SchemaColorBy,
     SchemaDetail,
@@ -39,6 +43,7 @@ import { sqlEditorEndpoint, sqlEditorUrl } from '@/components/sql-editor/routes'
 import type { SqlFile } from '@/components/sql-editor/types';
 import type { TableRequestError } from '@/components/tables/api';
 import { requestTableData } from '@/components/tables/api';
+import TableDesigner from '@/components/tables/designer/table-designer';
 import { downloadFile } from '@/components/tables/download';
 import { queryString, tablesUrl } from '@/components/tables/routes';
 import TableList from '@/components/tables/table-list';
@@ -58,6 +63,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { useConversation } from '@/hooks/use-conversation';
+import { usePrivileges } from '@/hooks/use-privileges';
 import { latestRowsQuery } from '@/lib/sql';
 import type { Project } from '@/types/models/project';
 
@@ -132,6 +138,13 @@ function neighbourhood(schema: SchemaExport, table: string): Set<string> {
 export default function ErdIndex({ project, tables, schema, layout, connectionError, diagnostics }: Props) {
     const { t } = useLaravelReactI18n();
     const { startConversation } = useConversation();
+    // The structure is only changed with the privileges that change it.
+    const { canOnProject, canSomewhere } = usePrivileges();
+    const canCreateTable = canOnProject('create');
+    const canAlter = useCallback((table: string) => canOnProject('alter', table), [canOnProject]);
+    const [designedTable, setDesignedTable] = useState<{ table: string | null } | null>(null);
+    const [newRelation, setNewRelation] = useState<{ source: ColumnEnd; target: ColumnEnd } | null>(null);
+    const [schemaVersion, setSchemaVersion] = useState(0);
     const [detail, setDetail] = useState<SchemaDetail>('all');
     const [hiddenTables, setHiddenTables] = useState<Set<string>>(() => new Set());
     const [isolatedTable, setIsolatedTable] = useState<string | null>(null);
@@ -305,6 +318,23 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
 
     const askChat = useCallback((text: string) => startConversation({ text, files: [] }), [startConversation]);
 
+    /**
+     * Read the tables, the diagram and its diagnostic again after a change of structure, then show the table changed.
+     */
+    const reloadSchema = (changedTable: string) =>
+        router.reload({
+            only: ['tables', 'schema', 'diagnostics'],
+            onSuccess: () => {
+                setSchemaVersion((version) => version + 1);
+                showTable(changedTable);
+            },
+        });
+
+    const connectColumns = useCallback(
+        (source: ColumnEnd, target: ColumnEnd) => setNewRelation({ source, target }),
+        [],
+    );
+
     const explainSchema = () =>
         askChat(isolatedTable ? t('erd.ai.explain_isolated', { table: isolatedTable }) : t('erd.ai.explain'));
 
@@ -328,6 +358,12 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                     <Code2Icon />
                     {t('erd.actions.new_query')}
                 </ContextMenuItem>
+                {canAlter(name) && (
+                    <ContextMenuItem onSelect={() => setDesignedTable({ table: name })}>
+                        <PencilRulerIcon />
+                        {t('tables.workspace.edit_structure')}
+                    </ContextMenuItem>
+                )}
                 <ContextMenuSeparator />
                 <ContextMenuItem onSelect={() => askChat(t('tables.workspace.ask_table', { table: name }))}>
                     <MessageSquareIcon />
@@ -335,7 +371,7 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                 </ContextMenuItem>
             </>
         ),
-        [askChat, isolate, newQuery, openData, showTable, t],
+        [askChat, canAlter, isolate, newQuery, openData, showTable, t],
     );
 
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -381,8 +417,9 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                         tables={tables}
                         current={selectedTable}
                         openTables={[]}
-                        schemaVersion={0}
+                        schemaVersion={schemaVersion}
                         onOpen={showTable}
+                        onCreateTable={canCreateTable ? () => setDesignedTable({ table: null }) : undefined}
                     />
                 </ResizablePanel>
                 <ResizableHandle className="bg-transparent" />
@@ -417,6 +454,12 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                             </span>
                         )}
                         <div className="ml-auto flex flex-wrap items-center gap-2">
+                            {canCreateTable && (
+                                <Button variant="outline" size="sm" onClick={() => setDesignedTable({ table: null })}>
+                                    <PlusIcon />
+                                    {t('erd.add_table')}
+                                </Button>
+                            )}
                             <DiagnosticsPopover diagnostics={diagnostics} onShowTable={showTable} />
                             <Button
                                 variant="outline"
@@ -517,6 +560,17 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                                 title={t('erd.empty.none')}
                                 description={t('erd.empty.none_description')}
                                 className="h-full"
+                                actions={
+                                    canCreateTable
+                                        ? [
+                                              {
+                                                  label: t('tables.create'),
+                                                  icon: PlusIcon,
+                                                  onClick: () => setDesignedTable({ table: null }),
+                                              },
+                                          ]
+                                        : []
+                                }
                             />
                         ) : !shownSchema.length ? (
                             <EmptyState
@@ -546,6 +600,8 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                                     minimap={showMinimap}
                                     findingsByTable={findingCounts}
                                     implicitRelationships={implicitLinks}
+                                    // A foreign key is drawn from one column to another only by who may change tables.
+                                    onConnectColumns={canSomewhere('alter') ? connectColumns : undefined}
                                     keepLayout={!isolatedTable}
                                     centeredTable={centeredTable}
                                     selectedTable={selectedTable}
@@ -589,6 +645,18 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                                                                 {t('erd.focus.show_neighbours')}
                                                             </Button>
                                                         )}
+                                                        {canAlter(inspectedTable.name) && (
+                                                            <Button
+                                                                variant="outline"
+                                                                size="xs"
+                                                                onClick={() =>
+                                                                    setDesignedTable({ table: inspectedTable.name })
+                                                                }
+                                                            >
+                                                                <PencilRulerIcon />
+                                                                {t('tables.workspace.edit_structure')}
+                                                            </Button>
+                                                        )}
                                                         <Button
                                                             variant="outline"
                                                             size="xs"
@@ -614,6 +682,34 @@ export default function ErdIndex({ project, tables, schema, layout, connectionEr
                     </div>
                 </ResizablePanel>
             </ResizablePanelGroup>
+
+            {newRelation && (
+                <AddForeignKeyDialog
+                    projectId={project.id}
+                    source={newRelation.source}
+                    target={newRelation.target}
+                    schema={schema}
+                    onClose={() => setNewRelation(null)}
+                    onDone={() => {
+                        setNewRelation(null);
+                        reloadSchema(newRelation.source.table);
+                    }}
+                />
+            )}
+
+            {designedTable && (
+                <TableDesigner
+                    projectId={project.id}
+                    driver={driver}
+                    tables={tableNames}
+                    table={designedTable.table}
+                    onClose={() => setDesignedTable(null)}
+                    onDone={(name) => {
+                        setDesignedTable(null);
+                        reloadSchema(name);
+                    }}
+                />
+            )}
         </>
     );
 }

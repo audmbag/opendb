@@ -83,6 +83,68 @@ pub async fn answer(
     Err(no_answer())
 }
 
+/// Ask the model the task, with the tools of the toolbox and one tool of the caller, named, whose calls `handle` answers, and
+/// give the text the model ends with. The model stops after `max_steps` requests.
+///
+/// # Errors
+///
+/// When the provider fails, or the model is still calling tools after its steps.
+#[allow(clippy::too_many_arguments)]
+pub async fn converse<Answer: Future<Output = String>>(
+    provider: &Provider,
+    model: &str,
+    instructions: &str,
+    prompt: &str,
+    toolbox: &mut Toolbox,
+    (name, tool): (&str, Tool),
+    mut handle: impl FnMut(Value) -> Answer,
+    max_steps: usize,
+) -> Result<String, AssistantError> {
+    let client = Client::new().map_err(|_| no_answer())?;
+    let mut tools = toolbox.definitions();
+
+    tools.push(tool);
+
+    let mut request = ChatRequest::default()
+        .with_system(instructions)
+        .append_message(ChatMessage::user(prompt))
+        .with_tools(tools);
+    let options = ChatOptions::default().with_normalize_reasoning_content(true);
+
+    for _ in 0..max_steps {
+        let response = client
+            .exec_chat(provider.service_target(model), request.clone(), Some(&options))
+            .await
+            .map_err(|error| AssistantError(failure::message(&error).unwrap_or_else(|| no_answer().0)))?;
+        let calls: Vec<ToolCall> = response.content.tool_calls().into_iter().cloned().collect();
+
+        if calls.is_empty() {
+            return Ok(response.content.first_text().unwrap_or_default().trim().to_owned());
+        }
+
+        request = request.append_message(ChatMessage::assistant(response.content));
+
+        for call in &calls {
+            let output = if call.fn_name == name {
+                let arguments = match &call.fn_arguments {
+                    Value::String(text) => serde_json::from_str(text).unwrap_or_default(),
+                    other => other.clone(),
+                };
+
+                handle(arguments).await
+            } else {
+                toolbox
+                    .call_with_id(&call.call_id, &call.fn_name, &call.fn_arguments)
+                    .await
+            };
+
+            request = request.append_message(ChatMessage::from(ToolResponse::new(&call.call_id, output)));
+        }
+    }
+
+    Err(no_answer())
+}
+
 fn no_answer() -> AssistantError {
     AssistantError(json!({ "key": "tables.console.errors.no_answer" }))
 }
