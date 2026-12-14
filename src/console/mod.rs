@@ -1,4 +1,6 @@
+mod account;
 mod inspire;
+mod mcp;
 
 use laravel::schedule::{self, Schedule};
 

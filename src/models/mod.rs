@@ -4,6 +4,7 @@ mod driver_config;
 mod grant;
 mod mail_recipient;
 mod mail_setting;
+mod mcp_token;
 mod memory_entry;
 mod project;
 mod provider;
@@ -22,6 +23,7 @@ pub use driver_config::{
 pub use grant::Grant;
 pub use mail_recipient::{MailRecipient, RecipientError, RecipientFailure, is_valid_address, normalized};
 pub use mail_setting::{MailEncryption, MailSetting};
+pub use mcp_token::McpToken;
 pub use memory_entry::{MemoryEntry, MemoryError, MemoryFailure, MemoryNote};
 pub use project::{Project, ProjectFactory, ProjectPolicy, ProjectStatus, UNAUTHORIZED};
 pub use provider::{AiModel, Lab, Provider, ProviderPolicy};

@@ -858,11 +858,18 @@ impl Toolbox {
 
     /// [`Self::call`], for the call of the given id: a CreateRecord call reads the values the user submitted for it.
     pub async fn call_with_id(&mut self, call_id: &str, name: &str, arguments: &Value) -> String {
+        self.answer(call_id, name, arguments)
+            .await
+            .unwrap_or_else(|error| error)
+    }
+
+    /// The answer of the call, or the reason it failed.
+    pub async fn answer(&mut self, call_id: &str, name: &str, arguments: &Value) -> Result<String, String> {
         let arguments = parsed(arguments);
 
         self.reach().await;
 
-        let answer = match AgentTool::named(name).filter(|tool| self.tools.contains(tool)) {
+        match AgentTool::named(name).filter(|tool| self.tools.contains(tool)) {
             Some(AgentTool::ReadQuery) => self.read_query(&arguments).await,
             Some(AgentTool::DatabaseSchema) => self.database_schema().await,
             Some(AgentTool::FocusTable) => self.focus_table(&arguments).await,
@@ -893,9 +900,25 @@ impl Toolbox {
             None => Err(format!(
                 "There is no `{name}` tool. Call one of the tools you were given."
             )),
-        };
+        }
+    }
 
-        answer.unwrap_or_else(|error| error)
+    /// The data profile of a table as JSON, for an agent that reads it rather than the user: ProfileTable only draws it
+    /// in the interface.
+    pub async fn profile(&mut self, arguments: &Value) -> Result<String, String> {
+        if !self.tools.contains(&AgentTool::ProfileTable) {
+            return Err("There is no `ProfileTable` tool. Call one of the tools you were given.".to_owned());
+        }
+
+        self.reach().await;
+
+        let hidden_tables = self.hidden_tables().to_vec();
+        let browser = self.browser().await?;
+        let profile = artifacts::profile(browser, &parsed(arguments), &hidden_tables)
+            .await
+            .map_err(|error| error.english())?;
+
+        serde_json::to_string(&profile).map_err(|error| error.to_string())
     }
 
     /// The connection to the database, opened at the first call of the answer. The schema is read again then, so that

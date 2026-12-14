@@ -1,22 +1,11 @@
 //! The messages the tools give the agent, read from the English translations of the interface: the agent reads English
 //! whatever the language of the user, as its instructions are written in it.
 
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
-static MESSAGES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../lang/en.json")).expect("lang/en.json holds the English translations")
-});
+use crate::lang::Locale;
 
 /// The English message of the key, its `:name` placeholders replaced by the given values. A missing key is given as is.
 pub fn message(key: &str, replacements: &[(&str, &str)]) -> String {
-    let mut message = MESSAGES.get(key).cloned().unwrap_or_else(|| key.to_owned());
-
-    for (name, value) in replacements {
-        message = message.replace(&format!(":{name}"), value);
-    }
-
-    message
+    Locale::English.message(key, replacements)
 }
 
 #[cfg(test)]

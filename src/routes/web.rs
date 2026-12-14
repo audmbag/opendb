@@ -4,9 +4,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config, erd,
-    erd_assistant, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, project, project_files,
-    project_home, project_memory, project_settings, providers, query_console, roles, session, settings, sql_editor,
-    table_design, tables, tool_forms, users,
+    erd_assistant, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, mcp_tokens, project,
+    project_files, project_home, project_memory, project_settings, providers, query_console, roles, session, settings,
+    sql_editor, table_design, tables, tool_forms, users,
 };
 use crate::http::middleware::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
@@ -40,6 +40,12 @@ pub fn routes(route: &mut Router) {
             route.get("/", mail_recipients::index);
             route.post("/", mail_recipients::store);
             route.delete("/{recipient}", mail_recipients::destroy);
+        });
+
+        route.prefix("/mcp-tokens").group(|route| {
+            route.get("/", mcp_tokens::index);
+            route.post("/", mcp_tokens::store);
+            route.delete("/{mcp_token}", mcp_tokens::destroy);
         });
 
         route.get("/providers", providers::index);

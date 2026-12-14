@@ -13,6 +13,7 @@ pub mod home;
 pub mod mail_connection;
 pub mod mail_recipients;
 pub mod mail_settings;
+pub mod mcp_tokens;
 pub mod project;
 pub mod project_files;
 pub mod project_home;

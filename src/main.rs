@@ -5,5 +5,11 @@ use std::process::ExitCode;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
+    // An MCP client starts opendb from its own folder: Laravel reads `.env`, and SQLite its relative path, from the folder
+    // the application starts in.
+    if let Some(base_path) = std::env::var_os("APP_BASE_PATH").filter(|path| !path.is_empty()) {
+        let _ = std::env::set_current_dir(base_path);
+    }
+
     app::configure().run()
 }

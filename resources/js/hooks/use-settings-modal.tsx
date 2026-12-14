@@ -5,6 +5,7 @@ import {
     FileDownIcon,
     InfoIcon,
     KeyboardIcon,
+    KeyRoundIcon,
     MailIcon,
     Settings2Icon,
     ShieldIcon,
@@ -24,6 +25,7 @@ const AccountSettings = lazy(() => import('../components/settings/account-settin
 const AgentSettings = lazy(() => import('../components/settings/agent-settings'));
 const ExportSettings = lazy(() => import('../components/settings/export-settings'));
 const MailSettings = lazy(() => import('../components/settings/mail-settings'));
+const McpSettings = lazy(() => import('../components/settings/mcp-settings'));
 const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
 const UsersSettings = lazy(() => import('../components/settings/users-settings'));
 const RolesSettings = lazy(() => import('../components/settings/roles-settings'));
@@ -33,7 +35,7 @@ const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
  * The sections of the settings, their name and group being keys of lang/{locale}.json, with the privilege on the whole
- * instance a section needs to be shown. The settings of MCP and the usage come with their features.
+ * instance a section needs to be shown. The usage comes with its feature.
  */
 const SETTINGS_NAV_ITEMS: (SmallSidebarNavItem & { privilege?: Privilege })[] = [
     {
@@ -69,6 +71,13 @@ const SETTINGS_NAV_ITEMS: (SmallSidebarNavItem & { privilege?: Privilege })[] = 
         name: 'settings.nav.exports',
         icon: FileDownIcon,
         component: lazyPage(<ExportSettings />),
+        group: 'settings.nav.groups.user',
+    },
+    {
+        value: 'mcp',
+        name: 'settings.nav.mcp',
+        icon: KeyRoundIcon,
+        component: lazyPage(<McpSettings />),
         group: 'settings.nav.groups.user',
     },
     {
