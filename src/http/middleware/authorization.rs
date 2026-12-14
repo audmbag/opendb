@@ -60,7 +60,8 @@ pub async fn can_clone_project(
     Ok(next.run(request).await)
 }
 
-/// The AI providers and their keys, shared by every user, are changed by who holds MANAGE PROVIDERS.
+/// The AI providers and their keys, shared by every user, are changed by who holds MANAGE PROVIDERS, who alone sees
+/// their usage too.
 #[middleware]
 pub async fn can_manage_providers(
     Authenticated(user): Authenticated<User>,

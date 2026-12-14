@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::ai::assistant::{self, AssistantError, Field};
 use crate::ai::instructions::language_name;
 use crate::ai::tools::{AgentTool, Toolbox};
-use crate::models::{Driver, Provider};
+use crate::models::{AiFeature, Driver, Provider};
 
 /// Beyond this many tables, the agent finds the others with its ListTables tool.
 pub const LISTED_TABLES: usize = 300;
@@ -52,6 +52,7 @@ pub async fn write(
     let answer = assistant::answer(
         provider,
         model,
+        AiFeature::QueryWriter,
         &instructions(&request),
         request.prompt,
         &FIELDS,

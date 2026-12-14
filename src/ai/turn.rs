@@ -3,6 +3,7 @@
 //! from the page; an exchange that is not saved, like the one of the assistant of the diagram, gives its own.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use genai::Client;
 use genai::chat::{
@@ -18,8 +19,10 @@ use crate::ai::failure;
 use crate::ai::target::Effort;
 use crate::ai::tools::Toolbox;
 use crate::ai::ui_stream::UiStream;
+use crate::ai::usage::Run;
 use crate::models::{
-    Conversation, ConversationMessage, MessagePart, MessageStatus, Provider, Role, TokenUsage, ToolPart, ToolState,
+    AiFeature, Conversation, ConversationMessage, MessagePart, MessageStatus, Provider, Role, TokenUsage, ToolPart,
+    ToolState,
 };
 
 /// The agent that answers: the model, what it is told and the tools it calls.
@@ -31,6 +34,8 @@ pub struct Agent {
     pub toolbox: Toolbox,
     /// The calls to the model the answer may take, as the user chose in their settings.
     pub max_steps: usize,
+    /// Where the agent answers, for the usage settings.
+    pub feature: AiFeature,
 }
 
 /// A turn of a saved conversation.
@@ -212,6 +217,7 @@ impl Agent {
             .with_capture_tool_calls(true)
             .with_capture_reasoning_content(true);
         let client = Client::new()?;
+        let run = Run::new(&self.provider.id, &self.model, self.feature);
         let mut usage = TokenUsage::default();
         let mut replay: Vec<ChatMessage> = Vec::new();
         let mut steps = 0;
@@ -257,7 +263,10 @@ impl Agent {
 
             steps += 1;
 
-            let content = match self.step(&client, &request, &options, answer, stream, &mut usage).await {
+            let content = match self
+                .step(&client, &request, &options, (answer, &run), stream, &mut usage)
+                .await
+            {
                 StepOutcome::CalledTools(content) => content,
                 StepOutcome::Answered => break Outcome::Completed,
                 StepOutcome::Cancelled => break Outcome::Cancelled,
@@ -417,17 +426,18 @@ impl Agent {
         responses
     }
 
-    /// One call to the model, streamed to the page.
+    /// One call to the model, streamed to the page, and recorded once it ends.
     async fn step(
         &self,
         client: &Client,
         request: &ChatRequest,
         options: &ChatOptions,
-        answer: &Answer,
+        (answer, run): (&Answer, &Run),
         stream: &mut UiStream,
         usage: &mut TokenUsage,
     ) -> StepOutcome {
         let target = self.provider.service_target(&self.model);
+        let started = Instant::now();
 
         let response = tokio::select! {
             response = client.exec_chat_stream(target, request.clone(), Some(options)) => response,
@@ -436,7 +446,11 @@ impl Agent {
 
         let mut events = match response {
             Ok(response) => response.stream,
-            Err(error) => return StepOutcome::Failed(error),
+            Err(error) => {
+                run.failed(started).await;
+
+                return StepOutcome::Failed(error);
+            }
         };
 
         loop {
@@ -451,10 +465,22 @@ impl Agent {
                 Some(Ok(ChatStreamEvent::ToolCallChunk(chunk))) if !chunk.tool_call.call_id.is_empty() => {
                     stream.tool_input_start(&chunk.tool_call.call_id, &chunk.tool_call.fn_name);
                 }
-                Some(Ok(ChatStreamEvent::End(end))) => return ended(end, usage),
+                Some(Ok(ChatStreamEvent::End(end))) => {
+                    run.answered(started, end.captured_usage.as_ref()).await;
+
+                    return ended(end, usage);
+                }
                 Some(Ok(_)) => {}
-                Some(Err(error)) => return StepOutcome::Failed(error),
-                None => return StepOutcome::Answered,
+                Some(Err(error)) => {
+                    run.failed(started).await;
+
+                    return StepOutcome::Failed(error);
+                }
+                None => {
+                    run.answered(started, None).await;
+
+                    return StepOutcome::Answered;
+                }
             }
         }
     }

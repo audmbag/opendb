@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::ai::assistant::{self, AssistantError, Field};
 use crate::ai::instructions::language_name;
 use crate::ai::tools::{AgentTool, Toolbox};
-use crate::models::{Driver, Provider};
+use crate::models::{AiFeature, Driver, Provider};
 
 /// The requests the agent makes at most.
 const MAX_STEPS: usize = 8;
@@ -66,6 +66,7 @@ pub async fn review(
     let answer = assistant::answer(
         provider,
         model,
+        AiFeature::QueryReviewer,
         &instructions(&request),
         prompt,
         &FIELDS,

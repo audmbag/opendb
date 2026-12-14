@@ -10,6 +10,7 @@ mod project;
 mod provider;
 mod query_history_entry;
 mod query_plan;
+mod usage_record;
 mod user;
 
 pub use access_role::{AccessRole, AccessRoleFactory, RolePolicy};
@@ -29,4 +30,5 @@ pub use project::{Project, ProjectFactory, ProjectPolicy, ProjectStatus, UNAUTHO
 pub use provider::{AiModel, Lab, Provider, ProviderPolicy};
 pub use query_history_entry::{HistoryRecord, QueryHistoryEntry};
 pub use query_plan::QueryPlan;
+pub use usage_record::{AiFeature, UsageRecord};
 pub use user::{User, UserFactory, UserPolicy};

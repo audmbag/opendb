@@ -6,7 +6,7 @@ use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config, erd,
     erd_assistant, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, mcp_tokens, project,
     project_files, project_home, project_memory, project_settings, providers, query_console, roles, session, settings,
-    sql_editor, table_design, tables, tool_forms, users,
+    sql_editor, table_design, tables, tool_forms, usage, users,
 };
 use crate::http::middleware::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
@@ -49,6 +49,10 @@ pub fn routes(route: &mut Router) {
         });
 
         route.get("/providers", providers::index);
+
+        route.middleware(can_manage_providers).group(|route| {
+            route.get("/settings/usage", usage::index);
+        });
 
         route
             .prefix("/providers")

@@ -1,12 +1,15 @@
 //! The title of a new conversation, written by the model the user chose, away from the request starting it: the
 //! conversation opens at once, and its title shows as soon as the provider has answered.
 
+use std::time::Instant;
+
 use genai::Client;
 use genai::chat::{ChatMessage, ChatOptions, ChatRequest};
 use laravel::model::update;
 use laravel::prelude::*;
 
-use crate::models::{Conversation, Provider};
+use crate::ai::usage::Run;
+use crate::models::{AiFeature, Conversation, Provider};
 
 const INSTRUCTIONS: &str = "Generate a concise 3-5 word title for a conversation that starts with the given message. \
     Use the same language as the message. Respond with only the title, no quotes or punctuation.";
@@ -44,13 +47,25 @@ async fn ask(provider: &Provider, model: &str, message: &str) -> Option<String> 
         .with_system(INSTRUCTIONS)
         .append_message(ChatMessage::user(format!("The message :\n___\n{message}\n___")));
     let options = ChatOptions::default().with_normalize_reasoning_content(true);
-
-    Client::new()
+    let run = Run::new(&provider.id, model, AiFeature::ConversationTitle);
+    let started = Instant::now();
+    let response = Client::new()
         .ok()?
         .exec_chat(provider.service_target(model), request, Some(&options))
-        .await
-        .ok()?
-        .into_first_text()
+        .await;
+
+    match response {
+        Ok(response) => {
+            run.answered(started, Some(&response.usage)).await;
+
+            response.into_first_text()
+        }
+        Err(_) => {
+            run.failed(started).await;
+
+            None
+        }
+    }
 }
 
 /// The title a conversation bears when the model gives none: its first message, on one line.

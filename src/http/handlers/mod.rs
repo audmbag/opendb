@@ -28,4 +28,5 @@ pub mod sql_editor;
 pub mod table_design;
 pub mod tables;
 pub mod tool_forms;
+pub mod usage;
 pub mod users;

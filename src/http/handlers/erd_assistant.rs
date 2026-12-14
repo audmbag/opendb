@@ -30,7 +30,7 @@ use crate::erd::assistant::{self, MAX_CHANGES};
 use crate::http::handlers::conversations::{UiMessageInput, approval_decisions, files_of, selected_provider, text_of};
 use crate::http::handlers::table_design::{Services, on_database, project_config};
 use crate::http::handlers::tables::respond;
-use crate::models::{MessagePart, MessageStatus, Project, Role, User};
+use crate::models::{AiFeature, MessagePart, MessageStatus, Project, Role, User};
 use crate::privileges::TableAccess;
 use crate::ssh::Tunnels;
 use crate::tables::{Browser, Schemas};
@@ -156,6 +156,7 @@ pub async fn chat(
         model: input.model,
         effort: Effort::Default,
         max_steps: settings.max_steps,
+        feature: AiFeature::SchemaDesign,
     };
     let history = turn::history(
         history

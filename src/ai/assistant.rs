@@ -2,13 +2,16 @@
 //! editor: it reads the schema with its tools, then gives its answer as the arguments of the `Answer` tool. Every
 //! provider calls tools, where structured outputs, and their mix with tools, differ from one provider to the next.
 
+use std::time::Instant;
+
 use genai::Client;
-use genai::chat::{ChatMessage, ChatOptions, ChatRequest, Tool, ToolCall, ToolResponse};
+use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatResponse, Tool, ToolCall, ToolResponse};
 use serde_json::{Map, Value, json};
 
 use crate::ai::failure;
 use crate::ai::tools::Toolbox;
-use crate::models::Provider;
+use crate::ai::usage::Run;
+use crate::models::{AiFeature, Provider};
 
 /// The tool giving the answer, whose arguments are the fields of the answer.
 const ANSWER_TOOL: &str = "Answer";
@@ -26,9 +29,11 @@ pub struct AssistantError(pub Value);
 /// # Errors
 ///
 /// When the provider fails, or the model gives no answer within its steps.
+#[allow(clippy::too_many_arguments)]
 pub async fn answer(
     provider: &Provider,
     model: &str,
+    feature: AiFeature,
     instructions: &str,
     prompt: &str,
     fields: &[Field],
@@ -47,12 +52,10 @@ pub async fn answer(
         .append_message(ChatMessage::user(prompt))
         .with_tools(tools);
     let options = ChatOptions::default().with_normalize_reasoning_content(true);
+    let run = Run::new(&provider.id, model, feature);
 
     for _ in 0..max_steps {
-        let response = client
-            .exec_chat(provider.service_target(model), request.clone(), Some(&options))
-            .await
-            .map_err(|error| AssistantError(failure::message(&error).unwrap_or_else(|| no_answer().0)))?;
+        let response = call(&client, provider, model, &request, &options, &run).await?;
         let calls: Vec<ToolCall> = response.content.tool_calls().into_iter().cloned().collect();
 
         if let Some(answer) = calls.iter().find(|call| call.fn_name == ANSWER_TOOL) {
@@ -93,6 +96,7 @@ pub async fn answer(
 pub async fn converse<Answer: Future<Output = String>>(
     provider: &Provider,
     model: &str,
+    feature: AiFeature,
     instructions: &str,
     prompt: &str,
     toolbox: &mut Toolbox,
@@ -110,12 +114,10 @@ pub async fn converse<Answer: Future<Output = String>>(
         .append_message(ChatMessage::user(prompt))
         .with_tools(tools);
     let options = ChatOptions::default().with_normalize_reasoning_content(true);
+    let run = Run::new(&provider.id, model, feature);
 
     for _ in 0..max_steps {
-        let response = client
-            .exec_chat(provider.service_target(model), request.clone(), Some(&options))
-            .await
-            .map_err(|error| AssistantError(failure::message(&error).unwrap_or_else(|| no_answer().0)))?;
+        let response = call(&client, provider, model, &request, &options, &run).await?;
         let calls: Vec<ToolCall> = response.content.tool_calls().into_iter().cloned().collect();
 
         if calls.is_empty() {
@@ -143,6 +145,36 @@ pub async fn converse<Answer: Future<Output = String>>(
     }
 
     Err(no_answer())
+}
+
+/// A call to the model, recorded once it ends.
+async fn call(
+    client: &Client,
+    provider: &Provider,
+    model: &str,
+    request: &ChatRequest,
+    options: &ChatOptions,
+    run: &Run,
+) -> Result<ChatResponse, AssistantError> {
+    let started = Instant::now();
+
+    match client
+        .exec_chat(provider.service_target(model), request.clone(), Some(options))
+        .await
+    {
+        Ok(response) => {
+            run.answered(started, Some(&response.usage)).await;
+
+            Ok(response)
+        }
+        Err(error) => {
+            run.failed(started).await;
+
+            Err(AssistantError(
+                failure::message(&error).unwrap_or_else(|| no_answer().0),
+            ))
+        }
+    }
 }
 
 fn no_answer() -> AssistantError {

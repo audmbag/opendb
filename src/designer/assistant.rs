@@ -15,7 +15,7 @@ use crate::ai::tools::english;
 use crate::ai::tools::{AgentTool, Toolbox};
 use crate::designer::agent_input::{self, column, foreign_key, index, key_type, objects, same_key_type, strings};
 use crate::designer::{TableDesign, catalog, reader, validator};
-use crate::models::{Driver, Provider};
+use crate::models::{AiFeature, Driver, Provider};
 
 /// The tables named to the agent in its instructions, the others found with ListTables.
 const LISTED_TABLES: usize = 200;
@@ -62,6 +62,7 @@ pub async fn suggest(
     let explanation = assistant::converse(
         provider,
         model,
+        AiFeature::TableDesign,
         &instructions(&request),
         request.prompt,
         &mut toolbox,

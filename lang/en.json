@@ -70,6 +70,7 @@
     "ai.features.other": "Other",
     "ai.features.query_reviewer": "Query review",
     "ai.features.query_writer": "Query writing",
+    "ai.features.schema_design": "Schema assistant",
     "ai.features.table_chat": "Questions about a table",
     "ai.features.table_design": "Table design",
     "ai.features.table_filter": "AI filters",

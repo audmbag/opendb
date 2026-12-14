@@ -28,8 +28,8 @@ use crate::ai::{instructions, title};
 use crate::exports::settings::ExportSettings;
 use crate::http::handlers::project_home::project_page;
 use crate::models::{
-    Conversation, ConversationMessage, DriverConfig, MemoryEntry, MessagePart, MessageStatus, Project, ProjectPolicy,
-    ProjectStatus, Provider, Role, ToolState, User,
+    AiFeature, Conversation, ConversationMessage, DriverConfig, MemoryEntry, MessagePart, MessageStatus, Project,
+    ProjectPolicy, ProjectStatus, Provider, Role, ToolState, User,
 };
 use crate::privileges::TableAccess;
 use crate::ssh::Tunnels;
@@ -355,6 +355,7 @@ pub async fn chat(
             model: input.model,
             effort: input.effort,
             max_steps: settings.max_steps,
+            feature: AiFeature::Conversation,
         },
     };
     let (sender, mut receiver) = mpsc::unbounded_channel();

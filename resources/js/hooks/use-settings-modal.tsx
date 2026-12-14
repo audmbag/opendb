@@ -2,6 +2,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import {
     BotIcon,
     BrainIcon,
+    ChartNoAxesColumnIcon,
     FileDownIcon,
     InfoIcon,
     KeyboardIcon,
@@ -27,6 +28,7 @@ const ExportSettings = lazy(() => import('../components/settings/export-settings
 const MailSettings = lazy(() => import('../components/settings/mail-settings'));
 const McpSettings = lazy(() => import('../components/settings/mcp-settings'));
 const ModelsSettings = lazy(() => import('../components/settings/models-settings'));
+const UsageSettings = lazy(() => import('../components/settings/usage-settings'));
 const UsersSettings = lazy(() => import('../components/settings/users-settings'));
 const RolesSettings = lazy(() => import('../components/settings/roles-settings'));
 const AboutSettings = lazy(() => import('../components/settings/about-settings'));
@@ -35,7 +37,7 @@ const lazyPage = (page: React.ReactNode) => <Suspense>{page}</Suspense>;
 
 /**
  * The sections of the settings, their name and group being keys of lang/{locale}.json, with the privilege on the whole
- * instance a section needs to be shown. The usage comes with its feature.
+ * instance a section needs to be shown.
  */
 const SETTINGS_NAV_ITEMS: (SmallSidebarNavItem & { privilege?: Privilege })[] = [
     {
@@ -85,6 +87,14 @@ const SETTINGS_NAV_ITEMS: (SmallSidebarNavItem & { privilege?: Privilege })[] = 
         name: 'settings.nav.models',
         icon: BrainIcon,
         component: lazyPage(<ModelsSettings />),
+        group: 'settings.nav.groups.server',
+        privilege: 'manage_providers',
+    },
+    {
+        value: 'usage',
+        name: 'settings.nav.usage',
+        icon: ChartNoAxesColumnIcon,
+        component: lazyPage(<UsageSettings />),
         group: 'settings.nav.groups.server',
         privilege: 'manage_providers',
     },
