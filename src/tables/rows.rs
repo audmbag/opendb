@@ -1,12 +1,14 @@
 //! The rows of a table as the grid shows them, their number, and one row with its relations.
 
 use laravel::db::sqlx::{self, Row};
+use laravel::stream::{BoxStream, Stream, StreamExt, TryStreamExt, try_stream};
 use serde::Serialize;
 use serde_json::{Map, Number, Value as Json};
 
 use crate::cloning::connection::Database;
 use crate::cloning::copy::{Read, Value, decode, read_as};
 use crate::cloning::schema::TableSchema;
+use crate::query_console::export::{ResultFormat, Writer};
 use crate::tables::query::{self, Statement};
 use crate::tables::view::TableView;
 use crate::tables::{Browser, TableError};
@@ -242,6 +244,85 @@ macro_rules! bound {
 
         query
     }};
+}
+
+/// Every row of the view as CSV or JSON, written while the database sends them: never all in memory. The connection is
+/// closed once the last row is written.
+pub fn export(
+    mut database: Database,
+    table: TableSchema,
+    statement: Statement,
+    format: ResultFormat,
+) -> impl Stream<Item = Result<String, sqlx::Error>> + Send + 'static {
+    try_stream! {
+        let family = database.family();
+        let reads: Vec<Read> = table.columns.iter().map(|column| read_as(family, &column.kind)).collect();
+        let mut writer = Writer::new(format, table.columns.iter().map(|column| column.name.clone()).collect());
+
+        yield writer.start();
+
+        let mut rows = exported_rows(&mut database, &statement, &reads);
+
+        while let Some(values) = rows.try_next().await? {
+            if let Some(chunk) = writer.row(&values) {
+                yield chunk;
+            }
+        }
+
+        drop(rows);
+
+        yield writer.end();
+
+        database.close().await;
+    }
+}
+
+/// The values of each row of the statement, as the database sends them.
+fn exported_rows<'a>(
+    database: &'a mut Database,
+    statement: &Statement,
+    reads: &'a [Read],
+) -> BoxStream<'a, Result<Vec<Json>, sqlx::Error>> {
+    match database {
+        Database::Mysql { connection, .. } => bound!(statement)
+            .fetch(&mut *connection)
+            .and_then(move |row| async move { exported_values(&row, reads) })
+            .boxed(),
+        Database::Postgres(connection) => bound!(statement)
+            .fetch(&mut *connection)
+            .and_then(move |row| async move { exported_values(&row, reads) })
+            .boxed(),
+        Database::Sqlite(connection) => bound!(statement)
+            .fetch(&mut *connection)
+            .and_then(move |row| async move { exported_values(&row, reads) })
+            .boxed(),
+    }
+}
+
+/// The values of a row as an export writes them: bytes whole, in hexadecimal.
+fn exported_values<R>(row: &R, reads: &[Read]) -> Result<Vec<Json>, sqlx::Error>
+where
+    R: Row,
+    usize: sqlx::ColumnIndex<R>,
+    for<'r> bool: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> f64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Vec<u8>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    reads
+        .iter()
+        .enumerate()
+        .map(|(index, read)| {
+            Ok(match decode(row, index, *read)? {
+                Value::Bytes(bytes) => Json::String(format!(
+                    "0x{}",
+                    bytes.iter().map(|byte| format!("{byte:02X}")).collect::<String>()
+                )),
+                value => json_value(value),
+            })
+        })
+        .collect()
 }
 
 /// The rows of a statement reading every column of the table, each value as the grid shows it.

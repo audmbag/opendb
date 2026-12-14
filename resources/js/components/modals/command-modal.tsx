@@ -13,6 +13,8 @@ import {
     FoldersIcon,
     KeyboardIcon,
     LanguagesIcon,
+    LockIcon,
+    LockOpenIcon,
     LogOutIcon,
     PaletteIcon,
     RefreshCwIcon,
@@ -46,6 +48,7 @@ import { useCopyConfig, useSavedConnectionTest } from '@/hooks/use-driver-config
 import { LOCALES, useLocale } from '@/hooks/use-locale';
 import { useOpenProjectFolder } from '@/hooks/use-project';
 import { useProjectDisconnect } from '@/hooks/use-project-disconnect';
+import { useProjectReadOnly } from '@/hooks/use-project-read-only';
 import { useCreateProject, useProjectModal } from '@/hooks/use-project-modal';
 import { useProjectNavigation } from '@/hooks/use-project-navigation';
 import { useProjectSettingsDialog, useProjectSettingsNavItems } from '@/hooks/use-project-settings-modal';
@@ -168,6 +171,7 @@ const ProjectGroup = ({
     const { cloneProject } = useProjectModal();
     const { canOnProject } = usePrivileges();
     const canManageProject = canOnProject('manage_project');
+    const { readOnly, change: changeReadOnly } = useProjectReadOnly();
 
     const commands: PaletteCommand[] = [
         ...projectPages.map((page) => ({
@@ -201,6 +205,13 @@ const ProjectGroup = ({
                       icon: FolderOpenIcon,
                       keywords: [project.path],
                       action: openFolder,
+                  },
+                  {
+                      id: 'project-read-only',
+                      label: readOnly ? t('commands.disable_read_only') : t('commands.enable_read_only'),
+                      icon: readOnly ? LockOpenIcon : LockIcon,
+                      keywords: [t('projects.read_only.label')],
+                      action: () => void changeReadOnly(!readOnly),
                   },
                   {
                       id: 'project-test-connection',

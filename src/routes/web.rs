@@ -1,15 +1,16 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::{LimitBody, PreventRequestForgery, Timeout};
+use laravel::http::middleware::{LimitBody, LimitUploads, PreventRequestForgery, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config, erd,
-    erd_assistant, file_tree, grants, home, mail_connection, mail_recipients, mail_settings, mcp_tokens, project,
-    project_files, project_home, project_memory, project_settings, providers, query_console, roles, session, settings,
-    sql_editor, table_design, tables, tool_forms, usage, users,
+    erd_assistant, exports, file_tree, grants, home, imports, mail_connection, mail_recipients, mail_settings,
+    mcp_tokens, project, project_files, project_home, project_memory, project_settings, providers, query_console,
+    roles, session, settings, sql_editor, table_design, tables, tool_forms, usage, users,
 };
 use crate::http::middleware::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
+    writable_project,
 };
 
 pub fn routes(route: &mut Router) {
@@ -108,6 +109,7 @@ pub fn routes(route: &mut Router) {
                     route.put("/settings/memory", project_memory::update);
                     route.put("/settings/info", project_settings::update_info);
                     route.put("/settings/database", project_settings::update_database);
+                    route.put("/settings/read-only", project_settings::update_read_only);
                     route.delete("/", project::destroy);
                     route.post("/test-connection", driver_config::test_saved);
                     route.post("/open-folder", project::open_folder);
@@ -185,23 +187,6 @@ pub fn routes(route: &mut Router) {
                 .middleware(Timeout::none())
                 .middleware(LimitBody::megabytes(48));
             route.post("/erd/assistant/preview", erd_assistant::preview);
-            route.post("/tables", table_design::store);
-            route.post("/tables/preview", table_design::preview_create);
-            route
-                .post("/tables/ai/design", table_design::design)
-                .middleware(Timeout::none());
-            route.get("/tables/{table}/design", table_design::show);
-            route.post("/tables/{table}/design/preview", table_design::preview_update);
-            route.put("/tables/{table}/design", table_design::update);
-            route.post(
-                "/tables/{table}/columns/move/preview",
-                table_design::preview_column_move,
-            );
-            route.post("/tables/{table}/columns/move", table_design::move_column);
-            route.post("/tables/{table}/rename", table_design::rename);
-            route.post("/tables/{table}/duplicate", table_design::duplicate);
-            route.post("/tables/{table}/truncate", table_design::truncate);
-            route.delete("/tables/{table}", table_design::destroy);
             route.get("/tables/{table?}", tables::index);
             route.get("/tables/{table}/rows", tables::rows);
             route.get("/tables/{table}/count", tables::count);
@@ -210,9 +195,43 @@ pub fn routes(route: &mut Router) {
             route.get("/tables/{table}/definition", tables::definition);
             route.get("/tables/{table}/record", tables::record);
             route.get("/tables/{table}/record-form", tables::record_form);
-            route.post("/tables/{table}/records", tables::store_record);
-            route.post("/tables/{table}/changes/preview", tables::preview_changes);
-            route.post("/tables/{table}/changes", tables::apply_changes);
+            // What changes the database, refused while the project is read-only.
+            route.middleware(writable_project).group(|route| {
+                route.post("/tables", table_design::store);
+                route.post("/tables/preview", table_design::preview_create);
+                route
+                    .post("/tables/ai/design", table_design::design)
+                    .middleware(Timeout::none());
+                route.get("/tables/{table}/design", table_design::show);
+                route.post("/tables/{table}/design/preview", table_design::preview_update);
+                route.put("/tables/{table}/design", table_design::update);
+                route.post(
+                    "/tables/{table}/columns/move/preview",
+                    table_design::preview_column_move,
+                );
+                route.post("/tables/{table}/columns/move", table_design::move_column);
+                route.post("/tables/{table}/rename", table_design::rename);
+                route.post("/tables/{table}/duplicate", table_design::duplicate);
+                route.post("/tables/{table}/truncate", table_design::truncate);
+                route.delete("/tables/{table}", table_design::destroy);
+                route.post("/tables/{table}/records", tables::store_record);
+                route.post("/tables/{table}/changes/preview", tables::preview_changes);
+                route.post("/tables/{table}/changes", tables::apply_changes);
+                // An import lasts as long as the database takes; a file sent may weigh up to 256 MB.
+                route
+                    .post("/tables/{table}/import", imports::csv)
+                    .middleware(Timeout::none())
+                    .middleware(LimitUploads::megabytes(256));
+                route
+                    .post("/import", imports::script)
+                    .middleware(Timeout::none())
+                    .middleware(LimitUploads::megabytes(256));
+            });
+            // An export lasts as long as the database takes.
+            route
+                .get("/tables/{table}/export", exports::table)
+                .middleware(Timeout::none());
+            route.post("/export", exports::database).middleware(Timeout::none());
             // A script runs as long as its statements: it goes on until the database ends it, or the user stops it.
             route
                 .post("/database/query", query_console::run)
@@ -228,7 +247,6 @@ pub fn routes(route: &mut Router) {
                 route.post("/explain", sql_editor::explain);
                 route.post("/rows", sql_editor::rows).middleware(Timeout::none());
                 route.post("/cancel", sql_editor::cancel);
-                route.put("/read-only", sql_editor::read_only);
                 route.post("/review", sql_editor::review).middleware(Timeout::none());
                 route.get("/history", sql_editor::history);
                 route.delete("/history", sql_editor::clear_history);

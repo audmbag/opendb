@@ -37,6 +37,28 @@ pub async fn update_info(mut project: Project, input: Valid<ProjectInfo>) -> lar
     ))
 }
 
+#[laravel::input]
+#[validate(authenticated)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadOnlyInput {
+    #[validate(required.message("validation.required"))]
+    pub read_only: bool,
+}
+
+/// Make the project read-only, or let its database change again. Read-only, nothing changes it: neither the editor, nor
+/// the Tables page, nor the imports, nor the agent.
+pub async fn update_read_only(project: Project, Valid(input): Valid<ReadOnlyInput>) -> laravel::Result<Json<Value>> {
+    let mut config = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await?;
+    let read_only = input.read_only;
+
+    update!(config { read_only }).await?;
+
+    Ok(Json(json!({ "data": { "readOnly": read_only } })))
+}
+
 /// Save another connection for the project, once its database answers. The page never receives the secrets: those
 /// left empty keep the saved ones while the connection still reaches the same server.
 pub async fn update_database(

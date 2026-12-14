@@ -2,7 +2,7 @@ import { snippet } from '@codemirror/autocomplete';
 import { Head, router } from '@inertiajs/react';
 import type { EditorView } from '@uiw/react-codemirror';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { FileCodeIcon, LockIcon, FilePlusIcon, LoaderCircleIcon, Trash2Icon } from 'lucide-react';
+import { FileCodeIcon, FilePlusIcon, LoaderCircleIcon, Trash2Icon } from 'lucide-react';
 import { Activity, useEffect, useMemo, useRef, useState } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
 import { toast } from 'sonner';
@@ -23,7 +23,6 @@ import TableTabs from '@/components/tables/table-tabs';
 import type { TableSummary } from '@/components/tables/types';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
-import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { FileNode } from '@/hooks/use-file-tree';
 import { usePrivileges } from '@/hooks/use-privileges';
@@ -47,10 +46,6 @@ type Props = {
      * The columns of each table, deferred: the editor completes only the tables until they arrive.
      */
     completion?: Record<string, string[]>;
-    /**
-     * Only reads run in the editor of the project, and their results cannot be changed.
-     */
-    readOnly: boolean;
     /**
      * The snippets of the project, kept in its .opendb/snippets.json.
      */
@@ -156,15 +151,12 @@ export default function SqlEditorIndex({
     tables,
     files: initialFiles,
     completion,
-    readOnly: initialReadOnly,
     snippets: initialSnippets,
 }: Props) {
     const { t } = useLaravelReactI18n();
     const [snippetConfig, setSnippetConfig] = useState(initialSnippets);
-    const [readOnly, setReadOnly] = useState(initialReadOnly);
-    const [switchingReadOnly, setSwitchingReadOnly] = useState(false);
-    // Only who manages the project may lock it or unlock it.
-    const canManageProject = usePrivileges().canOnProject('manage_project');
+    // Read-only, the whole project only runs reads: the bar of the database above the page turns it on or off.
+    const { readOnly } = usePrivileges();
     const [files, setFiles] = useState(initialFiles);
     const paths = useMemo(() => filePaths(files), [files]);
     const [{ tabs, activeId }, setOpen] = useState(() => {
@@ -247,20 +239,6 @@ export default function SqlEditorIndex({
         onRan: () => setHistoryVersion((version) => version + 1),
     };
 
-    const changeReadOnly = async (next: boolean) => {
-        setSwitchingReadOnly(true);
-
-        try {
-            await requestTableData('put', sqlEditorEndpoint(project.id, 'read-only'), { data: { readOnly: next } });
-            setReadOnly(next);
-        } catch (exception) {
-            toast.error(trans('sql_editor.read_only_failed'), {
-                description: (exception as TableRequestError).first(),
-            });
-        } finally {
-            setSwitchingReadOnly(false);
-        }
-    };
     const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
 
     const setTabs = (update: (current: OpenTab[]) => OpenTab[]) =>
@@ -684,19 +662,6 @@ export default function SqlEditorIndex({
                                 }}
                             />
                         </div>
-                        <label
-                            className="mb-1.5 flex shrink-0 items-center gap-2 pr-3 text-xs text-muted-foreground"
-                            title={t('sql_editor.read_only_description')}
-                        >
-                            <LockIcon className="size-3.5" />
-                            {t('ai.access_modes.read-only')}
-                            <Switch
-                                size="sm"
-                                checked={readOnly}
-                                disabled={switchingReadOnly || !canManageProject}
-                                onCheckedChange={(checked) => void changeReadOnly(checked)}
-                            />
-                        </label>
                     </div>
 
                     {tabs.map((tab) => (

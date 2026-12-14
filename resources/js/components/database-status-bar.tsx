@@ -91,6 +91,8 @@ type Props = {
     /** The project whose saved connection the bar shows: the server tests it again with its own secrets. */
     projectId?: Project['id'];
     buttons?: ('open-folder' | 'reconnect' | 'copy' | 'disconnect')[];
+    /** Shown before the buttons, like the read-only mode of the project. */
+    actions?: React.ReactNode;
     showLabels?: boolean;
     /**
      * Leaves the project: without it, the bar has no disconnect button.
@@ -108,6 +110,7 @@ export function DatabaseStatusBar({
     path,
     projectId,
     buttons = ['reconnect', 'copy'],
+    actions,
     showLabels = true,
     onDisconnect,
     disconnecting = false,
@@ -188,6 +191,7 @@ export function DatabaseStatusBar({
                 </div>
             </div>
             <div className="flex items-center gap-1">
+                {actions}
                 {buttons.includes('open-folder') && path && projectId && (
                     <Button
                         icon={FolderOpenIcon}

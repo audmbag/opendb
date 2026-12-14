@@ -18,6 +18,8 @@ import type { TableRequestError } from '@/components/tables/api';
 import { requestTableData } from '@/components/tables/api';
 import QueryConsole from '@/components/tables/console/query-console';
 import TableDesigner from '@/components/tables/designer/table-designer';
+import ExportDialog from '@/components/tables/dialogs/export-dialog';
+import ImportDialog from '@/components/tables/dialogs/import-dialog';
 import TableNameDialog from '@/components/tables/dialogs/table-name-dialog';
 import { tableEndpoint, tablesUrl, tableUrl } from '@/components/tables/routes';
 import TableList from '@/components/tables/table-list';
@@ -73,6 +75,8 @@ type OpenTab =
 type Dialog =
     | { type: 'designer'; table: string | null }
     | { type: 'name'; mode: 'rename' | 'duplicate'; table: string }
+    | { type: 'export'; tables?: string[] }
+    | { type: 'import'; table: string | null }
     | null;
 
 /**
@@ -131,7 +135,7 @@ function restoreTabs(projectId: string, tables: TableSummary[], current: string 
 export default function TablesIndex({ project, tables, table, structure, connectionError, completion }: Props) {
     const { t, tChoice } = useLaravelReactI18n();
     // What the privileges of the user refuse on the whole database is left out, like the server would refuse it.
-    const { canOnProject } = usePrivileges();
+    const { canOnProject, canSomewhere } = usePrivileges();
     const canCreateTable = canOnProject('create');
     const [tabs, setTabs] = useState<OpenTab[]>(() => restoreTabs(project.id, tables, table));
     const [activeId, setActiveId] = useState<string | null>(
@@ -272,12 +276,14 @@ export default function TablesIndex({ project, tables, table, structure, connect
         );
 
     /**
-     * The rows of the table are read again in its tab, once they changed outside it.
+     * The rows of the table are read again in its tab, once they changed outside it; those of every table without one.
      */
-    const touchRows = (name: string) =>
+    const touchRows = (name: string | null) =>
         setTabs((current) =>
             current.map((tab) =>
-                tab.kind === 'table' && tab.table === name ? { ...tab, dataVersion: tab.dataVersion + 1 } : tab,
+                tab.kind === 'table' && (name === null || tab.table === name)
+                    ? { ...tab, dataVersion: tab.dataVersion + 1 }
+                    : tab,
             ),
         );
 
@@ -299,6 +305,14 @@ export default function TablesIndex({ project, tables, table, structure, connect
             case 'rename':
             case 'duplicate':
                 setDialog({ type: 'name', mode: action, table: name });
+
+                return;
+            case 'import':
+                setDialog({ type: 'import', table: name });
+
+                return;
+            case 'export':
+                setDialog({ type: 'export', tables: [name] });
 
                 return;
             case 'truncate': {
@@ -420,6 +434,8 @@ export default function TablesIndex({ project, tables, table, structure, connect
                         onAction={runAction}
                         onCreateTable={canCreateTable ? () => setDialog({ type: 'designer', table: null }) : undefined}
                         onOpenConsole={() => openConsole()}
+                        onImport={canSomewhere('import') ? () => setDialog({ type: 'import', table: null }) : undefined}
+                        onExport={canSomewhere('export') ? () => setDialog({ type: 'export' }) : undefined}
                     />
                 </ResizablePanel>
                 <ResizableHandle withHandle className="cursor-col-resize bg-transparent" />
@@ -585,6 +601,32 @@ export default function TablesIndex({ project, tables, table, structure, connect
                         } else {
                             toast.success(t('tables.created', { table: name }));
                             reloadTables(() => openTable(name));
+                        }
+                    }}
+                />
+            )}
+
+            {dialog?.type === 'export' && (
+                <ExportDialog
+                    projectId={project.id}
+                    tables={tables}
+                    initialTables={dialog.tables}
+                    onClose={() => setDialog(null)}
+                />
+            )}
+
+            {dialog?.type === 'import' && (
+                <ImportDialog
+                    projectId={project.id}
+                    tables={tables}
+                    table={dialog.table}
+                    onClose={() => setDialog(null)}
+                    onImported={(names) => {
+                        if (names === null) {
+                            reloadTables();
+                            touchRows(null);
+                        } else {
+                            names.forEach(touchRows);
                         }
                     }}
                 />

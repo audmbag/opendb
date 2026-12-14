@@ -35,6 +35,8 @@ pub struct WriteRequest<'a> {
     pub script: &'a str,
     pub tables: &'a [String],
     pub locale: Option<&'a str>,
+    /// Whether the project is read-only: the statements that change the database will be refused when run.
+    pub read_only: bool,
 }
 
 /// Write the statements the user describes.
@@ -89,6 +91,15 @@ fn instructions(request: &WriteRequest<'_>) -> String {
     let script = script_end(request.script.trim());
     let script = if script.is_empty() { "(empty)" } else { script };
     let language = language_name(request.locale);
+    let read_only = match request.read_only {
+        true => {
+            "\n- The project is read-only: only reads run in the console, someone who manages the project turns it off \
+                 with the \"Read-only\" switch (\"Lecture seule\" in French) in the bar at the top of the page. When the \
+                 statements change the database, the explanation says first, clearly, that they will be refused while the \
+                 project is read-only."
+        }
+        false => "",
+    };
 
     format!(
         "You write SQL queries for a {engine} database, in the SQL console of the user. They describe what they want,
@@ -106,7 +117,7 @@ Rules:
 - Always limit a read that can return many rows (LIMIT 100 by default).
 - If the request relies on the script already there (\"add a filter\", \"the same for…\"), write the new complete version.
 - sql: the statements alone, without a Markdown block or a comment.
-- explanation: one sentence in {language} that says what the statements do, and warns if they change or delete data.",
+- explanation: one sentence in {language} that says what the statements do, and warns if they change or delete data.{read_only}",
         tables = tables.join(", "),
     )
 }
@@ -139,11 +150,24 @@ mod tests {
             script: &script,
             tables: &tables,
             locale: Some("fr-BE"),
+            read_only: false,
         });
 
         assert!(instructions.contains("t299, … (2 more, to find with ListTables)"));
         assert!(instructions.contains(&format!("{}fin", "é".repeat(SCRIPT_LENGTH - 3))));
         assert!(instructions.contains("one sentence in French"));
         assert!(instructions.contains("for a PostgreSQL database"));
+        assert!(!instructions.contains("read-only"));
+
+        let read_only = super::instructions(&WriteRequest {
+            driver: Driver::Pgsql,
+            prompt: "",
+            script: "",
+            tables: &tables,
+            locale: None,
+            read_only: true,
+        });
+
+        assert!(read_only.contains("The project is read-only"));
     }
 }

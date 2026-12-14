@@ -6,6 +6,7 @@ use laravel::prelude::*;
 
 pub use authorization::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
+    writable_project,
 };
 pub use handle_inertia_requests::HandleInertiaRequests;
 

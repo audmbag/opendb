@@ -2,8 +2,10 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import {
     ChevronDownIcon,
     CopyPlusIcon,
+    DownloadIcon,
     EllipsisIcon,
     EraserIcon,
+    FileUpIcon,
     FilterIcon,
     FormInputIcon,
     PencilRulerIcon,
@@ -35,7 +37,7 @@ import InsertRecordPanel from '@/components/tables/insert-record-panel';
 import PaginationBar from '@/components/tables/pagination-bar';
 import PendingChangesBar from '@/components/tables/pending-changes-bar';
 import RecordPanel from '@/components/tables/record-panel';
-import { tablesUrl } from '@/components/tables/routes';
+import { tableEndpoint, tablesUrl } from '@/components/tables/routes';
 import SelectionActionBar from '@/components/tables/selection-action-bar';
 import StructureView from '@/components/tables/structure-view';
 import type { TableAction } from '@/components/tables/table-list';
@@ -98,7 +100,7 @@ type Props = {
      */
     schemaVersion: number;
     /**
-     * Changes when the rows changed outside the grid, once the table is emptied.
+     * Changes when the rows changed outside the grid, by an import or once the table is emptied.
      */
     dataVersion: number;
     /**
@@ -173,13 +175,14 @@ export default function Workspace({
 
     const columns = useMemo(() => structure?.columns ?? [], [structure]);
     const primaryKey = useMemo(() => structure?.primaryKey ?? [], [structure]);
-    const { canOnProject } = usePrivileges();
+    const { canOnProject, readOnly } = usePrivileges();
     // A saved row is only reached through its primary key: changed with UPDATE on the table, deleted with DELETE.
     const hasPrimaryKey = primaryKey.length > 0;
     const canEditSavedRows = hasPrimaryKey && canOnProject('update', table);
     const canDeleteSavedRows = hasPrimaryKey && canOnProject('delete', table);
     const canInsert = canOnProject('insert', table);
     const canAlter = canOnProject('alter', table);
+    const canExport = canOnProject('export', table);
     // The actions on the whole table the privileges of the user allow, like in the context menu of the list.
     const tableActions = (
         [
@@ -203,6 +206,20 @@ export default function Workspace({
                 icon: CopyPlusIcon,
                 group: 'structure',
                 allowed: canOnProject('create'),
+            },
+            {
+                action: 'import',
+                label: 'tables.workspace.import_csv',
+                icon: FileUpIcon,
+                group: 'files',
+                allowed: canOnProject('import', table) && canInsert,
+            },
+            {
+                action: 'export',
+                label: 'tables.workspace.export_sql',
+                icon: DownloadIcon,
+                group: 'files',
+                allowed: canExport,
             },
             {
                 action: 'truncate',
@@ -451,6 +468,8 @@ export default function Workspace({
     };
 
     const activeFilters = view.filters.length;
+    const exportUrl = (format: 'csv' | 'json') =>
+        tableEndpoint(projectId, table, 'export', { ...viewQuery(view, { withPage: false }), format });
     const panelTitle =
         panel?.type === 'record'
             ? `${panel.location.table}, ${describeKey(panel.location.key)}`
@@ -571,6 +590,30 @@ export default function Workspace({
                                         className={cn(rowsState.loading && 'animate-spin motion-reduce:animate-none')}
                                     />
                                 </Button>
+                                {canExport && (
+                                    <DropdownMenu>
+                                        <DropdownMenuTrigger asChild>
+                                            <Button variant="ghost" size="sm">
+                                                <DownloadIcon />
+                                                {t('tables.workspace.export')}
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="end" className="w-64">
+                                            {(['csv', 'json'] as const).map((format) => (
+                                                <DropdownMenuItem key={format} asChild>
+                                                    <a href={exportUrl(format)} download>
+                                                        {format.toUpperCase()}
+                                                        <span className="ml-auto text-xs text-muted-foreground">
+                                                            {activeFilters
+                                                                ? t('tables.workspace.filtered_rows')
+                                                                : t('tables.workspace.whole_table')}
+                                                        </span>
+                                                    </a>
+                                                </DropdownMenuItem>
+                                            ))}
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
+                                )}
                                 {canInsert && (
                                     <ButtonGroup>
                                         <Button
@@ -629,9 +672,11 @@ export default function Workspace({
 
                         {!canEditSavedRows && structure && (
                             <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
-                                {primaryKey.length === 0
-                                    ? t('tables.workspace.no_primary_key')
-                                    : t('tables.workspace.no_update_privilege')}
+                                {readOnly
+                                    ? t('tables.workspace.read_only_project')
+                                    : primaryKey.length === 0
+                                      ? t('tables.workspace.no_primary_key')
+                                      : t('tables.workspace.no_update_privilege')}
                             </p>
                         )}
 

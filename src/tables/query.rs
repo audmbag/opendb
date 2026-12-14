@@ -54,6 +54,21 @@ impl Statement {
 /// The page of rows of the view, with one row more than the page to know whether another one follows. The readable
 /// statement reads the page alone.
 pub fn page(family: Family, table: &TableSchema, view: &TableView) -> Result<Statement, TableError> {
+    let mut statement = all(family, table, view)?;
+    let offset = view.offset();
+
+    statement
+        .sql
+        .push_str(&format!(" limit {} offset {offset}", view.per_page + 1));
+    statement
+        .readable
+        .push_str(&format!(" limit {} offset {offset}", view.per_page));
+
+    Ok(statement)
+}
+
+/// Every row of the view, in its order, as its export writes them.
+pub fn all(family: Family, table: &TableSchema, view: &TableView) -> Result<Statement, TableError> {
     let mut statement = Statement::default();
     let columns = table
         .columns
@@ -67,15 +82,6 @@ pub fn page(family: Family, table: &TableSchema, view: &TableView) -> Result<Sta
     statement.push(&format!(" from {}", quote(family, &table.name)));
     filters(&mut statement, family, table, view)?;
     order(&mut statement, family, table, view)?;
-
-    let offset = view.offset();
-
-    statement
-        .sql
-        .push_str(&format!(" limit {} offset {offset}", view.per_page + 1));
-    statement
-        .readable
-        .push_str(&format!(" limit {} offset {offset}", view.per_page));
 
     Ok(statement)
 }

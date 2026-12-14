@@ -128,6 +128,7 @@ pub async fn write(
             script: input.script.as_deref().unwrap_or_default(),
             tables: &tables,
             locale: input.locale.as_deref(),
+            read_only: config.read_only,
         },
         &provider,
         &input.model,

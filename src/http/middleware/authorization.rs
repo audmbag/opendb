@@ -3,6 +3,7 @@
 use laravel::auth::Authenticated;
 use laravel::http::{Next, middleware};
 use laravel::prelude::*;
+use serde_json::json;
 
 use crate::models::{Conversation, Project, ProjectPolicy, ProviderPolicy, User};
 
@@ -15,6 +16,19 @@ pub async fn can_view_project(
     next: Next,
 ) -> laravel::Result<Response> {
     user.authorize(ProjectPolicy::view, &project).await?;
+
+    Ok(next.run(request).await)
+}
+
+/// The routes that change the database of a project, refused while the project is read-only: only reads run then.
+#[middleware]
+pub async fn writable_project(project: Project, request: Request, next: Next) -> laravel::Result<Response> {
+    if project.is_read_only().await? {
+        return Err(laravel::abort_with(
+            403,
+            json!({ "key": "projects.errors.read_only" }).to_string(),
+        ));
+    }
 
     Ok(next.run(request).await)
 }

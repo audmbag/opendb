@@ -40,7 +40,7 @@ export const tablesUrl = (projectId: string, table: string | null = null, query:
 
 /**
  * An endpoint of a table: its rows, its number of rows, its structure, its outline, its definition, one of its rows,
- * the form adding one, or the changes of its grid.
+ * the form adding one, the changes of its grid, the import of a CSV file into it or the export of its rows.
  */
 export const tableEndpoint = (
     projectId: string,
@@ -62,7 +62,9 @@ export const tableEndpoint = (
         | 'columns/move/preview'
         | 'rename'
         | 'duplicate'
-        | 'truncate',
+        | 'truncate'
+        | 'import'
+        | 'export',
     query: QueryParams = {},
 ): string => `/${projectId}/tables/${encodeURIComponent(table)}/${endpoint}${queryString(query)}`;
 
@@ -71,6 +73,12 @@ export const tableEndpoint = (
  */
 export const tableUrl = (projectId: string, table: string): string =>
     `/${projectId}/tables/${encodeURIComponent(table)}`;
+
+/**
+ * An endpoint about the whole database: the export of its tables, or the import of a SQL script.
+ */
+export const databaseEndpoint = (projectId: string, endpoint: 'export' | 'import'): string =>
+    `/${projectId}/${endpoint}`;
 
 /**
  * An endpoint about the tables of the project: creating one, the statements creating it, or the assistant designing it.

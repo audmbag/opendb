@@ -146,6 +146,7 @@ pub async fn chat(
             config.driver_id,
             &tables,
             settings.schema_apply_mode,
+            config.read_only,
             input.locale.as_deref(),
         ),
         toolbox: Toolbox::new(AccessMode::ReadOnly, Some(config), tunnels.into(), schemas.into())

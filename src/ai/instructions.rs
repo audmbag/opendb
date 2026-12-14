@@ -60,6 +60,15 @@ are rejected too: never try to get around this restriction, for example with a v
 that your access to this table is disabled and suggest making it accessible in the project settings (\"Tables\" section, \
 AI agent access). Answer with the other tables only if it is useful and without claiming the answer is complete.";
 
+/// What every agent able to change the database is told while the project is read-only, for it to tell the user rather
+/// than to fail without saying why.
+pub const READ_ONLY_PROJECT: &str = "\
+The project is read-only: someone who manages it turned this on, and nothing may change its database, neither you nor \
+the user, whatever the mode they chose. When the user asks for a change of the database (rows, structure, import…), \
+do not attempt it and never present it as done: say clearly, in your first sentence, that the project is read-only, and \
+that someone who manages the project turns it off with the \"Read-only\" switch (\"Lecture seule\" in French) in the bar \
+at the top of the page. Then offer to make the change once it is off.";
+
 /// The English name of a language of the interface, `en` for any other.
 pub fn language_name(locale: Option<&str>) -> &'static str {
     match locale.map(|locale| locale.get(..2).unwrap_or(locale)) {
@@ -89,12 +98,19 @@ pub fn for_project(
         }
     );
 
+    let read_only = connection.is_some_and(|connection| connection.read_only);
+
     let _ = write!(
         instructions,
-        "\n\n### Execution context\n\n- Active mode: {}\n- Working directory: {}\n\n{EXECUTION_CONTEXT}",
+        "\n\n### Execution context\n\n- Active mode: {}{}\n- Working directory: {}\n\n{EXECUTION_CONTEXT}",
         mode.label(),
+        if read_only { " (the project is read-only)" } else { "" },
         project.path,
     );
+
+    if read_only {
+        let _ = write!(instructions, "\n\n### Read-only project\n\n{READ_ONLY_PROJECT}");
+    }
 
     let _ = write!(
         instructions,

@@ -3,8 +3,9 @@ mod support;
 use std::path::PathBuf;
 
 use app::cloning::connection::Database;
-use app::models::{ConnectionSettings, Driver, DriverConfig, Project, User};
+use app::models::{ConnectionSettings, Driver, DriverConfig, Project, ProjectPolicy, User};
 use app::ssh::Tunnels;
+use laravel::http::client::Attachment;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use support::fake_model::{FakeModel, MODEL, Script};
@@ -85,7 +86,6 @@ async fn the_editor_opens_with_the_tables_the_files_and_the_columns_once_deferre
 
     page.component("projects/sql-editor/index")
         .equals("tables.0.name", "customers")
-        .equals("readOnly", false)
         .equals(
             "files",
             json!([{
@@ -279,7 +279,7 @@ async fn a_read_only_project_runs_only_reads_in_the_editor_and_in_the_console(ap
         .assert_json_path("data.results.0.source", json!(null))
         .assert_json_path("data.readOnly", true);
 
-    app.put(shop.url("/sql-editor/read-only"))
+    app.put(format!("/projects/{}/settings/read-only", shop.config.project_id))
         .acting_as(&user)
         .json(json!({ "readOnly": false }))
         .await
@@ -291,6 +291,75 @@ async fn a_read_only_project_runs_only_reads_in_the_editor_and_in_the_console(ap
         .json(json!({ "sql": "delete from customers where id = 3" }))
         .await
         .assert_json_path("data.results.0.affected", 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_read_only_project_refuses_every_change_of_its_database(app: Application) -> laravel::Result<()> {
+    let user = User::factory().root().create().await?;
+    let shop = Shop::open(true).await?;
+    let project = Project::find_or_fail(shop.config.project_id).await?;
+    let refusal = json!({ "key": "projects.errors.read_only" }).to_string();
+
+    app.get(shop.url("/tables"))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("auth.privileges.project.readOnly", true);
+    assert!(!user.can(ProjectPolicy::write_with_agent, &project).await?);
+
+    for response in [
+        app.post(shop.url("/tables/customers/changes"))
+            .acting_as(&user)
+            .header("accept", "application/json")
+            .json(json!({ "changes": [] }))
+            .await,
+        app.post(shop.url("/tables"))
+            .acting_as(&user)
+            .header("accept", "application/json")
+            .json(json!({}))
+            .await,
+        app.delete(shop.url("/tables/customers"))
+            .acting_as(&user)
+            .header("accept", "application/json")
+            .await,
+        app.post(shop.url("/import"))
+            .acting_as(&user)
+            .header("accept", "application/json")
+            .form([("sql", "delete from customers"), ("mode", "stop")])
+            .await,
+        app.post(shop.url("/tables/customers/import"))
+            .acting_as(&user)
+            .header("accept", "application/json")
+            .attach("file", Attachment::from_data(b"name\nLinus\n".to_vec(), "people.csv"))
+            .form([("delimiter", ","), ("header", "1")])
+            .await,
+    ] {
+        response
+            .assert_forbidden()
+            .assert_json_path("message", refusal.as_str());
+    }
+
+    // Reading stays open: the export of a table runs.
+    app.get(shop.url("/tables/customers/export?format=csv"))
+        .acting_as(&user)
+        .await
+        .assert_ok();
+
+    app.put(format!("/projects/{}/settings/read-only", shop.config.project_id))
+        .acting_as(&user)
+        .json(json!({ "readOnly": false }))
+        .await
+        .assert_ok();
+
+    assert!(user.can(ProjectPolicy::write_with_agent, &project).await?);
+    app.post(shop.url("/import"))
+        .acting_as(&user)
+        .form([("sql", "delete from customers where id = 3"), ("mode", "stop")])
+        .await
+        .assert_ok()
+        .assert_json_path("data.executed", 1);
 
     Ok(())
 }

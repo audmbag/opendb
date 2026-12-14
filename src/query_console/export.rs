@@ -117,7 +117,7 @@ fn values<'a>(database: &'a mut Database, query: &BoundQuery) -> BoxStream<'a, R
 }
 
 /// Writes the rows in the chosen format, a chunk every [`ROWS_PER_CHUNK`] rows.
-struct Writer {
+pub(crate) struct Writer {
     format: ResultFormat,
     columns: Vec<String>,
     buffer: String,
@@ -126,7 +126,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(format: ResultFormat, columns: Vec<String>) -> Self {
+    pub(crate) fn new(format: ResultFormat, columns: Vec<String>) -> Self {
         Self {
             format,
             columns,
@@ -136,14 +136,14 @@ impl Writer {
         }
     }
 
-    fn start(&self) -> String {
+    pub(crate) fn start(&self) -> String {
         match self.format {
             ResultFormat::Csv => csv_line(self.columns.iter().map(String::as_str)),
             ResultFormat::Json => "[".to_owned(),
         }
     }
 
-    fn row(&mut self, values: &[Json]) -> Option<String> {
+    pub(crate) fn row(&mut self, values: &[Json]) -> Option<String> {
         match self.format {
             ResultFormat::Csv => {
                 let cells: Vec<String> = values.iter().map(csv_cell).collect();
@@ -178,7 +178,7 @@ impl Writer {
         })
     }
 
-    fn end(&mut self) -> String {
+    pub(crate) fn end(&mut self) -> String {
         let mut rest = std::mem::take(&mut self.buffer);
 
         if self.format == ResultFormat::Json {

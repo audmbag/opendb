@@ -104,5 +104,7 @@ export interface SharedPrivileges {
         tables: Record<string, Privilege[]>;
         unrestricted: boolean;
         share: boolean;
+        /** Whether nothing may change the database of the project: only reads run. */
+        readOnly: boolean;
     } | null;
 }

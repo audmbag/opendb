@@ -10,6 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
+csv = "1.4"
 fake = "5.1"
 flate2 = "1.1"
 genai = "0.7"

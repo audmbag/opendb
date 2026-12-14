@@ -9,7 +9,6 @@ use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::http::{Download, Json};
 use laravel::inertia::{self, Page, props};
-use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::Deserialize;
@@ -22,7 +21,7 @@ use crate::cloning::schema::DatabaseSchema;
 use crate::http::handlers::project_home::project_page;
 use crate::http::handlers::query_console::{selected_provider, toolbox_for};
 use crate::http::handlers::tables::respond;
-use crate::models::{DriverConfig, HistoryRecord, Project, ProjectPolicy, QueryHistoryEntry, User};
+use crate::models::{DriverConfig, HistoryRecord, Project, QueryHistoryEntry, User};
 use crate::privileges::Privilege;
 use crate::query_console::export::{self, ResultFormat};
 use crate::query_console::run::{self, Bindings, ConsoleRun, ROW_LIMIT, RunOptions, TransactionMode};
@@ -75,7 +74,6 @@ pub async fn index(
             "project" => page,
             "tables" => tables,
             "files" => SqlFiles::new(workspace.clone()).tree().await,
-            "readOnly" => config.read_only,
             "snippets" => snippets::read(&workspace).await,
             "completion" => inertia::defer(async move || completion(schema.as_deref())),
         },
@@ -437,30 +435,6 @@ pub async fn export(
     let rows = export::rows(browser.database, query, columns, format);
 
     Ok(Download::try_stream(format!("{stem}.{}", format.extension()), rows))
-}
-
-#[laravel::input]
-#[validate(authenticated)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadOnlyInput {
-    #[validate(required.message("validation.required"))]
-    pub read_only: bool,
-}
-
-/// Only reads run in the editor of a read-only project, and their results cannot be changed.
-pub async fn read_only(
-    project: Project,
-    Authenticated(user): Authenticated<User>,
-    Valid(input): Valid<ReadOnlyInput>,
-) -> laravel::Result<Json<Value>> {
-    user.authorize(ProjectPolicy::update, &project).await?;
-
-    let mut config = config_of(&project).await?;
-    let read_only = input.read_only;
-
-    update!(config { read_only }).await?;
-
-    Ok(Json(json!({ "data": { "readOnly": read_only } })))
 }
 
 #[laravel::input]

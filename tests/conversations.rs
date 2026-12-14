@@ -390,23 +390,38 @@ async fn the_agent_is_told_the_access_mode_the_user_chose(app: Application) -> l
     let fake = FakeModel::start(Script::default()).await;
     fake.provider().await?;
     let user = User::factory().root().create().await?;
-    let (_, conversation) = conversation_of(&user).await?;
-
-    for mode in [None, Some("read-write")] {
+    let (project, conversation) = conversation_of(&user).await?;
+    let send = async |mode: Option<&str>| {
         app.post(format!("/conversations/{}/chat", conversation.id))
             .acting_as(&user)
             .json(json!({ "messages": [user_message("Bonjour")], "provider": "fake", "model": MODEL, "access_mode": mode }))
             .await
             .assert_ok();
-    }
+    };
+
+    send(None).await;
+    send(Some("read-write")).await;
+
+    // A read-only project keeps the agent to reads, and the agent is told why, to tell the user.
+    let mut config = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await?;
+
+    update!(config { read_only: true }).await?;
+    send(Some("read-write")).await;
 
     let system = |index: usize| {
         fake.streamed_requests()[index]["messages"][0]["content"]
             .as_str()
             .map(String::from)
+            .unwrap_or_default()
     };
-    assert!(system(0).is_some_and(|system| system.contains("- Active mode: Read-only")));
-    assert!(system(1).is_some_and(|system| system.contains("- Active mode: Read-write")));
+    assert!(system(0).contains("- Active mode: Read-only\n"));
+    assert!(!system(0).contains("### Read-only project"));
+    assert!(system(1).contains("- Active mode: Read-write"));
+    assert!(system(2).contains("- Active mode: Read-only (the project is read-only)"));
+    assert!(system(2).contains("### Read-only project"));
 
     Ok(())
 }

@@ -234,6 +234,25 @@ async fn tables_in_a_cycle_get_their_last_keys_once_both_exist(_app: Application
 }
 
 #[laravel::test]
+async fn nothing_changes_the_structure_of_a_read_only_project(_app: Application) -> laravel::Result<()> {
+    let mut shop = Shop::open().await?;
+
+    shop.config.read_only = true;
+
+    let mut tools = shop.tools(SchemaApplyMode::Auto).await?;
+    let answer = tools
+        .call("ProposeSchemaChanges", &json!({ "changes": [invoices()] }))
+        .await;
+
+    assert!(answer.contains("read-only"), "{answer}");
+    assert_eq!(shop.tables().await?, ["customers", "orders", "secrets"]);
+
+    tools.close().await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_table_changes_from_its_structure_in_the_database_and_keeps_its_rows(
     _app: Application,
 ) -> laravel::Result<()> {

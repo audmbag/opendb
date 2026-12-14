@@ -5,7 +5,10 @@ import {
     ChevronRightIcon,
     CopyIcon,
     CopyPlusIcon,
+    DownloadIcon,
+    EllipsisVerticalIcon,
     EraserIcon,
+    FileUpIcon,
     KeyRoundIcon,
     LinkIcon,
     ListTreeIcon,
@@ -16,6 +19,7 @@ import {
     Table2Icon,
     TextCursorInputIcon,
     Trash2Icon,
+    UploadIcon,
 } from 'lucide-react';
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -27,6 +31,12 @@ import {
     ContextMenuSeparator,
     ContextMenuTrigger,
 } from '@/components/ui/context-menu';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Kbd } from '@/components/ui/kbd';
 import { usePrivileges } from '@/hooks/use-privileges';
 import { cn } from '@/lib/utils';
@@ -36,7 +46,7 @@ import type { TableRequestError } from './api';
 import { requestTableData } from './api';
 import type { TableOutline, TableSummary } from './types';
 
-export type TableAction = 'open' | 'design' | 'rename' | 'duplicate' | 'truncate' | 'drop';
+export type TableAction = 'open' | 'design' | 'rename' | 'duplicate' | 'import' | 'export' | 'truncate' | 'drop';
 
 type Props = {
     projectId: string;
@@ -52,11 +62,13 @@ type Props = {
     schemaVersion: number;
     onOpen: (table: string) => void;
     /**
-     * The actions on the tables, in their context menu. The SQL editor and the ERD, which only read the tree, leave
-     * them out.
+     * The actions on the tables, in their context menu and in the header. The SQL editor and the ERD, which only read
+     * the tree, leave them out.
      */
     onAction?: (action: TableAction, table: string) => void;
     onCreateTable?: () => void;
+    onImport?: () => void;
+    onExport?: () => void;
     onOpenConsole?: () => void;
     /**
      * A click on a column, like the SQL editor inserting its name at the cursor. Without it, the columns are not buttons.
@@ -243,6 +255,8 @@ export default function TableList({
     onOpen,
     onAction,
     onCreateTable,
+    onImport,
+    onExport,
     onOpenConsole,
     onColumnSelect,
     columnsOnly = false,
@@ -631,6 +645,34 @@ export default function TableList({
                         <SquareTerminalIcon />
                     </Button>
                 )}
+                {(onImport || onExport) && (
+                    <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={t('tables.list.import_export')}
+                                tooltip={t('tables.list.import_export')}
+                            >
+                                <EllipsisVerticalIcon />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-56">
+                            {onImport && (
+                                <DropdownMenuItem onSelect={onImport}>
+                                    <UploadIcon />
+                                    {t('tables.import.title')}
+                                </DropdownMenuItem>
+                            )}
+                            {onExport && (
+                                <DropdownMenuItem onSelect={onExport}>
+                                    <DownloadIcon />
+                                    {t('tables.list.export_database')}
+                                </DropdownMenuItem>
+                            )}
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                )}
             </div>
 
             <label className="relative mx-2 mb-2 flex items-center">
@@ -739,6 +781,19 @@ function TableContextMenu({
                 <CopyIcon />
                 {t('tables.list.copy_name')}
             </ContextMenuItem>
+            {(can('export') || (can('import') && can('insert'))) && <ContextMenuSeparator />}
+            {can('import') && can('insert') && (
+                <ContextMenuItem onSelect={() => onAction('import')}>
+                    <FileUpIcon />
+                    {t('tables.workspace.import_csv')}
+                </ContextMenuItem>
+            )}
+            {can('export') && (
+                <ContextMenuItem onSelect={() => onAction('export')}>
+                    <DownloadIcon />
+                    {t('tables.workspace.export')}
+                </ContextMenuItem>
+            )}
             {can('drop') && (
                 <>
                     <ContextMenuSeparator />

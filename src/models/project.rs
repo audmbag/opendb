@@ -53,6 +53,16 @@ impl Project {
         }
     }
 
+    /// Whether nothing may change the database of the project: neither the editor, nor the Tables page, nor the imports,
+    /// nor the agent. Only reads run.
+    pub async fn is_read_only(&self) -> laravel::Result<bool> {
+        Ok(DriverConfig::query()
+            .filter(DriverConfig::project_id.eq(self.id))
+            .first()
+            .await?
+            .is_some_and(|config| config.read_only))
+    }
+
     /// The key of the project in the privileges.
     pub fn key(&self) -> String {
         self.id.to_string()
@@ -81,10 +91,11 @@ impl ProjectPolicy {
         ProjectPolicy::holds(user, Privilege::ManageProject, Some(project)).await
     }
 
-    /// Let the agent change the database, which needs a privilege that changes it, on the project or one of its tables.
+    /// Let the agent change the database, which needs a privilege that changes it, on the project or one of its tables,
+    /// and a project that is not read-only.
     pub async fn write_with_agent(user: &User, project: &Project) -> laravel::Result<Access> {
         Ok(ProjectPolicy::allowed(
-            PrivilegeSet::of(user).await?.table_privileges(&project.key()).writes(),
+            PrivilegeSet::of(user).await?.table_privileges(&project.key()).writes() && !project.is_read_only().await?,
         ))
     }
 

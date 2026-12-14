@@ -5,6 +5,7 @@ import AlertDialog from '@/components/alert-dialog';
 import { AppSidebar } from '@/components/app-sidebar';
 import { DatabaseStatusBar } from '@/components/database-status-bar';
 import DefaultPasswordNotice from '@/components/default-password-notice';
+import { ReadOnlyToggle } from '@/components/project/read-only-toggle';
 import CloningDatabaseModal from '@/components/modals/cloning-database-modal';
 import CommandModal from '@/components/modals/command-modal';
 import ProjectSettingsDialog from '@/components/modals/project-settings-modal';
@@ -22,8 +23,9 @@ import type { Project } from '@/types/models/project';
 import { usePrivileges } from '@/hooks/use-privileges';
 
 /**
- * The frame of the pages of a project: its sidebar, the bar of its database above the page, the command palette, the
- * settings of the project, the cloning of its database, and the values asked for the parameters of a statement.
+ * The frame of the pages of a project: its sidebar, the bar of its database above the page with its read-only mode, the
+ * command palette, the settings of the project, the cloning of its database, and the values asked for the parameters of
+ * a statement.
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
     const { t } = useLaravelReactI18n();
@@ -58,6 +60,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                                                     ? ['open-folder', 'reconnect', 'copy', 'disconnect']
                                                     : ['copy', 'disconnect']
                                             }
+                                            actions={<ReadOnlyToggle />}
                                             onDisconnect={disconnect}
                                             disconnecting={disconnecting}
                                             className="ml-0.5"

@@ -967,6 +967,10 @@ impl Toolbox {
     /// Run the changes of structure the user applied, or that run at once, and read the schema again: the agent and the
     /// diagram see them.
     async fn propose_schema_changes(&mut self, arguments: &Value) -> Result<String, String> {
+        if self.config.as_ref().is_some_and(|config| config.read_only) {
+            return Err("The project is read-only: its structure cannot be changed. Nothing was applied.".to_owned());
+        }
+
         let changes = erd::assistant::changes_of(arguments);
         let output = {
             let planner = self.planner().await?;

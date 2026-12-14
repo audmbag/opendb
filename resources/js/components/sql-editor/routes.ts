@@ -22,7 +22,6 @@ export const sqlEditorEndpoint = (
         | 'export'
         | 'explain'
         | 'review'
-        | 'read-only'
         | 'history'
         | 'snippets'
         | 'files'

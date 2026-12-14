@@ -239,3 +239,21 @@ export type TableDesign = {
     indexes: IndexDesign[];
     foreignKeys: ForeignKeyDesign[];
 };
+
+export type ImportMode = 'transaction' | 'stop' | 'continue';
+
+export type SqlImportReport = {
+    statements: number;
+    executed: number;
+    skipped: number;
+    failed: number;
+    failures: { index: number; statement: string; message: string }[];
+    kept: boolean;
+    duration: number;
+};
+
+export type CsvImportReport = {
+    inserted: number;
+    deleted: number;
+    duration: number;
+};

@@ -8,6 +8,7 @@ pub mod erd;
 pub mod events;
 pub mod exports;
 pub mod http;
+pub mod imports;
 pub mod lang;
 pub mod listeners;
 pub mod mail;

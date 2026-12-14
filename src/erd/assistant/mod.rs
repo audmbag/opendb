@@ -11,7 +11,7 @@ use genai::chat::Tool;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::ai::instructions::language_name;
+use crate::ai::instructions::{READ_ONLY_PROJECT, language_name};
 use crate::ai::settings::SchemaApplyMode;
 use crate::designer::agent_input::{self, column_schema, foreign_key_schema, index_schema};
 use crate::designer::{DesignError, catalog};
@@ -29,7 +29,13 @@ pub const MAX_CHANGES: usize = 200;
 const LISTED_TABLES: usize = 200;
 
 /// The instructions of the agent of the diagram.
-pub fn instructions(driver: Driver, tables: &[String], mode: SchemaApplyMode, locale: Option<&str>) -> String {
+pub fn instructions(
+    driver: Driver,
+    tables: &[String],
+    mode: SchemaApplyMode,
+    read_only: bool,
+    locale: Option<&str>,
+) -> String {
     let mut listed: Vec<String> = tables.iter().take(LISTED_TABLES).cloned().collect();
 
     if tables.len() > LISTED_TABLES {
@@ -56,6 +62,13 @@ pub fn instructions(driver: Driver, tables: &[String], mode: SchemaApplyMode, lo
         }
         SchemaApplyMode::Auto => "Every change runs at once, without confirmation.",
     };
+    let read_only = match read_only {
+        true => format!(
+            "\n\nRead-only project: {READ_ONLY_PROJECT} Never call {TOOL} while the project is read-only: nothing it \
+             proposes could run. You may still describe in words the tables you would create."
+        ),
+        false => String::new(),
+    };
 
     format!(
         "You are the database designer of a {engine} database, in a panel next to its entity-relationship diagram.
@@ -78,7 +91,7 @@ How to work:
   (give them in \"primaryKey\", without autoIncrement). A link icon or an \"FK\" mark is a foreign key column.
 - When the tool returns errors, nothing ran: fix them and call it again. When the user rejects the changes, ask what to change.
 - Before dropping a table or a column holding data, say it clearly; never drop anything the user did not ask for.
-- {mode}
+- {mode}{read_only}
 
 Answer in {language}, briefly: what you did or propose, in a few lines. Write the SQL keywords in UPPERCASE.",
         engine = driver.name(),
@@ -291,5 +304,21 @@ fn failure(error: DesignError) -> (String, String) {
                 .collect::<Vec<_>>()
                 .join(" "),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_designer_of_a_read_only_project_is_told_to_change_nothing() {
+        let tables = ["customers".to_owned()];
+        let writable = instructions(Driver::Sqlite, &tables, SchemaApplyMode::Draft, false, None);
+        let read_only = instructions(Driver::Sqlite, &tables, SchemaApplyMode::Draft, true, None);
+
+        assert!(!writable.contains("Read-only project"));
+        assert!(read_only.contains("Read-only project: The project is read-only"));
+        assert!(read_only.contains(&format!("Never call {TOOL} while the project is read-only")));
     }
 }
