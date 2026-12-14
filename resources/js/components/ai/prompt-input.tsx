@@ -201,7 +201,7 @@ export default function PromptInput({
 
     // The agent never does more than the user: without a privilege changing the database, it only reads.
     // A read-only project keeps the agent to reads, whatever the mode chosen: the selector says why.
-    const { writes, readOnly: projectReadOnly } = usePrivileges();
+    const { writes, readOnly: projectReadOnly, canOnProject } = usePrivileges();
     const chosenAccessMode = useAgentSettingsStore((state) => state.accessMode);
     const accessMode: AgentAccessMode = writes ? chosenAccessMode : 'read-only';
     const setAccessMode = useAgentSettingsStore((state) => state.setAccessMode);
@@ -432,7 +432,12 @@ export default function PromptInput({
                         size={toolbarControlSize}
                         tooltip={
                             projectReadOnly
-                                ? t('ai.prompt.project_read_only')
+                                ? [
+                                      t('ai.prompt.project_read_only'),
+                                      canOnProject('manage_project') && t('projects.read_only.turn_off_hint'),
+                                  ]
+                                      .filter(Boolean)
+                                      .join(' ')
                                 : [t('shortcuts.access_mode'), ['Ctrl', '.']]
                         }
                         items={[

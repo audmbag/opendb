@@ -673,7 +673,12 @@ export default function Workspace({
                         {!canEditSavedRows && structure && (
                             <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
                                 {readOnly
-                                    ? t('tables.workspace.read_only_project')
+                                    ? [
+                                          t('tables.workspace.read_only_project'),
+                                          canOnProject('manage_project') && t('projects.read_only.turn_off_hint'),
+                                      ]
+                                          .filter(Boolean)
+                                          .join(' ')
                                     : primaryKey.length === 0
                                       ? t('tables.workspace.no_primary_key')
                                       : t('tables.workspace.no_update_privilege')}
