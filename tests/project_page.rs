@@ -2,6 +2,7 @@ use app::models::{Driver, DriverConfig, Project, User};
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
+use serde_json::json;
 
 #[laravel::test]
 async fn the_page_of_a_project_shows_its_connection_without_its_secrets(app: Application) -> laravel::Result<()> {
@@ -60,6 +61,29 @@ async fn leaving_a_project_goes_back_to_the_list_of_the_projects(app: Applicatio
         .acting_as(&user)
         .await
         .assert_redirect_to("/");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn leaving_a_project_stops_the_runs_of_the_editor_it_names(app: Application) -> laravel::Result<()> {
+    let user = User::factory().root().create().await?;
+    let config = DriverConfig::factory().create().await?;
+
+    // The database of the factory cannot be reached: the runs end on their own, and the user still leaves.
+    app.post(format!("/{}/disconnect", config.project_id))
+        .acting_as(&user)
+        .json(json!({ "runs": ["2f1e0c6a-7d1b-4f0e-9b3a-1c2d3e4f5a6b"] }))
+        .await
+        .assert_redirect_to("/");
+
+    let runs: Vec<String> = (0..51).map(|run| format!("run-{run}")).collect();
+
+    app.post(format!("/{}/disconnect", config.project_id))
+        .acting_as(&user)
+        .json(json!({ "runs": runs }))
+        .await
+        .assert_unprocessable();
 
     Ok(())
 }

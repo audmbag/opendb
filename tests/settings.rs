@@ -85,6 +85,21 @@ async fn a_new_password_needs_the_current_one_and_its_confirmation(app: Applicat
             ("current_password", "validation.current_password"),
         ]);
 
+    // An accented character takes two bytes: 40 of them pass the length of bcrypt.
+    let long = "é".repeat(40);
+
+    app.put("/settings/account")
+        .acting_as(&user)
+        .json(json!({
+            "name": user.name,
+            "current_password": "password",
+            "password": long,
+            "password_confirmation": long,
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("password", "validation.password_bytes")]);
+
     let unchanged = User::query().find_or_fail(user.id).await?;
 
     assert_eq!(unchanged.name, user.name);

@@ -30,6 +30,7 @@ pub struct NewAccount {
     )]
     pub name: String,
     #[validate(
+        invalid = "validation.password_bytes",
         required.message("validation.required"),
         password.message(r#"{"key":"validation.min.string","params":{"min":":min"}}"#),
         confirmed.message("validation.confirmed"),
@@ -50,6 +51,7 @@ pub struct ChangedAccount {
     )]
     pub name: String,
     #[validate(
+        invalid = "validation.password_bytes",
         password.message(r#"{"key":"validation.min.string","params":{"min":":min"}}"#),
         confirmed.message("validation.confirmed"),
     )]

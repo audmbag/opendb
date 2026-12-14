@@ -47,7 +47,12 @@ export default function CardFrame({
                                 {badge}
                             </div>
                             {description && (
-                                <FrameDescription className="truncate text-xs">{description}</FrameDescription>
+                                <FrameDescription
+                                    className="line-clamp-2 text-xs text-pretty"
+                                    title={typeof description === 'string' ? description : undefined}
+                                >
+                                    {description}
+                                </FrameDescription>
                             )}
                         </div>
                     </div>

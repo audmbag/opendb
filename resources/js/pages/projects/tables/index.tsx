@@ -31,7 +31,9 @@ import Workspace from '@/components/tables/workspace';
 import type { TableFocus } from '@/components/tables/workspace';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { usePrivileges } from '@/hooks/use-privileges';
+import { useValueAsRef } from '@/hooks/use-value-as-ref';
 import { formatInteger } from '@/lib/intl';
+import { registerProjectWork } from '@/lib/project-activity';
 import { createTableChangesStore, pendingChangesCount, TableChangesContext } from '@/store/use-table-changes-store';
 import type { TableChangesStore } from '@/store/use-table-changes-store';
 import { createTableGridStore, TableGridContext } from '@/store/use-table-grid-store';
@@ -149,6 +151,23 @@ export default function TablesIndex({ project, tables, table, structure, connect
     const activeTable = activeTab?.kind === 'table' ? activeTab.table : null;
     const driver = project.driver_config?.driver_id ?? '';
     const tableNames = tables.map((item) => item.name);
+
+    // Leaving the project loses the changes not applied yet: the user is told before.
+    const tabsRef = useValueAsRef(tabs);
+
+    useEffect(
+        () =>
+            registerProjectWork({
+                describe: () => ({
+                    changes: tabsRef.current.flatMap((tab) => {
+                        const count = tab.kind === 'table' ? pendingChangesCount(tab.changes.getState()) : 0;
+
+                        return tab.kind === 'table' && count > 0 ? [{ table: tab.table, count }] : [];
+                    }),
+                }),
+            }),
+        [tabsRef],
+    );
 
     useEffect(() => {
         try {

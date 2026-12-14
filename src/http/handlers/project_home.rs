@@ -5,12 +5,20 @@ use laravel::container::Inject;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::str::Ulid;
-use serde::Serialize;
+use laravel::validation::invalid;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::ai::answers::Answers;
 use crate::http::handlers::home::{self, ConnectionSummary};
+use crate::http::handlers::sql_editor::body;
 use crate::models::{DriverConfig, Project, ProjectPolicy, ProjectStatus, User};
-use crate::ssh::SshAuth;
+use crate::query_console::running::RunningQueries;
+use crate::ssh::{SshAuth, Tunnels};
+use crate::tables::{Browser, Schemas};
+
+/// The most runs of the SQL editor a page can ask to stop when it leaves the project.
+const MAX_RUNS: usize = 50;
 
 /// A project as its pages show it: its connection without its password nor the secrets of its SSH tunnel.
 #[derive(Serialize)]
@@ -113,14 +121,62 @@ pub async fn project_page(project: Project, user: &User) -> laravel::Result<(Pro
     ))
 }
 
-/// Leave the project for the list of the projects, stopping the answers of the agent the user was waiting for. The SSH
-/// tunnels close by themselves once no connection uses them.
+#[derive(Deserialize)]
+struct DisconnectInput {
+    /// The runs of the SQL editor the page still waits for.
+    #[serde(default)]
+    runs: Vec<String>,
+}
+
+/// Leave the project for the list of the projects, stopping what the user left in progress: the answers of the agent
+/// and the runs of the SQL editor, interrupted as its Stop button does. The SSH tunnels close by themselves once no
+/// connection uses them.
 pub async fn disconnect(
     project: Project,
     Authenticated(user): Authenticated<User>,
     answers: Inject<Answers>,
-) -> Redirect {
-    answers.cancel_in_project(project.id, user.id);
+    running: Inject<RunningQueries>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    let mut input: DisconnectInput = body(&request)?;
 
-    redirect!(home::show)
+    if input.runs.len() > MAX_RUNS {
+        invalid!(runs => json!({ "key": "validation.max.array", "params": { "max": MAX_RUNS } }).to_string());
+    }
+
+    input.runs.retain(|run_id| !run_id.is_empty() && run_id.len() <= 64);
+    input.runs.sort_unstable();
+    input.runs.dedup();
+
+    answers.cancel_in_project(project.id, user.id);
+    stop_runs(&project, &input.runs, &running, &tunnels, &schemas).await;
+
+    Ok(redirect!(home::show))
+}
+
+/// A run already over, or on an engine that cannot interrupt a query, is left as it is; so is every run when the
+/// database cannot be reached any more, since they end on their own.
+async fn stop_runs(project: &Project, runs: &[String], running: &RunningQueries, tunnels: &Tunnels, schemas: &Schemas) {
+    if runs.is_empty() {
+        return;
+    }
+
+    let Ok(config) = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await
+    else {
+        return;
+    };
+    let Ok(mut browser) = Browser::open(&config, tunnels, schemas, false).await else {
+        return;
+    };
+
+    for run_id in runs {
+        let _ = running.cancel(project.id, run_id, &mut browser.database).await;
+    }
+
+    browser.close().await;
 }

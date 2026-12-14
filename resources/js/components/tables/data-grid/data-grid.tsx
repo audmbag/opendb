@@ -262,6 +262,8 @@ const GridCell = memo(function GridCell({
                 changed && 'bg-warning/10 dark:bg-warning/15',
                 error && 'bg-destructive/10 ring-1 ring-destructive ring-inset',
                 active && 'z-10 ring-2 ring-sidebar-primary ring-inset',
+                // The editor of a long text opens below the cell, over the rows that follow.
+                editing && 'z-20 overflow-visible',
             )}
             style={{ left: item.start, width: item.size }}
         >

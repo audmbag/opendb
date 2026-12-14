@@ -75,7 +75,6 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useConversation } from '@/hooks/use-conversation';
 import { usePrivileges } from '@/hooks/use-privileges';
 import { useTableRowCount, useTableRows } from '@/hooks/use-table-rows';
-import { formatInteger } from '@/lib/intl';
 import { cn } from '@/lib/utils';
 import { useTableChangesApi, useTableChangesStore } from '@/store/use-table-changes-store';
 import { useTableGridApi } from '@/store/use-table-grid-store';
@@ -564,22 +563,12 @@ export default function Workspace({
                 minSize="420px"
                 className="flex min-w-0 flex-col overflow-hidden rounded-lg rounded-t-none border bg-background"
             >
-                <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 pt-2.5">
-                    <div className="flex min-w-0 items-baseline gap-2 pb-2.5">
-                        <h1 className="truncate text-base font-medium">{table}</h1>
-                        <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
-                            {count
-                                ? tChoice(
-                                      count.estimated ? 'tables.workspace.about_rows' : 'tables.counts.rows',
-                                      count.total,
-                                      { count: formatInteger(count.total) },
-                                  )
-                                : ''}
-                        </span>
-                    </div>
+                <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b pt-2.5 pr-3">
+                    {/* The tab above names the table, and the list and the pagination give its rows. */}
+                    <h1 className="sr-only">{table}</h1>
 
                     <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="self-end">
-                        <TabsList variant="line" className="h-9">
+                        <TabsList variant="line" className="h-9 pl-0">
                             <TabsTrigger value="data">{t('tables.workspace.tabs.data')}</TabsTrigger>
                             <TabsTrigger value="structure">{t('tables.workspace.tabs.structure')}</TabsTrigger>
                             <TabsTrigger value="definition">DDL</TabsTrigger>

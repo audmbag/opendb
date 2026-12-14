@@ -12,7 +12,7 @@ use crate::models::User;
 pub struct Login {
     #[validate(required.message("validation.required"))]
     name: String,
-    #[validate(required.message("validation.required"))]
+    #[validate(invalid = "validation.password_bytes", required.message("validation.required"))]
     password: Password,
 }
 

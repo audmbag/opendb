@@ -11,13 +11,16 @@ import {
     FolderOpenIcon,
     FolderPlusIcon,
     FoldersIcon,
+    InfoIcon,
     KeyboardIcon,
     LanguagesIcon,
     LockIcon,
     LockOpenIcon,
     LogOutIcon,
     PaletteIcon,
+    PlusCircleIcon,
     RefreshCwIcon,
+    SearchIcon,
     Settings2Icon,
     SunMoonIcon,
     UnplugIcon,
@@ -26,6 +29,7 @@ import React, { useEffect, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { toast } from 'sonner';
 import { GitHubIcon } from '@/components/icons/icons';
+import SearchConversationModal from '@/components/modals/search-conversation-modal';
 import { Frame, FramePanel } from '@/components/reui/frame';
 import { Spinner } from '@/components/spinner';
 import { APPEARANCES } from '@/components/theme-toggle';
@@ -149,19 +153,21 @@ const PaletteGroup = ({
 );
 
 /**
- * The commands of the open project, needing its connection: only rendered on its pages. The conversations join them
- * with their pages.
+ * The commands of the open project, needing its connection: only rendered on its pages.
  */
 const ProjectGroup = ({
     project,
     driverConfig,
     onRun,
+    onSearchConversation,
 }: {
     project: Project;
     driverConfig: DriverConfig;
     onRun: (command: PaletteCommand) => void;
+    onSearchConversation: () => void;
 }) => {
     const { t } = useLaravelReactI18n();
+    const { component } = usePage();
     const projectPages = useProjectNavigation();
     const { openFolder } = useOpenProjectFolder(project.id);
     const { testSavedConnection } = useSavedConnectionTest(project.id);
@@ -173,7 +179,24 @@ const ProjectGroup = ({
     const canManageProject = canOnProject('manage_project');
     const { readOnly, change: changeReadOnly } = useProjectReadOnly();
 
+    // The shortcuts of the conversations belong to their sidebar, only on the pages of the chat.
+    const isChatPage = component.startsWith('projects/conversation/');
+
     const commands: PaletteCommand[] = [
+        {
+            id: 'project-new-conversation',
+            label: t('commands.new_conversation'),
+            icon: PlusCircleIcon,
+            shortcut: isChatPage ? ['Alt', 'N'] : undefined,
+            action: () => router.visit(`/${project.id}`, { viewTransition: true }),
+        },
+        {
+            id: 'project-search-conversation',
+            label: t('commands.search_conversation'),
+            icon: SearchIcon,
+            shortcut: isChatPage ? ['Alt', 'K'] : undefined,
+            action: onSearchConversation,
+        },
         ...projectPages.map((page) => ({
             id: `project-page-${page.href}`,
             label: page.label,
@@ -231,7 +254,7 @@ const ProjectGroup = ({
             id: 'project-close',
             label: t('commands.close_project'),
             icon: UnplugIcon,
-            action: disconnect,
+            action: () => void disconnect(),
         },
     ];
 
@@ -302,7 +325,13 @@ const ProjectsPage = ({ onRun }: { onRun: (command: PaletteCommand) => void }) =
     );
 };
 
-const CommandContent = ({ onClose }: { onClose: () => void }) => {
+const CommandContent = ({
+    onClose,
+    onSearchConversation,
+}: {
+    onClose: () => void;
+    onSearchConversation: () => void;
+}) => {
     const { t } = useLaravelReactI18n();
     const {
         props: { project },
@@ -439,6 +468,12 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
                     external: true,
                     action: () => openExternal(REPOSITORY_URL),
                 },
+                {
+                    id: 'about',
+                    label: t('commands.about'),
+                    icon: InfoIcon,
+                    action: () => openSettings('about'),
+                },
             ],
         },
         {
@@ -546,7 +581,12 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
                             <>
                                 <CommandEmpty>{t('commands.empty')}</CommandEmpty>
                                 {page === 'root' && project?.driver_config && (
-                                    <ProjectGroup project={project} driverConfig={project.driver_config} onRun={run} />
+                                    <ProjectGroup
+                                        project={project}
+                                        driverConfig={project.driver_config}
+                                        onRun={run}
+                                        onSearchConversation={onSearchConversation}
+                                    />
                                 )}
                                 {groups.map((group) => (
                                     <PaletteGroup
@@ -567,26 +607,39 @@ const CommandContent = ({ onClose }: { onClose: () => void }) => {
 
 /**
  * The command palette, opened with Ctrl+K on every page, or with Ctrl+O on the projects to open: the commands of the
- * open project, the other projects and the preferences of the interface. It also holds the shortcut creating a
- * project, which works everywhere.
+ * open project, the other projects, the preferences of the interface and the settings. It also holds the shortcut
+ * creating a project, which works everywhere.
  */
 export default function CommandModal() {
     const { t } = useLaravelReactI18n();
     const { open, setOpen } = useCommandModal();
+    const {
+        props: { project },
+    } = usePage<{ project?: Project }>();
+
+    const [searchConversationOpen, setSearchConversationOpen] = useState(false);
 
     const createProject = useCreateProject();
 
     useHotkeys('mod+shift+n', createProject, { enableOnFormTags: true, preventDefault: true }, [createProject]);
 
     return (
-        <CommandDialog
-            open={open}
-            onOpenChange={setOpen}
-            title={t('commands.title')}
-            description={t('commands.description')}
-            className="sm:max-w-xl"
-        >
-            <CommandContent onClose={() => setOpen(false)} />
-        </CommandDialog>
+        <>
+            <CommandDialog
+                open={open}
+                onOpenChange={setOpen}
+                title={t('commands.title')}
+                description={t('commands.description')}
+                className="sm:max-w-xl"
+            >
+                <CommandContent
+                    onClose={() => setOpen(false)}
+                    onSearchConversation={() => setSearchConversationOpen(true)}
+                />
+            </CommandDialog>
+            {project && (
+                <SearchConversationModal open={searchConversationOpen} onOpenChange={setSearchConversationOpen} />
+            )}
+        </>
     );
 }

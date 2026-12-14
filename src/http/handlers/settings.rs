@@ -27,12 +27,14 @@ pub struct Account {
     )]
     pub name: String,
     #[validate(
+        invalid = "validation.password_bytes",
         required_with(password)
             .message(r#"{"key":"validation.required_with","params":{"values":{"key":"attributes.new_password"}}}"#),
         current_password.message("validation.current_password"),
     )]
     pub current_password: Option<Password>,
     #[validate(
+        invalid = "validation.password_bytes",
         password.message(r#"{"key":"validation.min.string","params":{"min":":min"}}"#),
         confirmed.message("validation.confirmed"),
     )]

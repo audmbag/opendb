@@ -3,7 +3,7 @@ import { router, useHttp, usePage } from '@inertiajs/react';
 import type { ToolUIPart, UIMessage } from 'ai';
 import { DefaultChatTransport } from 'ai';
 import { Trash2Icon } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { PromptInputMessage } from '@/components/ai-elements/prompt-input';
 import AlertDialog from '@/components/alert-dialog';
@@ -12,6 +12,7 @@ import { useProjectSettingsDialog } from '@/hooks/use-project-settings-modal';
 import { responseMessage } from '@/lib/http-errors';
 import { trans, translateError, translateMessage } from '@/lib/i18n';
 import type { ServerMessage } from '@/lib/i18n';
+import { registerProjectWork } from '@/lib/project-activity';
 import { xsrfToken } from '@/lib/xsrf';
 import { useAgentSettingsStore } from '@/store/use-agent-settings-store';
 import { useConversationStore } from '@/store/use-conversation-store';
@@ -129,6 +130,20 @@ const useConversationMessage = (conversation: Conversation, initialMessages: UIM
             receivedStreamErrorMessageRef.current = null;
         },
     });
+
+    // Leaving the project stops the answer: the server is asked by the disconnection, the page stops reading it here.
+    const answering = status === 'submitted' || status === 'streaming';
+
+    useEffect(() => {
+        if (!answering) {
+            return;
+        }
+
+        return registerProjectWork({
+            describe: () => ({ answering: true }),
+            stop: () => void stop(),
+        });
+    }, [answering, stop]);
 
     const submitPromptMessage = useCallback(
         async (message: PromptInputMessage) => {
