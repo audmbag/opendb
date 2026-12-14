@@ -1,4 +1,4 @@
-import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Position } from '@xyflow/react';
+import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath } from '@xyflow/react';
 import type { EdgeProps, EdgeTypes } from '@xyflow/react';
 import { useMemo } from 'react';
 import { cn } from '@/lib/utils';
@@ -86,8 +86,8 @@ export function RelationshipEdge({
     sourceY,
     targetX,
     targetY,
-    sourcePosition = Position.Right,
-    targetPosition = Position.Left,
+    sourcePosition,
+    targetPosition,
     data,
     style,
 }: EdgeProps<RelationshipEdgeType>) {

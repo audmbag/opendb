@@ -164,7 +164,8 @@ export function DatabaseStatusBar({
                         </>
                     )}
                     <Separator orientation="vertical" />
-                    {driver_config.driver_id !== 'sqlite' && (
+                    {/* Without the address, kept from who does not manage the project, only the database is shown. */}
+                    {driver_config.driver_id !== 'sqlite' && driver_config.host != null && (
                         <>
                             <div className="flex items-center gap-2">
                                 <ComputerIcon className="size-4 text-muted-foreground" />

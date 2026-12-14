@@ -1,7 +1,7 @@
 //! The schema of a database as the cloning reads it: one grouped query per kind of object and engine, rather than
 //! several queries per table, so that a remote database answers quickly.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::db::sqlx::{self, Row};
 
@@ -789,7 +789,7 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
             .await?;
 
     let columns = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "select t.name, c.name, c.type, c.\"notnull\", c.dflt_value, c.pk, c.hidden \
+        "select t.name, c.name, c.type, c.\"notnull\", c.dflt_value, c.pk, c.hidden, t.wr \
          from pragma_table_list t, pragma_table_xinfo(t.name, 'main') c where {tables_filter} \
          order by t.name, c.cid"
     )))
@@ -797,6 +797,7 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
     .await?;
 
     let mut primary_keys: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+    let mut without_rowid_tables: HashSet<String> = HashSet::new();
 
     for row in columns {
         let table: String = row.try_get(0)?;
@@ -804,6 +805,12 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
         let native: String = row.try_get(2)?;
         let position: i64 = row.try_get(5)?;
         let hidden: i64 = row.try_get(6)?;
+        // A table WITHOUT ROWID refuses NULL in its primary key, which the others accept but for their rowid.
+        let without_rowid = row.try_get::<i64, _>(7)? == 1;
+
+        if without_rowid {
+            without_rowid_tables.insert(table.clone());
+        }
 
         if position > 0 {
             primary_keys
@@ -816,7 +823,7 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
             name,
             kind: sqlite_kind(&native),
             native,
-            nullable: row.try_get::<i64, _>(3)? == 0,
+            nullable: row.try_get::<i64, _>(3)? == 0 && !(without_rowid && position > 0),
             default: row.try_get::<Option<String>, _>(4)?.as_deref().map(sqlite_default),
             auto_increment: false,
             on_update_current_timestamp: false,
@@ -835,13 +842,16 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
         if let Some(schema) = tables.existing(&table) {
             schema.primary_key = columns.into_iter().map(|(_, name)| name).collect();
 
-            // A single integer key is the rowid: it numbers new rows, as an auto-increment does.
-            if let [key] = schema.primary_key.as_slice() {
+            // A single integer key is the rowid: it numbers new rows, as an auto-increment does, and is never NULL.
+            if let [key] = schema.primary_key.as_slice()
+                && !without_rowid_tables.contains(&table)
+            {
                 let key = key.clone();
                 let rowid = autoincrement.contains(&table);
 
                 if let Some(column) = schema.columns.iter_mut().find(|column| column.name == key) {
                     column.auto_increment = rowid || column.native.eq_ignore_ascii_case("integer");
+                    column.nullable = column.nullable && !column.auto_increment;
                 }
             }
         }

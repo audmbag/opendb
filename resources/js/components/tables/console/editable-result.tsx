@@ -123,7 +123,8 @@ function EditableGrid({
         copyRow: (row) => {
             navigator.clipboard
                 .writeText(JSON.stringify(row.values, null, 2))
-                .then(() => toast.success(t('tables.workspace.row_copied'), { duration: 1500 }));
+                .then(() => toast.success(t('tables.workspace.row_copied'), { duration: 1500 }))
+                .catch(() => null);
         },
         setValue: (row, column, value) => editCell(changes, primaryKey, row, column, value),
         openRow: (row) => row.original && openInTables(table, filtersOf(keyOf(row.original, primaryKey))),

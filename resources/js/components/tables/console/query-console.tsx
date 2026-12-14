@@ -40,7 +40,7 @@ import { trackEditorRun } from '@/lib/project-activity';
 import { formatSql, parameterNames, riskyStatements, statementAt, uppercaseSqlKeywords } from '@/lib/sql';
 import { cn } from '@/lib/utils';
 import type { QueryPlan } from '@/types/agent';
-import { consoleUrl, writeQueryUrl } from '@/components/sql-editor/routes';
+import { checkQueryUrl, consoleUrl, writeQueryUrl } from '@/components/sql-editor/routes';
 import type { TableRequestError } from '../api';
 import { requestTableData } from '../api';
 import AiPromptInput from '../assistant/ai-prompt-input';
@@ -358,6 +358,22 @@ export default function QueryConsole({
     };
 
     /**
+     * Whether the server refuses one of the statements, before anything runs. When it cannot tell, the run asks for
+     * confirmation as usual.
+     */
+    const isRefused = async (statements: string, bindings: ParameterValues): Promise<boolean> => {
+        try {
+            const checked = await requestTableData<{ refused: boolean }>('post', checkQueryUrl(projectId), {
+                data: { sql: statements, bindings },
+            });
+
+            return checked.refused;
+        } catch {
+            return false;
+        }
+    };
+
+    /**
      * Run the given statements, or else the selected text, or else the whole script. The values of their parameters are
      * asked, unless they are given, like when the same run is shown again once its rows were changed.
      */
@@ -374,11 +390,13 @@ export default function QueryConsole({
             return;
         }
 
-        // An essai à blanc or a read-only project keeps nothing: there is nothing to confirm.
+        // An essai à blanc or a read-only project keeps nothing: there is nothing to confirm. A script the user may not
+        // run is not confirmed either: it runs at once, to show why it is refused.
         const risky = runSettings.mode === 'dry_run' || editor?.readOnly ? [] : riskyStatements(selection);
 
         if (
             risky.length > 0 &&
+            !(await isRefused(selection, bindings)) &&
             !(await AlertDialog.call({
                 title: t('tables.console.risky_title'),
                 description: `${tChoice('tables.console.risky_description', risky.length)}\n\n${risky.map((item) => item.slice(0, 160)).join('\n')}`,

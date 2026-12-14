@@ -46,4 +46,9 @@ export const sqlFolderUrl = (projectId: string, path: string): string =>
  */
 export const consoleUrl = (projectId: string): string => `/${projectId}/database/query`;
 
+/**
+ * Whether every statement of a script may run, asked before a statement that may lose data is confirmed.
+ */
+export const checkQueryUrl = (projectId: string): string => `/${projectId}/database/query/check`;
+
 export const writeQueryUrl = (projectId: string): string => `/${projectId}/database/query/write`;

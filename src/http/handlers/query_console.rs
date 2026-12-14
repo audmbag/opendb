@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 
 use crate::ai::instructions::AccessMode;
 use crate::ai::tools::Toolbox;
-use crate::http::handlers::sql_editor::{body, check_sql};
+use crate::http::handlers::sql_editor::{body, check_bindings, check_sql};
 use crate::http::handlers::tables::respond;
 use crate::models::{DriverConfig, Project, Provider, User};
 use crate::privileges::TableAccess;
-use crate::query_console::run::{self, ROW_LIMIT, RunOptions};
+use crate::query_console::run::{self, Bindings, ROW_LIMIT, RunOptions};
 use crate::query_console::writer::{self, WriteRequest};
 use crate::ssh::Tunnels;
 use crate::tables::{Browser, Schemas};
@@ -71,6 +71,51 @@ pub async fn run(
 
             Ok(Json(json!({ "data": data })))
         }
+        Err(error) => invalid!(query => error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CheckInput {
+    #[serde(default)]
+    sql: String,
+    #[serde(default)]
+    bindings: Bindings,
+}
+
+/// Whether the user may run every statement of the script, asked before a statement that may lose data is confirmed:
+/// a refused script then runs at once, to show why, without having been confirmed for nothing. Nothing runs here.
+pub async fn check(
+    project: Project,
+    Authenticated(user): Authenticated<User>,
+    tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
+    request: Request,
+) -> laravel::Result<Json<Value>> {
+    let input: CheckInput = body(&request)?;
+
+    check_sql(&input.sql)?;
+    check_bindings(&input.bindings)?;
+
+    let config = DriverConfig::query()
+        .filter(DriverConfig::project_id.eq(project.id))
+        .first_or_fail()
+        .await?;
+    let browser = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
+        Ok(browser) => browser,
+        Err(error) => return respond::<()>(Err(error)),
+    };
+    let options = RunOptions {
+        bindings: input.bindings,
+        read_only: config.read_only,
+        ..RunOptions::default()
+    };
+    let refused = run::check(&browser, &input.sql, &options);
+
+    browser.close().await;
+
+    match refused {
+        Ok(refusal) => Ok(Json(json!({ "data": { "refused": refusal.is_some() } }))),
         Err(error) => invalid!(query => error.to_string()),
     }
 }

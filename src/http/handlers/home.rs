@@ -76,7 +76,9 @@ pub struct ConnectionSummary {
     driver_id: Driver,
     driver: DriverSummary,
     read_only: bool,
-    connection_string: String,
+    /// The address of the database, its password masked, only for who manages the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection_string: Option<String>,
     connection_location: ConnectionLocation,
 }
 
@@ -89,7 +91,11 @@ struct DriverSummary {
 
 impl RecentProject {
     fn of(project: Project, can_manage: bool) -> Self {
-        let driver_config = project.driver_config.as_ref().map(ConnectionSummary::from);
+        let driver_config = project.driver_config.as_ref().map(|config| {
+            let summary = ConnectionSummary::from(config);
+
+            if can_manage { summary } else { summary.without_address() }
+        });
 
         RecentProject {
             id: project.id,
@@ -116,8 +122,18 @@ impl From<&DriverConfig> for ConnectionSummary {
                 icon: config.driver_id.icon(),
             },
             read_only: config.read_only,
-            connection_string: config.connection_string(),
+            connection_string: Some(config.connection_string()),
             connection_location: config.connection_location(),
+        }
+    }
+}
+
+impl ConnectionSummary {
+    /// The connection without its address: who does not manage the project only needs its system and where it is.
+    pub fn without_address(self) -> Self {
+        Self {
+            connection_string: None,
+            ..self
         }
     }
 }

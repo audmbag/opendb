@@ -1319,7 +1319,7 @@
     "privileges.errors.other_database": "La table « :name » n’appartient pas à la base du projet : seules ses tables sont accessibles sans privilèges sur tout le projet.",
     "privileges.errors.root": "Le compte root a tous les privilèges : on ne peut ni lui en accorder ni lui en retirer.",
     "privileges.errors.several_targets": "Cette requête change plusieurs tables : il faut le privilège :privilege sur chacune.",
-    "privileges.errors.statement": "Cette instruction n’est permise qu’avec des privilèges sur tout le projet.",
+    "privileges.errors.statement": "opendb ne sait pas lire ce que touche cette instruction : elle n’est permise qu’avec tous les privilèges sur le projet.",
     "privileges.errors.system_catalog": "Les catalogues système ne sont lisibles qu’avec des privilèges sur tout le projet.",
     "privileges.errors.table_without_project": "Une table ne peut être choisie qu’avec son projet.",
     "privileges.errors.unauthorized": "Vos privilèges ne permettent pas cette action.",

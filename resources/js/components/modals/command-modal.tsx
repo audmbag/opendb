@@ -244,12 +244,16 @@ const ProjectGroup = ({
                   },
               ]
             : []),
-        {
-            id: 'project-copy-connection',
-            label: t('commands.copy_connection'),
-            icon: CopyIcon,
-            action: handleCopy,
-        },
+        ...(driverConfig.connection_string
+            ? [
+                  {
+                      id: 'project-copy-connection',
+                      label: t('commands.copy_connection'),
+                      icon: CopyIcon,
+                      action: handleCopy,
+                  },
+              ]
+            : []),
         {
             id: 'project-close',
             label: t('commands.close_project'),

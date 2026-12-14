@@ -86,7 +86,7 @@ export function hasProjectWork(work: ProjectWork): boolean {
 }
 
 export async function settleProjectWork(): Promise<void> {
-    await Promise.allSettled([...sources].map((source) => source.settle?.()));
+    await Promise.allSettled([...sources].map((source) => Promise.resolve(source.settle?.())));
 }
 
 export function stopProjectWork(): void {

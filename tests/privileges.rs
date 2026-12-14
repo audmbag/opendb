@@ -477,7 +477,8 @@ async fn a_script_of_the_console_runs_nothing_when_one_of_its_statements_is_refu
 ) -> laravel::Result<()> {
     let shop = Shop::open().await?;
 
-    shop.grant(&[Privilege::Select, Privilege::Insert], Some("orders")).await?;
+    shop.grant(&[Privilege::Select, Privilege::Insert], Some("orders"))
+        .await?;
 
     app.post(shop.url("/database/query"))
         .acting_as(&shop.alice)
@@ -487,6 +488,32 @@ async fn a_script_of_the_console_runs_nothing_when_one_of_its_statements_is_refu
         .assert_json_path("data.results", json!([]))
         .assert_json_path("data.error.index", 2);
 
+    assert_eq!(shop.orders().await?, 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_script_is_checked_before_its_risky_statements_are_confirmed(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open().await?;
+
+    shop.grant(&[Privilege::Select, Privilege::Delete], Some("orders"))
+        .await?;
+
+    app.post(shop.url("/database/query/check"))
+        .acting_as(&shop.alice)
+        .json(json!({ "sql": "delete from orders;" }))
+        .await
+        .assert_ok()
+        .assert_json_path("data.refused", false);
+    app.post(shop.url("/database/query/check"))
+        .acting_as(&shop.alice)
+        .json(json!({ "sql": "delete from orders;\ntruncate table customers;" }))
+        .await
+        .assert_ok()
+        .assert_json_path("data.refused", true);
+
+    // Nothing ran.
     assert_eq!(shop.orders().await?, 3);
 
     Ok(())

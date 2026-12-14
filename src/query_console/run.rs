@@ -132,18 +132,10 @@ pub async fn run(browser: &mut Browser, sql: &str, options: &RunOptions, limit: 
         return Err(RunError::Empty);
     }
 
-    for (index, text) in statements.iter().enumerate() {
-        let Err(message) = check_statement(browser, text, options) else {
-            continue;
-        };
-
+    if let Some(failure) = first_refusal(browser, &statements, options) {
         return Ok(ConsoleRun {
             results: Vec::new(),
-            error: Some(StatementFailure {
-                index: index + 1,
-                statement: text.clone(),
-                message,
-            }),
+            error: Some(failure),
             transaction: None,
             schema_changed: false,
         });
@@ -215,6 +207,34 @@ pub async fn run(browser: &mut Browser, sql: &str, options: &RunOptions, limit: 
         transaction,
         // Undone, the statements left the structure of the database as it was.
         schema_changed: schema_changed && transaction != Some("rolled_back"),
+    })
+}
+
+/// The first statement of the script the user may not run, without running any: the console asks it before having
+/// a statement that may lose data confirmed, so as not to have confirmed a statement that is then refused.
+///
+/// # Errors
+///
+/// When there is nothing to run.
+pub fn check(browser: &Browser, sql: &str, options: &RunOptions) -> Result<Option<StatementFailure>, RunError> {
+    let statements = splitter::split(sql, browser.database.family());
+
+    if statements.is_empty() {
+        return Err(RunError::Empty);
+    }
+
+    Ok(first_refusal(browser, &statements, options))
+}
+
+fn first_refusal(browser: &Browser, statements: &[String], options: &RunOptions) -> Option<StatementFailure> {
+    statements.iter().enumerate().find_map(|(index, text)| {
+        check_statement(browser, text, options)
+            .err()
+            .map(|message| StatementFailure {
+                index: index + 1,
+                statement: text.clone(),
+                message,
+            })
     })
 }
 

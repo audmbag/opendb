@@ -1319,7 +1319,7 @@
     "privileges.errors.other_database": "The table \":name\" does not belong to the database of the project: only its tables are reachable without privileges on the whole project.",
     "privileges.errors.root": "The root account holds every privilege: none can be granted to it or revoked from it.",
     "privileges.errors.several_targets": "This query changes several tables: the :privilege privilege is needed on each of them.",
-    "privileges.errors.statement": "This statement is only allowed with privileges on the whole project.",
+    "privileges.errors.statement": "opendb cannot tell what this statement touches: it is only allowed with every privilege on the project.",
     "privileges.errors.system_catalog": "The system catalogs can only be read with privileges on the whole project.",
     "privileges.errors.table_without_project": "A table can only be chosen with its project.",
     "privileges.errors.unauthorized": "Your privileges do not allow this action.",

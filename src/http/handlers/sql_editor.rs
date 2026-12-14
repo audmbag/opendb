@@ -827,7 +827,7 @@ pub(crate) fn check_sql(sql: &str) -> laravel::Result<()> {
     check_length("sql", sql, MAX_SQL)
 }
 
-fn check_bindings(bindings: &HashMap<String, Option<String>>) -> laravel::Result<()> {
+pub(crate) fn check_bindings(bindings: &HashMap<String, Option<String>>) -> laravel::Result<()> {
     for (name, value) in bindings {
         if let Some(value) = value {
             check_length(&format!("bindings.{name}"), value, MAX_BINDING)?;

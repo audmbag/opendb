@@ -1,4 +1,5 @@
 use app::models::{Driver, DriverConfig, Project, User};
+use app::privileges::{self, Grantee, Privilege};
 use laravel::model::create;
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -28,6 +29,54 @@ async fn the_page_of_a_project_shows_its_connection_without_its_secrets(app: App
                         .missing("password")
                         .missing("ssh")
                         .etc()
+                })
+                .etc()
+        });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_address_of_the_database_is_shown_only_to_who_manages_the_project(app: Application) -> laravel::Result<()> {
+    let config = DriverConfig::factory().create().await?;
+    let project = Project::find_or_fail(config.project_id).await?;
+    let reader = User::factory().create().await?;
+
+    privileges::grant(
+        None,
+        &Grantee::User(reader.clone()),
+        &[Privilege::Select],
+        Some(&project),
+        None,
+        false,
+    )
+    .await
+    .map_err(|error| laravel::Error::msg(format!("{error:?}")))?;
+
+    app.get(format!("/{}", config.project_id))
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .scope("project.driver_config", |connection| {
+            connection
+                .equals("host", json!(null))
+                .equals("port", json!(null))
+                .equals("username", json!(null))
+                .equals("database", "opendb")
+                .missing("connection_string")
+                .missing("ssh")
+                .etc()
+        });
+    app.get("/")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .first("recentProjects", |project| {
+            project
+                .scope("driver_config", |connection| {
+                    connection.missing("connection_string").etc()
                 })
                 .etc()
         });

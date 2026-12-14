@@ -324,7 +324,9 @@ export function riskyStatements(sql: string): string[] {
         .filter(({ code }) => {
             // Only the WHERE of the statement itself counts, not the one of a subquery.
             let depth = 0;
-            const topLevel = [...code]
+            // Only the brackets matter: the code units are enough.
+            const topLevel = code
+                .split('')
                 .map((char) => {
                     depth += char === '(' ? 1 : char === ')' ? -1 : 0;
 

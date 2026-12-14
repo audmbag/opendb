@@ -250,6 +250,7 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/database/query", query_console::run)
                 .middleware(Timeout::none());
+            route.post("/database/query/check", query_console::check);
             route
                 .post("/database/query/write", query_console::write)
                 .middleware(Timeout::none());

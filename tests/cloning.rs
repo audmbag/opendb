@@ -1370,3 +1370,47 @@ async fn an_open_project_keeps_its_database_and_its_clone_becomes_a_new_project(
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_rowid_of_sqlite_and_the_keys_of_a_table_without_rowid_are_never_null(
+    _app: Application,
+) -> laravel::Result<()> {
+    let source = database_of(
+        Driver::Sqlite,
+        "keys",
+        &[
+            "create table rows_with_id (id integer primary key, label text)",
+            "create table loose_key (code text primary key)",
+            "create table pairs (a integer, b text, primary key (a, b)) without rowid",
+        ],
+    )
+    .await?;
+    let checked = async {
+        let mut database = open(&source, false).await?;
+        let schema = DatabaseSchema::read(&mut database).await?;
+        let column = |table: &str, name: &str| {
+            schema
+                .tables
+                .iter()
+                .find(|schema| schema.name == table)
+                .and_then(|schema| schema.columns.iter().find(|column| column.name == name))
+                .map(|column| (column.nullable, column.auto_increment))
+        };
+
+        assert_eq!(column("rows_with_id", "id"), Some((false, true)));
+        assert_eq!(column("rows_with_id", "label"), Some((true, false)));
+        // Outside the rowid, SQLite lets NULL in a primary key.
+        assert_eq!(column("loose_key", "code"), Some((true, false)));
+        assert_eq!(column("pairs", "a"), Some((false, false)));
+        assert_eq!(column("pairs", "b"), Some((false, false)));
+
+        database.close().await;
+
+        Ok::<_, laravel::Error>(())
+    }
+    .await;
+
+    drop_database(&source).await;
+
+    checked
+}

@@ -247,12 +247,14 @@ pub struct ConnectionTestResult {
 }
 
 /// Reach the saved database of a project again: its secrets never leave the server, unlike opendb, which sent them to
-/// the page to test them.
+/// the page to test them. Its address is only told to who manages the project, the others read its database.
 pub async fn test_saved(
     project: Project,
+    Authenticated(user): Authenticated<User>,
     database: Inject<DatabaseManager>,
     tunnels: Inject<Tunnels>,
 ) -> laravel::Result<Json<ConnectionTestResult>> {
+    let manages = user.can(ProjectPolicy::update, &project).await?;
     let settings = DriverConfig::query()
         .filter(DriverConfig::project_id.eq(project.id))
         .first_or_fail()
@@ -266,7 +268,11 @@ pub async fn test_saved(
             Ok(()) => "projects.messages.connected".to_owned(),
             Err(error) => error.to_string(),
         },
-        connection: settings.connection_string(),
+        connection: if manages {
+            settings.connection_string()
+        } else {
+            settings.database.clone()
+        },
         will_create_database: false,
         host_key: None,
     }))

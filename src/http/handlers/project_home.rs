@@ -76,6 +76,21 @@ impl From<&DriverConfig> for ProjectConnection {
     }
 }
 
+impl ProjectConnection {
+    /// The connection without where the server of the database is nor the account it is reached with, its SSH tunnel
+    /// included: only who manages the project needs them.
+    fn without_address(self) -> Self {
+        Self {
+            summary: self.summary.without_address(),
+            host: None,
+            port: None,
+            username: None,
+            ssh: None,
+            ..self
+        }
+    }
+}
+
 /// The home page of a project, where its chat will start. A draft has no page until its connection is saved.
 pub async fn show(project: Project, Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let (project, _) = project_page(project, &user).await?;
@@ -86,7 +101,8 @@ pub async fn show(project: Project, Authenticated(user): Authenticated<User>) ->
     ))
 }
 
-/// The project as its pages show it, with its saved connection: its SSH tunnel only for who manages the project. A
+/// The project as its pages show it, with its saved connection: its address and its SSH tunnel only for who manages
+/// the project. A
 /// draft has no page until its connection is saved.
 pub async fn project_page(project: Project, user: &User) -> laravel::Result<(ProjectPage, Option<DriverConfig>)> {
     if project.status == ProjectStatus::Draft {
@@ -99,13 +115,13 @@ pub async fn project_page(project: Project, user: &User) -> laravel::Result<(Pro
         .await?;
     let manages = user.can(ProjectPolicy::update, &project).await?;
     let connection = config.as_ref().map(|config| {
-        let mut connection = ProjectConnection::from(config);
+        let connection = ProjectConnection::from(config);
 
-        if !manages {
-            connection.ssh = None;
+        if manages {
+            connection
+        } else {
+            connection.without_address()
         }
-
-        connection
     });
 
     Ok((

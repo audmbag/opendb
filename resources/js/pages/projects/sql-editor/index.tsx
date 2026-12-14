@@ -8,7 +8,7 @@ import { useDefaultLayout } from 'react-resizable-panels';
 import { toast } from 'sonner';
 import AlertDialog from '@/components/alert-dialog';
 import { EmptyState } from '@/components/empty-state';
-import { encodePath, filePaths, movedPath, parentPath } from '@/components/sql-editor/file-tree';
+import { filePaths, movedPath, parentPath } from '@/components/sql-editor/file-tree';
 import FilesPanel from '@/components/sql-editor/files-panel';
 import HistoryPanel from '@/components/sql-editor/history-panel';
 import SnippetsPanel from '@/components/sql-editor/snippets-panel';
@@ -395,7 +395,7 @@ export default function SqlEditorIndex({
 
         try {
             // What was typed under the old path is written before the file moves.
-            await Promise.all(moved.map((tab) => flushers.current.get(tab.id)?.()));
+            await Promise.all(moved.map((tab) => Promise.resolve(flushers.current.get(tab.id)?.())));
 
             await requestTableData(
                 'patch',

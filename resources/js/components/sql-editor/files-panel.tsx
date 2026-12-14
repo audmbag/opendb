@@ -1,8 +1,6 @@
 import type { ItemInstance } from '@headless-tree/core';
 import { dragAndDropFeature, hotkeysCoreFeature, syncDataLoaderFeature } from '@headless-tree/core';
 import { useTree } from '@headless-tree/react';
-import { usePage } from '@inertiajs/react';
-import type { SharedProps } from '@/types/models/user';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import {
     ChevronsDownUpIcon,
@@ -99,7 +97,6 @@ export default function FilesPanel({
     'use no memo';
 
     const { t } = useLaravelReactI18n();
-    const userId = usePage<SharedProps>().props.auth.user.id;
     const [search, setSearch] = useState('');
     const [expanded, setExpanded] = useState(() => restoreExpanded(projectId));
     /**
@@ -247,8 +244,11 @@ export default function FilesPanel({
         renameAfterClose.current = path;
     };
 
-    // The files of the user live in their own folder of the project.
-    const folderLabel = (folder: string | null) => (folder === null ? `.opendb/users/${userId}/sql` : folder);
+    // At the root, the folder is not named: its path inside the project only matters to the server.
+    const createLabel = (kind: 'new' | 'new_folder') =>
+        targetFolder === null
+            ? t(`sql_editor.files.${kind}`)
+            : t(`sql_editor.files.${kind}_in`, { folder: targetFolder });
 
     return (
         <nav aria-label={t('sql_editor.files.title')} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
@@ -262,12 +262,8 @@ export default function FilesPanel({
                     size="icon-sm"
                     onClick={() => onCreateFile(targetFolder)}
                     processing={creating}
-                    aria-label={t('sql_editor.files.new_in', {
-                        folder: folderLabel(targetFolder),
-                    })}
-                    tooltip={t('sql_editor.files.new_in', {
-                        folder: folderLabel(targetFolder),
-                    })}
+                    aria-label={createLabel('new')}
+                    tooltip={createLabel('new')}
                 >
                     <FilePlusIcon />
                 </Button>
@@ -275,12 +271,8 @@ export default function FilesPanel({
                     variant="ghost"
                     size="icon-sm"
                     onClick={() => onCreateFolder(targetFolder)}
-                    aria-label={t('sql_editor.files.new_folder_in', {
-                        folder: folderLabel(targetFolder),
-                    })}
-                    tooltip={t('sql_editor.files.new_folder_in', {
-                        folder: folderLabel(targetFolder),
-                    })}
+                    aria-label={createLabel('new_folder')}
+                    tooltip={createLabel('new_folder')}
                 >
                     <FolderPlusIcon />
                 </Button>

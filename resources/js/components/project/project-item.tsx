@@ -83,8 +83,12 @@ const ProjectItem = ({ project, className, ...props }: Props) => {
                 <Muted>{project.description}</Muted>
                 <div className="flex items-center gap-2 pt-2">
                     <Muted className="text-xs">{project.created_at && formatRelativeTime(project.created_at)}</Muted>
-                    <Muted className="text-xs">•</Muted>
-                    <p className="text-xs">{project.driver_config?.connection_string}</p>
+                    {project.driver_config?.connection_string && (
+                        <>
+                            <Muted className="text-xs">•</Muted>
+                            <p className="text-xs">{project.driver_config.connection_string}</p>
+                        </>
+                    )}
                 </div>
             </div>
             <div className="flex items-center gap-2">

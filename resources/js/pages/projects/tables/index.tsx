@@ -180,6 +180,10 @@ export default function TablesIndex({ project, tables, table, structure, connect
         }
     }, [project.id, tabs]);
 
+    // Inertia writes the address of the page once it is shown, after the tab restored on load gave its own: the
+    // shown tab gives it back when Inertia is done.
+    useEffect(() => router.on('navigate', () => setAddressVersion((version) => version + 1)), []);
+
     // Without a table shown, like in a console, the address shows the list of tables.
     useEffect(() => {
         if (!activeTable) {
