@@ -1,5 +1,7 @@
+import type { UIMessage } from 'ai';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
 import {
+    ChartColumnIcon,
     ChevronDownIcon,
     CopyPlusIcon,
     DownloadIcon,
@@ -8,6 +10,9 @@ import {
     FileUpIcon,
     FilterIcon,
     FormInputIcon,
+    GaugeIcon,
+    MessageSquareTextIcon,
+    MessagesSquareIcon,
     PencilRulerIcon,
     PlusIcon,
     RefreshCwIcon,
@@ -25,6 +30,10 @@ import { describeKey } from '@/components/ai/artifacts/record/format';
 import type { RecordLocation } from '@/components/ai/artifacts/record/format';
 import { EmptyState } from '@/components/empty-state';
 import Button from '@/components/form/button';
+import AiFilterInput from '@/components/tables/assistant/ai-filter-input';
+import IndexesPanel from '@/components/tables/assistant/indexes-panel';
+import InsightsPanel from '@/components/tables/assistant/insights-panel';
+import QuickChatPanel from '@/components/tables/assistant/quick-chat-panel';
 import DataGrid from '@/components/tables/data-grid/data-grid';
 import type { GridRow } from '@/components/tables/data-grid/data-grid';
 import { cellRawText } from '@/components/tables/data-grid/format';
@@ -41,7 +50,14 @@ import { tableEndpoint, tablesUrl } from '@/components/tables/routes';
 import SelectionActionBar from '@/components/tables/selection-action-bar';
 import StructureView from '@/components/tables/structure-view';
 import type { TableAction } from '@/components/tables/table-list';
-import type { Filter, FilterMatch, TableColumn, TableStructure, TableView } from '@/components/tables/types';
+import type {
+    Filter,
+    FilterMatch,
+    FilterSuggestion,
+    TableColumn,
+    TableStructure,
+    TableView,
+} from '@/components/tables/types';
 import { useTableStructure } from '@/components/tables/use-table-structure';
 import { newFilterId, nextSorts, viewQuery } from '@/components/tables/view';
 import ViewQueryButton from '@/components/tables/view-query-button';
@@ -85,6 +101,10 @@ type Props = {
      */
     driver: string;
     table: string;
+    /**
+     * Whether the settings of the project let the agent read the table: its AI helpers are disabled otherwise.
+     */
+    agentAccessEnabled: boolean;
     initialView: TableView;
     /**
      * The structure sent with the page, undefined while the page is still loading it.
@@ -124,6 +144,9 @@ type Tab = 'data' | 'structure' | 'definition';
 type SidePanel =
     | { type: 'record'; location: RecordLocation }
     | { type: 'insert'; values?: Record<string, CellValue> }
+    | { type: 'insights' }
+    | { type: 'indexes' }
+    | { type: 'chat' }
     | null;
 
 /**
@@ -133,12 +156,14 @@ const CHAT_ROWS_LIMIT = 20;
 
 /**
  * The tab of a table: its rows, filtered, sorted and paginated, its structure, its definition, the detail of one of its
- * rows with the rows it is linked to, the changes waiting to be applied and the rows ticked for an action on all of them.
+ * rows with the rows it is linked to, the changes waiting to be applied, the rows ticked for an action on all of them,
+ * and the AI helpers that read the table or its view.
  */
 export default function Workspace({
     projectId,
     driver,
     table,
+    agentAccessEnabled,
     initialView,
     initialStructure,
     active,
@@ -161,6 +186,8 @@ export default function Workspace({
     const [tab, setTab] = useState<Tab>('data');
     const [panel, setPanel] = useState<SidePanel>(null);
     const [filtersOpen, setFiltersOpen] = useState(() => view.filters.length > 0);
+    const [explanation, setExplanation] = useState<string | null>(null);
+    const [quickChatMessages, setQuickChatMessages] = useState<UIMessage[]>([]);
     const gridApi = useTableGridApi();
     const { startConversation } = useConversation();
 
@@ -291,7 +318,25 @@ export default function Workspace({
 
     const changeView = (next: Partial<TableView>) => setView((current) => ({ ...current, page: 1, ...next }));
 
-    const changeFilters = (filters: Filter[], match: FilterMatch) => changeView({ filters, match });
+    const changeFilters = (filters: Filter[], match: FilterMatch) => {
+        changeView({ filters, match });
+
+        if (filters.length === 0) {
+            setExplanation(null);
+        }
+    };
+
+    const applySuggestion = (suggestion: FilterSuggestion) => {
+        if (suggestion.filters.length > 0) {
+            changeView({
+                filters: suggestion.filters.map((filter) => ({ ...filter, id: newFilterId() })),
+                match: suggestion.match,
+            });
+        }
+
+        setExplanation(suggestion.explanation);
+        setFiltersOpen(true);
+    };
 
     const page = rowsState.page;
     const offset = ((page?.page ?? view.page) - 1) * (page?.perPage ?? view.perPage);
@@ -470,12 +515,36 @@ export default function Workspace({
     const activeFilters = view.filters.length;
     const exportUrl = (format: 'csv' | 'json') =>
         tableEndpoint(projectId, table, 'export', { ...viewQuery(view, { withPage: false }), format });
+    const disabledReason = agentAccessEnabled ? null : t('tables.workspace.agent_disabled');
+
+    const askAboutTable = () => {
+        const filters = view.filters.map((filter) =>
+            `${filter.column} ${filter.operator} ${filter.value ?? ''}`.trim(),
+        );
+        const separator = view.match === 'any' ? ` ${t('tables.filters.or')} ` : ` ${t('tables.filters.and')} `;
+
+        askChat(
+            t('tables.workspace.ask_table', { table }) +
+                (filters.length
+                    ? `\n${t('tables.workspace.ask_table_filters', { filters: filters.join(separator) })}`
+                    : ''),
+        );
+    };
+
+    const togglePanel = (type: 'insights' | 'indexes' | 'chat') => setPanel(panel?.type === type ? null : { type });
+
     const panelTitle =
         panel?.type === 'record'
             ? `${panel.location.table}, ${describeKey(panel.location.key)}`
             : panel?.type === 'insert'
               ? t('tables.workspace.new_row', { table })
-              : '';
+              : panel?.type === 'insights'
+                ? t('tables.workspace.insights')
+                : panel?.type === 'chat'
+                  ? t('tables.workspace.quick_chat_title', { table })
+                  : panel?.type === 'indexes'
+                    ? t('tables.workspace.advised_indexes')
+                    : '';
 
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({
         id: 'project-tables-workspace',
@@ -517,8 +586,40 @@ export default function Workspace({
                         </TabsList>
                     </Tabs>
 
-                    {tableActions.length > 0 && (
-                        <div className="ml-auto flex items-center gap-1 pb-2">
+                    <div className="ml-auto flex items-center gap-1 pb-2">
+                        <Button
+                            variant={panel?.type === 'insights' ? 'secondary' : 'ghost'}
+                            size="sm"
+                            onClick={() => togglePanel('insights')}
+                            aria-pressed={panel?.type === 'insights'}
+                        >
+                            <ChartColumnIcon />
+                            {t('tables.workspace.analyze')}
+                        </Button>
+                        <Button
+                            variant={panel?.type === 'indexes' ? 'secondary' : 'ghost'}
+                            size="sm"
+                            onClick={() => togglePanel('indexes')}
+                            aria-pressed={panel?.type === 'indexes'}
+                        >
+                            <GaugeIcon />
+                            {t('tables.workspace.indexes')}
+                        </Button>
+                        <Button
+                            variant={panel?.type === 'chat' ? 'secondary' : 'ghost'}
+                            size="sm"
+                            onClick={() => togglePanel('chat')}
+                            aria-pressed={panel?.type === 'chat'}
+                            tooltip={t('tables.workspace.quick_chat_tooltip')}
+                        >
+                            <MessagesSquareIcon />
+                            {t('tables.workspace.quick_chat')}
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={askAboutTable}>
+                            <MessageSquareTextIcon />
+                            {t('tables.workspace.ask_chat')}
+                        </Button>
+                        {tableActions.length > 0 && (
                             <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
                                     <Button
@@ -547,8 +648,8 @@ export default function Workspace({
                                     ))}
                                 </DropdownMenuContent>
                             </DropdownMenu>
-                        </div>
-                    )}
+                        )}
+                    </div>
                 </header>
 
                 {tab === 'data' && (
@@ -573,7 +674,14 @@ export default function Workspace({
                                 {activeFilters > 0 && <span className="tabular-nums">{activeFilters}</span>}
                             </Button>
 
-                            <div className="ml-auto flex items-center gap-1">
+                            <AiFilterInput
+                                projectId={projectId}
+                                table={table}
+                                disabledReason={disabledReason}
+                                onSuggestion={applySuggestion}
+                            />
+
+                            <div className="flex items-center gap-1">
                                 <ViewQueryButton
                                     sql={page?.sql ?? null}
                                     active={active}
@@ -666,7 +774,9 @@ export default function Workspace({
                                 columns={columns}
                                 filters={view.filters}
                                 match={view.match}
+                                explanation={explanation}
                                 onChange={changeFilters}
+                                onDismissExplanation={() => setExplanation(null)}
                             />
                         )}
 
@@ -852,6 +962,34 @@ export default function Workspace({
                                 initialValues={panel.values}
                                 onInserted={() => setRefreshKey(refreshKey + 1)}
                                 onClose={() => setPanel(null)}
+                            />
+                        )}
+                        {panel.type === 'insights' && (
+                            <InsightsPanel
+                                projectId={projectId}
+                                table={table}
+                                disabledReason={disabledReason}
+                                onAskChat={askChat}
+                            />
+                        )}
+                        {panel.type === 'chat' && (
+                            <QuickChatPanel
+                                projectId={projectId}
+                                table={table}
+                                view={view}
+                                disabledReason={disabledReason}
+                                messages={quickChatMessages}
+                                onMessagesChange={setQuickChatMessages}
+                                onAskChat={askChat}
+                            />
+                        )}
+                        {panel.type === 'indexes' && (
+                            <IndexesPanel
+                                projectId={projectId}
+                                table={table}
+                                view={view}
+                                disabledReason={disabledReason}
+                                onAskChat={askChat}
                             />
                         )}
                     </ResizablePanel>

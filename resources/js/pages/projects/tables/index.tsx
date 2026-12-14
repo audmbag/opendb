@@ -478,6 +478,10 @@ export default function TablesIndex({ project, tables, table, structure, connect
                                                     projectId={project.id}
                                                     driver={driver}
                                                     table={tab.table}
+                                                    agentAccessEnabled={
+                                                        tables.find((item) => item.name === tab.table)
+                                                            ?.agentAccessEnabled ?? true
+                                                    }
                                                     initialView={tab.initialView}
                                                     initialStructure={tab.table === table ? structure : null}
                                                     active={selected}

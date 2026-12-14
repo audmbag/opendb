@@ -6,7 +6,7 @@ use crate::http::handlers::{
     agent_tables, archived_conversations, artifacts, cloning, conversation_search, conversations, driver_config, erd,
     erd_assistant, exports, file_tree, grants, home, imports, mail_connection, mail_recipients, mail_settings,
     mcp_tokens, project, project_files, project_home, project_memory, project_settings, providers, query_console,
-    roles, session, settings, sql_editor, table_design, tables, tool_forms, usage, users,
+    roles, session, settings, sql_editor, table_assistant, table_design, tables, tool_forms, usage, users,
 };
 use crate::http::middleware::{
     can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
@@ -195,6 +195,20 @@ pub fn routes(route: &mut Router) {
             route.get("/tables/{table}/definition", tables::definition);
             route.get("/tables/{table}/record", tables::record);
             route.get("/tables/{table}/record-form", tables::record_form);
+            route.get("/tables/{table}/profile", table_assistant::profile);
+            // The helpers of the agent answer as long as the model writes.
+            route
+                .post("/tables/{table}/ai/filter", table_assistant::filter)
+                .middleware(Timeout::none());
+            route
+                .post("/tables/{table}/ai/insights", table_assistant::insights)
+                .middleware(Timeout::none());
+            route
+                .post("/tables/{table}/ai/indexes", table_assistant::indexes)
+                .middleware(Timeout::none());
+            route
+                .post("/tables/{table}/ai/chat", table_assistant::chat)
+                .middleware(Timeout::none());
             // What changes the database, refused while the project is read-only.
             route.middleware(writable_project).group(|route| {
                 route.post("/tables", table_design::store);

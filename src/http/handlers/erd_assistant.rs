@@ -269,7 +269,7 @@ fn exchange_id(scope: &str) -> Uuid {
     Uuid::from_u64_pair(first.finish(), second.finish())
 }
 
-fn role(role: &str) -> Option<Role> {
+pub(crate) fn role(role: &str) -> Option<Role> {
     match role {
         "user" => Some(Role::User),
         "assistant" => Some(Role::Assistant),
@@ -279,7 +279,7 @@ fn role(role: &str) -> Option<Role> {
 
 /// The parts of a message of the page the model reads again: its text, its files and its tool calls. The other parts,
 /// like the steps of an answer, are left out.
-fn parts_of(parts: &[Value]) -> Vec<MessagePart> {
+pub(crate) fn parts_of(parts: &[Value]) -> Vec<MessagePart> {
     parts
         .iter()
         .filter_map(|part| serde_json::from_value::<MessagePart>(part.clone()).ok())

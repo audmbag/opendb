@@ -11,7 +11,12 @@ type Props = {
     columns: TableColumn[];
     filters: Filter[];
     match: FilterMatch;
+    /**
+     * What the assistant understood of the filter the user described, shown above the filters it wrote.
+     */
+    explanation: string | null;
     onChange: (filters: Filter[], match: FilterMatch) => void;
+    onDismissExplanation: () => void;
 };
 
 /**
@@ -158,16 +163,29 @@ export function createFilter(columns: TableColumn[], column?: TableColumn): Filt
  * The filters of the view, one per line. They are applied as soon as they are complete: a filter whose value is
  * still empty waits for it instead of matching nothing.
  */
-export default function FilterBar({ columns, filters, match, onChange }: Props) {
+export default function FilterBar({ columns, filters, match, explanation, onChange, onDismissExplanation }: Props) {
     const { t } = useLaravelReactI18n();
     const add = () => onChange([...filters, createFilter(columns)], match);
 
-    if (filters.length === 0) {
+    if (filters.length === 0 && !explanation) {
         return null;
     }
 
     return (
         <div className="flex flex-col gap-2 border-b px-3 py-2.5">
+            {explanation && (
+                <p className="flex items-start gap-2 text-sm text-muted-foreground">
+                    <span className="min-w-0 flex-1">{explanation}</span>
+                    <button
+                        type="button"
+                        onClick={onDismissExplanation}
+                        className="shrink-0 text-xs underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                        {t('tables.filters.hide')}
+                    </button>
+                </p>
+            )}
+
             {filters.length > 1 && (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     {t('tables.filters.rows_matching')}

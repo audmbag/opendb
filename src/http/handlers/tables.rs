@@ -28,7 +28,7 @@ pub struct OpenedTable {
 
 #[derive(Deserialize)]
 pub struct TableName {
-    table: String,
+    pub(crate) table: String,
 }
 
 /// The row of the detail panel, named by the values of its key, as a JSON object.

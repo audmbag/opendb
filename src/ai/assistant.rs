@@ -40,10 +40,46 @@ pub async fn answer(
     toolbox: &mut Toolbox,
     max_steps: usize,
 ) -> Result<Map<String, Value>, AssistantError> {
+    let answer = structured(
+        provider,
+        model,
+        feature,
+        instructions,
+        prompt,
+        text_fields(fields),
+        toolbox,
+        max_steps,
+    )
+    .await?;
+
+    Ok(fields_of(&answer, fields))
+}
+
+/// Ask the model the task, with the tools of the toolbox, and give its answer: an object of the JSON schema given,
+/// which the caller checks, since a model may stray from it. The model stops after `max_steps` requests.
+///
+/// # Errors
+///
+/// When the provider fails, or the model gives no answer within its steps.
+#[allow(clippy::too_many_arguments)]
+pub async fn structured(
+    provider: &Provider,
+    model: &str,
+    feature: AiFeature,
+    instructions: &str,
+    prompt: &str,
+    schema: Value,
+    toolbox: &mut Toolbox,
+    max_steps: usize,
+) -> Result<Value, AssistantError> {
     let client = Client::new().map_err(|_| no_answer())?;
     let mut tools = toolbox.definitions();
 
-    tools.push(answer_tool(fields));
+    tools.push(
+        Tool::new(ANSWER_TOOL)
+            .with_description("Give your answer to the user. Call it once, at the end.")
+            .with_schema(schema),
+    );
 
     let mut request = ChatRequest::default()
         .with_system(format!(
@@ -59,7 +95,7 @@ pub async fn answer(
         let calls: Vec<ToolCall> = response.content.tool_calls().into_iter().cloned().collect();
 
         if let Some(answer) = calls.iter().find(|call| call.fn_name == ANSWER_TOOL) {
-            return Ok(fields_of(&answer.fn_arguments, fields));
+            return object_of(&answer.fn_arguments).ok_or_else(no_answer);
         }
 
         if calls.is_empty() {
@@ -68,7 +104,6 @@ pub async fn answer(
                 .content
                 .first_text()
                 .and_then(json_object)
-                .map(|answer| fields_of(&answer, fields))
                 .ok_or_else(no_answer);
         }
 
@@ -181,7 +216,8 @@ fn no_answer() -> AssistantError {
     AssistantError(json!({ "key": "tables.console.errors.no_answer" }))
 }
 
-fn answer_tool(fields: &[Field]) -> Tool {
+/// The schema of an answer whose fields are texts.
+fn text_fields(fields: &[Field]) -> Value {
     let properties: Map<String, Value> = fields
         .iter()
         .map(|(name, description)| {
@@ -193,17 +229,21 @@ fn answer_tool(fields: &[Field]) -> Tool {
         .collect();
     let required: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
 
-    Tool::new(ANSWER_TOOL)
-        .with_description("Give your answer to the user. Call it once, at the end.")
-        .with_schema(json!({ "type": "object", "properties": properties, "required": required }))
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
+/// The arguments of the answer, which some providers give as JSON text.
+fn object_of(arguments: &Value) -> Option<Value> {
+    match arguments {
+        Value::String(text) => json_object(text),
+        Value::Object(_) => Some(arguments.clone()),
+        _ => None,
+    }
 }
 
 /// The fields asked for, each a text: an empty one for a field the model left out.
 fn fields_of(arguments: &Value, fields: &[Field]) -> Map<String, Value> {
-    let arguments = match arguments {
-        Value::String(text) => serde_json::from_str(text).unwrap_or_default(),
-        other => other.clone(),
-    };
+    let arguments = object_of(arguments).unwrap_or_default();
 
     fields
         .iter()

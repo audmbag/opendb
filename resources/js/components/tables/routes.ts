@@ -40,7 +40,8 @@ export const tablesUrl = (projectId: string, table: string | null = null, query:
 
 /**
  * An endpoint of a table: its rows, its number of rows, its structure, its outline, its definition, one of its rows,
- * the form adding one, the changes of its grid, the import of a CSV file into it or the export of its rows.
+ * the form adding one, the changes of its grid, the import of a CSV file into it, the export of its rows, the profile of
+ * its columns or one of the AI helpers.
  */
 export const tableEndpoint = (
     projectId: string,
@@ -64,7 +65,12 @@ export const tableEndpoint = (
         | 'duplicate'
         | 'truncate'
         | 'import'
-        | 'export',
+        | 'export'
+        | 'profile'
+        | 'ai/filter'
+        | 'ai/insights'
+        | 'ai/indexes'
+        | 'ai/chat',
     query: QueryParams = {},
 ): string => `/${projectId}/tables/${encodeURIComponent(table)}/${endpoint}${queryString(query)}`;
 

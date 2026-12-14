@@ -127,6 +127,26 @@ export type TableOutline = {
     foreign_keys: TableForeignKey[];
 };
 
+export type FilterSuggestion = {
+    match: FilterMatch;
+    filters: Omit<Filter, 'id'>[];
+    explanation: string;
+};
+
+export type TableInsights = {
+    summary: string;
+    columns: { name: string; meaning: string }[];
+    anomalies: { column: string | null; issue: string; severity: 'info' | 'warning' }[];
+    questions: string[];
+};
+
+export type IndexSuggestions = {
+    indexes: { statement: string; columns: string[]; reason: string; impact: 'high' | 'medium' | 'low' }[];
+    note: string;
+    alerts: { code: string; severity: 'danger' | 'warn'; table: string | null; columns: string[]; message: string }[];
+    query: string;
+};
+
 export type ChangeType = 'insert' | 'update' | 'delete';
 
 export type TableChange = {

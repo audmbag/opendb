@@ -20,6 +20,14 @@ pub enum AiFeature {
     TableDesign,
     /// The assistant of the schema, in the ERD.
     SchemaDesign,
+    /// A quick question about a table, in its panel of Tables.
+    TableChat,
+    /// The filters of the grid, from a sentence of the user.
+    TableFilter,
+    /// What a table holds and what looks wrong in its data.
+    TableInsights,
+    /// The indexes that would speed up the view of a table.
+    TableIndexes,
 }
 
 impl AiFeature {
@@ -32,6 +40,10 @@ impl AiFeature {
             "query_reviewer" => "query_reviewer",
             "table_design" => "table_design",
             "schema_design" => "schema_design",
+            "table_chat" => "table_chat",
+            "table_filter" => "table_filter",
+            "table_insights" => "table_insights",
+            "table_indexes" => "table_indexes",
             _ => "other",
         }
     }
