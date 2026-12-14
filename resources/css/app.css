@@ -10,6 +10,8 @@
 
 @source '../js';
 @source '../views';
+/* The classes of the messages of the agent, coloring the code among them, come from streamdown. */
+@source '../../node_modules/streamdown/dist/*.js';
 
 @source not '../../src';
 @source not '../../storage';
