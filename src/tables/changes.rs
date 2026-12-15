@@ -140,7 +140,9 @@ pub async fn validate(
 
         for name in change.values.keys() {
             let column = table.column(name);
-            let field = column.and_then(|column| RecordField::of(table, column));
+            let field = column
+                .and_then(|column| RecordField::of(table, column))
+                .filter(|field| !field.field_type.is_encoded());
             let primary = table.primary_key.contains(name);
 
             match (column, field) {
@@ -203,7 +205,9 @@ pub async fn validate(
             for column in &table.columns {
                 let required = !column.nullable && column.default.is_none() && !column.auto_increment;
 
-                if required && !values.contains_key(&column.name) && RecordField::of(table, column).is_some() {
+                let typed = RecordField::of(table, column).is_some_and(|field| !field.field_type.is_encoded());
+
+                if required && !values.contains_key(&column.name) && typed {
                     invalid = true;
                     errors.push((format!("{at}.values.{}", column.name), "validation.required".to_owned()));
                 }
@@ -223,13 +227,13 @@ pub async fn validate(
                 continue;
             }
 
-            if field.unique && holds(database, &table.name, &field.name, value, except).await? {
+            if field.unique && holds(database, &table.name, &field.name, "?", value, except).await? {
                 invalid = true;
                 errors.push((format!("{at}.values.{}", field.name), "validation.unique".to_owned()));
             }
 
             if let Some(reference) = &field.references
-                && !holds(database, &reference.table, &reference.column, value, None).await?
+                && !holds(database, &reference.table, &reference.column, "?", value, None).await?
             {
                 invalid = true;
                 errors.push((format!("{at}.values.{}", field.name), "validation.exists".to_owned()));

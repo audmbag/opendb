@@ -120,6 +120,21 @@ async fn the_chosen_tables_are_downloaded_as_a_sql_script(app: Application) -> l
         .await
         .assert_not_found();
 
+    // A refusal of the export is a message the page translates.
+    app.post(shop.url("/export"))
+        .acting_as(&shop.owner)
+        .json(json!({
+            "tables": [{ "name": "customers", "schema": false, "data": false }],
+            "format": "sql",
+            "compression": "none",
+        }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors.export.0",
+            json!({ "key": "exports.errors.nothing_selected", "params": {} }).to_string(),
+        );
+
     Ok(())
 }
 

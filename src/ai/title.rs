@@ -26,12 +26,10 @@ pub async fn generate(
     provider: Provider,
     model: String,
 ) -> laravel::Result<()> {
-    let title = match // A model writing the title may take its time: the page waits for it two minutes at most.
-    laravel::task::timeout(90.seconds(), ask(&provider, &model, &message)).await {
-        Ok(Some(answer)) => clean(&answer),
-        _ => None,
-    };
-    let title = title.unwrap_or_else(|| from_message(&message));
+    let title = ask(&provider, &model, &message)
+        .await
+        .and_then(|answer| clean(&answer))
+        .unwrap_or_else(|| from_message(&message));
 
     let untitled = Conversation::query()
         .filter(Conversation::id.eq(conversation.id))
@@ -42,6 +40,7 @@ pub async fn generate(
     Ok(())
 }
 
+/// The answer of the model, counted in the usage even when it fails or takes too long.
 async fn ask(provider: &Provider, model: &str, message: &str) -> Option<String> {
     let request = ChatRequest::default()
         .with_system(INSTRUCTIONS)
@@ -49,18 +48,21 @@ async fn ask(provider: &Provider, model: &str, message: &str) -> Option<String> 
     let options = ChatOptions::default().with_normalize_reasoning_content(true);
     let run = Run::new(&provider.id, model, AiFeature::ConversationTitle);
     let started = Instant::now();
-    let response = Client::new()
-        .ok()?
-        .exec_chat(provider.service_target(model), request, Some(&options))
-        .await;
+    let client = Client::new().ok()?;
+    // A model writing the title may take its time: the page waits for it two minutes at most.
+    let response = laravel::task::timeout(
+        90.seconds(),
+        client.exec_chat(provider.service_target(model), request, Some(&options)),
+    )
+    .await;
 
     match response {
-        Ok(response) => {
+        Ok(Ok(response)) => {
             run.answered(started, Some(&response.usage)).await;
 
             response.into_first_text()
         }
-        Err(_) => {
+        Ok(Err(_)) | Err(_) => {
             run.failed(started).await;
 
             None

@@ -28,7 +28,17 @@ const INPUT_TYPES: Partial<Record<RecordFormField['type'], string>> = {
 };
 
 /**
- * The value a field starts with: the one already known, else an empty value so that the column default applies.
+ * The fields whose value is typed in a notation of its own, shown as an example.
+ */
+const NOTATIONS: Partial<Record<RecordFormField['type'], string>> = {
+    binary: 'tables.records.placeholders.binary',
+    geometry: 'tables.records.placeholders.geometry',
+    bits: 'tables.records.placeholders.bits',
+};
+
+/**
+ * The value a field starts with: the one already known, else an empty value so that the column default applies. A
+ * list of choices shows its default chosen, as it would apply.
  */
 export const initialRecordValue = (field: RecordFormField, knownValues: Record<string, unknown> = {}): RecordValue => {
     const known = knownValues[field.name];
@@ -40,7 +50,9 @@ export const initialRecordValue = (field: RecordFormField, knownValues: Record<s
     }
 
     if (known === undefined || known === null) {
-        return '';
+        return field.type === 'enum' && field.default !== null && field.options?.includes(field.default)
+            ? field.default
+            : '';
     }
 
     return typeof known === 'object' ? JSON.stringify(known) : String(known as string | number | boolean | bigint);
@@ -71,10 +83,11 @@ export default function RecordFormFields({ fields, values, errors, onChange, cla
         const value = values[field.name] ?? '';
         const label = `${field.name}${field.required ? ' *' : ''}`;
         const error = errors[field.name];
+        const notation = NOTATIONS[field.type];
         const placeholder =
             field.default !== null && field.default !== ''
                 ? t('tables.records.default', { value: String(field.default) })
-                : undefined;
+                : notation && t(notation);
 
         switch (field.type) {
             case 'boolean':
@@ -132,8 +145,9 @@ export default function RecordFormFields({ fields, values, errors, onChange, cla
                         error={error}
                         type={INPUT_TYPES[field.type] ?? 'text'}
                         step={field.type === 'decimal' ? 'any' : undefined}
-                        maxLength={field.max_length ?? undefined}
+                        maxLength={field.type === 'bits' ? undefined : (field.max_length ?? undefined)}
                         placeholder={placeholder}
+                        className={cn(notation && '[&_input]:font-mono')}
                         value={String(value)}
                         onChange={(event) => onChange(field.name, event.target.value)}
                     />

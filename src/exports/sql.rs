@@ -13,7 +13,7 @@ use crate::cloning::copy::{Value, copy_read, decode};
 use crate::cloning::ddl::{self, Dialects, TableExtras, literal};
 use crate::cloning::expression::Translator;
 use crate::cloning::schema::{DatabaseSchema, Family, TableSchema};
-use crate::exports::{CHUNK_ROWS, Failure, Selected};
+use crate::exports::{CHUNK_ROWS, ExportError, Selected};
 
 /// The size past which an INSERT is written before it reaches its rows, under the packets a server takes.
 const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
@@ -25,10 +25,10 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) async fn create(path: &Path) -> Result<Self, Failure> {
+    pub(super) async fn create(path: &Path) -> Result<Self, ExportError> {
         let file = tokio::fs::File::create(path)
             .await
-            .map_err(|_| Failure::File(path.to_owned()))?;
+            .map_err(|_| ExportError::File(path.to_owned()))?;
 
         Ok(Self {
             file: BufWriter::new(file),
@@ -36,15 +36,15 @@ impl Output {
         })
     }
 
-    pub(super) async fn write(&mut self, text: &str) -> Result<(), Failure> {
+    pub(super) async fn write(&mut self, text: &str) -> Result<(), ExportError> {
         self.file
             .write_all(text.as_bytes())
             .await
-            .map_err(|_| Failure::File(self.path.clone()))
+            .map_err(|_| ExportError::File(self.path.clone()))
     }
 
-    pub(super) async fn finish(mut self) -> Result<(), Failure> {
-        self.file.flush().await.map_err(|_| Failure::File(self.path))
+    pub(super) async fn finish(mut self) -> Result<(), ExportError> {
+        self.file.flush().await.map_err(|_| ExportError::File(self.path))
     }
 }
 
@@ -56,7 +56,7 @@ pub(super) async fn write(
     path: &Path,
     header: &str,
     rows: bool,
-) -> Result<(), Failure> {
+) -> Result<(), ExportError> {
     let family = database.family();
     let mut output = Output::create(path).await?;
     let defined: Vec<&TableSchema> = selected
@@ -163,7 +163,7 @@ pub(super) async fn definition(
     database: &mut Database,
     table: &TableSchema,
     index_names: &mut HashSet<String>,
-) -> Result<Definition, Failure> {
+) -> Result<Definition, ExportError> {
     match database {
         Database::Mysql { connection, .. } => {
             let sql = sqlx::AssertSqlSafe(format!("show create table {}", quote(Family::Mysql, &table.name)));
@@ -268,7 +268,7 @@ fn follow_sequences(table: &TableSchema) -> Vec<String> {
 
 /// Write the rows of the table as INSERT statements, sorted on its primary key, with the columns it stores: a generated
 /// column is computed again where the dump is loaded.
-async fn insert_rows(database: &mut Database, table: &TableSchema, output: &mut Output) -> Result<(), Failure> {
+async fn insert_rows(database: &mut Database, table: &TableSchema, output: &mut Output) -> Result<(), ExportError> {
     let family = database.family();
     let columns: Vec<_> = table.stored_columns().collect();
 

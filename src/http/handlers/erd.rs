@@ -211,10 +211,13 @@ pub async fn export(
     };
     let config = config_of(&project).await?;
     let tables = match Browser::open_for(&config, &user, &tunnels, &schemas, false).await {
-        Ok(browser) => {
-            let tables = erd::tables(&browser.schema, browser.out_of_reach());
+        Ok(mut browser) => {
+            let mut tables = erd::tables(&browser.schema, browser.out_of_reach());
+            // Without its comments, which the user may not be allowed to read, the structure is still exported.
+            let comments = export::comments(&mut browser.database).await.unwrap_or_default();
 
             browser.close().await;
+            export::annotate(&mut tables, &comments);
 
             tables
         }

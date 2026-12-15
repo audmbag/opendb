@@ -12,7 +12,7 @@ use crate::cloning::connection::{Database, quote};
 use crate::cloning::copy::{Value, decode, read_as, select_expression};
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
 use crate::exports::sql::{self, Output, order_by};
-use crate::exports::{CHUNK_ROWS, Failure, Selected, file_safe};
+use crate::exports::{CHUNK_ROWS, ExportError, Selected, file_safe};
 
 const SCHEMA_FILE: &str = "schema.sql";
 
@@ -22,7 +22,7 @@ pub(super) async fn write_tables(
     selected: &[Selected<'_>],
     directory: &Path,
     header: &str,
-) -> Result<Vec<PathBuf>, Failure> {
+) -> Result<Vec<PathBuf>, ExportError> {
     let mut files = Vec::new();
     let mut names = HashSet::from([SCHEMA_FILE.to_owned()]);
 
@@ -60,7 +60,7 @@ fn unique_name(table: &str, names: &mut HashSet<String>) -> String {
 }
 
 /// The rows of the table as the grid shows them, every column on the first line.
-async fn write_table(database: &mut Database, table: &TableSchema, path: &Path) -> Result<(), Failure> {
+async fn write_table(database: &mut Database, table: &TableSchema, path: &Path) -> Result<(), ExportError> {
     let family = database.family();
     let mut output = Output::create(path).await?;
 
@@ -131,11 +131,11 @@ fn cell(value: &Value) -> String {
 }
 
 /// Write the rows of the query, its columns on the first line, and give the number of rows written.
-pub(super) async fn write_query(database: &mut Database, query: &SelectQuery, path: &Path) -> Result<u64, Failure> {
+pub(super) async fn write_query(database: &mut Database, query: &SelectQuery, path: &Path) -> Result<u64, ExportError> {
     let columns = query
         .columns(database)
         .await
-        .map_err(|error| Failure::Text(error.english()))?;
+        .map_err(|error| ExportError::Text(error.english()))?;
     let mut output = Output::create(path).await?;
     let mut written = 0;
 
@@ -145,7 +145,7 @@ pub(super) async fn write_query(database: &mut Database, query: &SelectQuery, pa
         let rows = query
             .rows(database, CHUNK_ROWS, written, None)
             .await
-            .map_err(|error| Failure::Text(error.english()))?;
+            .map_err(|error| ExportError::Text(error.english()))?;
 
         for row in &rows {
             output.write(&csv_row(&columns, row)).await?;

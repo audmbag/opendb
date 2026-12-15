@@ -1,19 +1,21 @@
 use laravel::model::{FoundOrCreated, create};
 
-use crate::ai::tools::english::message;
+use crate::lang::Locale;
 use crate::models::AccessRole;
 use crate::privileges::{GrantError, Grantee, Privilege, PrivilegeLevel, grant};
 
 /// The roles opendb is installed with, on the whole instance, that an administrator may change or delete afterwards.
-/// They are named in English, the language of a new installation.
+/// They are named in the language of the system they are installed on, as the console speaks it.
 pub struct DefaultRoles;
 
 impl DefaultRoles {
     /// Create the roles that do not exist yet, with their privileges.
     pub async fn install() -> laravel::Result<()> {
+        let locale = Locale::of_system();
+
         for (key, privileges, grant_option) in Self::definitions() {
-            let name = message(&format!("privileges.roles.{key}.name"), &[]);
-            let description = message(&format!("privileges.roles.{key}.description"), &[]);
+            let name = locale.message(&format!("privileges.roles.{key}.name"), &[]);
+            let description = locale.message(&format!("privileges.roles.{key}.description"), &[]);
             let found = AccessRole::first_or_create(
                 AccessRole::name.eq(name.as_str()),
                 create!(AccessRole {

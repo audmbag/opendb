@@ -25,6 +25,7 @@ import {
 import { mailUrls } from '@/components/settings/mail-routes';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { translateErrors } from '@/lib/i18n';
+import { cn } from '@/lib/utils';
 import type { APIData } from '@/types/global';
 import type { MailRecipient, MailSetting } from '@/types/models/mail';
 
@@ -178,15 +179,30 @@ export default function MailFormRenderer({ part, onApprovalResponded }: Props) {
                         autoHighlight
                         items={items}
                         value={form.data.to}
-                        onValueChange={(value: string[]) => form.setData('to', value)}
+                        onValueChange={(value: string[]) => {
+                            form.setData('to', value);
+                            // The errors of the list point at its places: they no longer hold once it changes.
+                            form.clearErrors(
+                                ...(Object.keys(form.errors) as (keyof MailForm)[]).filter(
+                                    (key) => key === 'to' || key.startsWith('to.'),
+                                ),
+                            );
+                        }}
                         itemToStringLabel={labelOf}
                     >
                         <ComboboxChips ref={anchor} className="w-full" aria-invalid={!!listError(errors, 'to')}>
                             <ComboboxValue>
                                 {(values: string[]) => (
                                     <Fragment>
-                                        {values.map((email) => (
-                                            <ComboboxChip key={email}>{labelOf(email)}</ComboboxChip>
+                                        {values.map((email, index) => (
+                                            <ComboboxChip
+                                                key={email}
+                                                className={cn(
+                                                    errors[`to.${index}`] && 'bg-destructive/10 text-destructive',
+                                                )}
+                                            >
+                                                {labelOf(email)}
+                                            </ComboboxChip>
                                         ))}
                                         <ComboboxChipsInput
                                             id="to"

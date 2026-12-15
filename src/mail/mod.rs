@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use laravel::str::Uuid;
 use lettre::message::header::ContentType;
-use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
+use lettre::message::{Attachment, Mailbox, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -355,13 +355,13 @@ async fn compose(
         ));
     }
 
-    let text = SinglePart::plain(mail.body.clone());
+    let body = MultiPart::alternative_plain_html(mail.body.clone(), html(&mail.body));
 
     if files.is_empty() {
-        return builder.singlepart(text).map_err(|error| error.to_string());
+        return builder.multipart(body).map_err(|error| error.to_string());
     }
 
-    let mut parts = MultiPart::mixed().singlepart(text);
+    let mut parts = MultiPart::mixed().multipart(body);
 
     for file in files {
         let contents = tokio::fs::read(file).await.map_err(|error| error.to_string())?;
@@ -375,6 +375,26 @@ async fn compose(
     }
 
     builder.multipart(parts).map_err(|error| error.to_string())
+}
+
+/// The body as HTML, for the clients that show it: its text escaped, each line break kept.
+fn html(body: &str) -> String {
+    let mut escaped = String::with_capacity(body.len() + 128);
+
+    for character in body.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#039;"),
+            '\n' => escaped.push_str("<br />\n"),
+            '\r' => {}
+            other => escaped.push(other),
+        }
+    }
+
+    format!("<div style=\"font-family: sans-serif; font-size: 14px; line-height: 1.5;\">\n{escaped}\n</div>\n")
 }
 
 /// The SMTP client of the server. STARTTLS is required when chosen, so that the password never goes in clear.

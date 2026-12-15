@@ -122,7 +122,7 @@ pub async fn database(
             )
             .await
         }
-        Err(message) => Err(message),
+        Err(error) => Err(error),
     };
 
     browser.close().await;
@@ -135,10 +135,10 @@ pub async fn database(
 
             tokio::fs::rename(&archive, &file).await.map(|()| (file, name))
         }
-        Err(message) => {
+        Err(error) => {
             let _ = tokio::fs::remove_dir_all(&root).await;
 
-            invalid!(export => message);
+            invalid!(export => error.translatable());
         }
     };
     let _ = tokio::fs::remove_dir_all(&root).await;

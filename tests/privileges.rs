@@ -131,8 +131,10 @@ async fn the_accounts_are_refused_without_create_user(app: Application) -> larav
 #[laravel::test]
 async fn a_user_is_created_with_their_roles(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;
+    // The default roles are named in the language of the system.
+    let name = app::lang::Locale::of_system().message("privileges.roles.analyst.name", &[]);
     let analyst = AccessRole::query()
-        .filter(AccessRole::name.eq("analyst"))
+        .filter(AccessRole::name.eq(name.as_str()))
         .first_or_fail()
         .await?;
 
@@ -146,7 +148,7 @@ async fn a_user_is_created_with_their_roles(app: Application) -> laravel::Result
         }))
         .await
         .assert_created()
-        .assert_json_path("data.roles.0.name", "analyst")
+        .assert_json_path("data.roles.0.name", name.as_str())
         .assert_json_path("message.params.name", "bob");
 
     let bob = User::query().filter(User::name.eq("bob")).first_or_fail().await?;

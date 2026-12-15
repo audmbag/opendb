@@ -1059,6 +1059,7 @@ mod tests {
             kind: kind.to_owned(),
             nullable: false,
             default: None,
+            annotation: None,
         }
     }
 
@@ -1089,6 +1090,7 @@ mod tests {
                 primary_key: vec!["id".to_owned()],
                 indexes: vec![index("categories_slug_index", &["slug"], false)],
                 foreign_keys: Vec::new(),
+                annotation: None,
             },
             SchemaTable {
                 name: "logs".to_owned(),
@@ -1096,6 +1098,7 @@ mod tests {
                 primary_key: Vec::new(),
                 indexes: Vec::new(),
                 foreign_keys: Vec::new(),
+                annotation: None,
             },
             SchemaTable {
                 name: "products".to_owned(),
@@ -1112,6 +1115,7 @@ mod tests {
                     index("b", &["price"], false),
                 ],
                 foreign_keys: Vec::new(),
+                annotation: None,
             },
             SchemaTable {
                 name: "reviews".to_owned(),
@@ -1119,6 +1123,7 @@ mod tests {
                 primary_key: vec!["id".to_owned()],
                 indexes: Vec::new(),
                 foreign_keys: vec![foreign_key("product_id", "products")],
+                annotation: None,
             },
         ]
     }

@@ -167,7 +167,7 @@ async fn sqlite_rows(
 
 /// PostgreSQL types the values of a query and refuses a text compared to a number: each value is sent as text, cast
 /// to the type the server infers for its place. A SELECT gives each row as the JSON PostgreSQL writes itself, which
-/// knows every type, arrays and enums included.
+/// knows every type, arrays and enums included; a numeric stays the text PostgreSQL writes, as MySQL gives a decimal.
 async fn postgres_rows(
     connection: &mut sqlx::PgConnection,
     query: &BoundQuery,
@@ -183,6 +183,10 @@ async fn postgres_rows(
             .get(..4)
             .is_some_and(|start| start.eq_ignore_ascii_case("with"));
 
+    let numeric = match reads_rows {
+        true => numeric_columns(connection, &sql).await?,
+        false => Vec::new(),
+    };
     let sql = if reads_rows {
         format!(
             "select row_to_json(opendb_row)::text from (\n{sql}\n) as opendb_row limit {}",
@@ -215,7 +219,7 @@ async fn postgres_rows(
             let text: String = row.try_get(0)?;
 
             read.rows
-                .push(serde_json::from_str(&exact_numbers(&text)).unwrap_or_default());
+                .push(serde_json::from_str(&exact_numbers(&text, &numeric)).unwrap_or_default());
         }
 
         return Ok(read);
@@ -224,9 +228,24 @@ async fn postgres_rows(
     limited_rows!(statement.fetch(connection), limit, postgres_value)
 }
 
-/// The JSON of a row with each number a 64-bit float or integer wouldn't keep exactly written as a text, as the other
-/// engines give a decimal: PostgreSQL writes a numeric with all its digits.
-fn exact_numbers(json: &str) -> std::borrow::Cow<'_, str> {
+/// The names of the numeric columns the statement gives, each written as JSON writes it, quotes included: PostgreSQL
+/// prepares the statement without running it.
+async fn numeric_columns(connection: &mut sqlx::PgConnection, sql: &str) -> Result<Vec<String>, sqlx::Error> {
+    let prepared = (&mut *connection)
+        .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(sql.to_owned())))
+        .await?;
+
+    Ok(prepared
+        .columns()
+        .iter()
+        .filter(|column| matches!(column.type_info().name(), "NUMERIC" | "NUMERIC[]"))
+        .map(|column| Json::String(column.name().to_owned()).to_string())
+        .collect())
+}
+
+/// The JSON of a row with each number of a numeric column written as a text, as PostgreSQL wrote it: `12.50` keeps its
+/// zero, as MySQL gives a decimal. So is any other number a 64-bit float or integer wouldn't keep exactly.
+fn exact_numbers<'a>(json: &'a str, numeric: &[String]) -> std::borrow::Cow<'a, str> {
     let inexact = |number: &str| {
         let is_integer = !number.contains(['.', 'e', 'E']);
 
@@ -245,6 +264,11 @@ fn exact_numbers(json: &str) -> std::borrow::Cow<'_, str> {
     let mut copied = 0;
     let mut in_string = false;
     let mut index = 0;
+    // The key of the row's column the value read belongs to: a string that opens a member of the row's object.
+    let mut depth = 0;
+    let mut expects_key = false;
+    let mut key_start: Option<usize> = None;
+    let mut in_numeric_column = false;
 
     while index < bytes.len() {
         let byte = bytes[index];
@@ -252,11 +276,29 @@ fn exact_numbers(json: &str) -> std::borrow::Cow<'_, str> {
         if in_string {
             match byte {
                 b'\\' => index += 1,
-                b'"' => in_string = false,
+                b'"' => {
+                    in_string = false;
+
+                    if let Some(start) = key_start.take() {
+                        in_numeric_column = numeric.iter().any(|name| *name == json[start..=index]);
+                    }
+                }
                 _ => {}
             }
         } else if byte == b'"' {
             in_string = true;
+
+            if depth == 1 && expects_key {
+                key_start = Some(index);
+                expects_key = false;
+            }
+        } else if matches!(byte, b'{' | b'[') {
+            depth += 1;
+            expects_key = depth == 1;
+        } else if matches!(byte, b'}' | b']') {
+            depth -= 1;
+        } else if byte == b',' {
+            expects_key = depth == 1;
         } else if byte == b'-' || byte.is_ascii_digit() {
             let end = bytes[index..]
                 .iter()
@@ -264,7 +306,7 @@ fn exact_numbers(json: &str) -> std::borrow::Cow<'_, str> {
                 .map_or(bytes.len(), |length| index + length);
             let number = &json[index..end];
 
-            if inexact(number) {
+            if in_numeric_column || inexact(number) {
                 let text = rewritten.get_or_insert_with(|| String::with_capacity(json.len() + 16));
 
                 text.push_str(&json[copied..index]);
@@ -388,6 +430,7 @@ pub async fn insert(database: &mut Database, query: &BoundQuery) -> Result<Inser
         // The row as the JSON PostgreSQL writes itself, as a SELECT gives it.
         Database::Postgres(connection) => {
             let sql = postgres_sql(connection, query).await?;
+            let numeric = numeric_columns(connection, &sql).await?;
             let sql = format!(
                 "with opendb_created as (\n{sql}\n) select row_to_json(opendb_created)::text from opendb_created"
             );
@@ -402,7 +445,7 @@ pub async fn insert(database: &mut Database, query: &BoundQuery) -> Result<Inser
             }
 
             let row = match statement.fetch_optional(connection).await? {
-                Some(row) => serde_json::from_str(&exact_numbers(&row.try_get::<String, _>(0)?)).ok(),
+                Some(row) => serde_json::from_str(&exact_numbers(&row.try_get::<String, _>(0)?, &numeric)).ok(),
                 None => None,
             };
 
@@ -434,7 +477,8 @@ pub async fn rows_changed_without_writing(database: &mut Database, query: &Bound
 }
 
 /// The type a value is cast to, as PostgreSQL names it: none for one it could not infer, or whose name could not be
-/// written as is.
+/// written as is. A `bit` without its length is one bit: its bits are cast to `varbit`, which the column's `bit(n)`
+/// takes.
 fn castable(name: &str) -> Option<String> {
     let plain = !name.is_empty()
         && name
@@ -442,7 +486,12 @@ fn castable(name: &str) -> Option<String> {
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == ' ');
 
-    (plain && !matches!(name, "UNKNOWN" | "VOID" | "TEXT")).then(|| name.to_owned())
+    match name {
+        _ if !plain => None,
+        "UNKNOWN" | "VOID" | "TEXT" => None,
+        "BIT" | "BIT[]" => Some(name.replacen("BIT", "VARBIT", 1)),
+        _ => Some(name.to_owned()),
+    }
 }
 
 pub(crate) fn sqlite_value(row: &SqliteRow, index: usize) -> Result<Json, sqlx::Error> {
@@ -561,10 +610,24 @@ mod tests {
         let row = r#"{"big":123456789012345678901234567890.123456789,"price":12.50,"id":9223372036854775807,"huge":99999999999999999999,"note":"1.23456789012345678 \"x\"","list":[1.5,-0.000000000000000012345678901234567]}"#;
 
         assert_eq!(
-            exact_numbers(row),
+            exact_numbers(row, &[]),
             r#"{"big":"123456789012345678901234567890.123456789","price":12.50,"id":9223372036854775807,"huge":"99999999999999999999","note":"1.23456789012345678 \"x\"","list":[1.5,"-0.000000000000000012345678901234567"]}"#
         );
-        assert!(matches!(exact_numbers(r#"{"a":1.5}"#), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(
+            exact_numbers(r#"{"a":1.5}"#, &[]),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn the_numbers_of_a_numeric_column_are_kept_as_postgres_wrote_them() {
+        let row = r#"{"total":310.00,"meta":{"total":3.0},"prices":[1.10,2],"score":1.50,"a,\"b":7.0}"#;
+        let numeric = ["total", "prices", "a,\"b"].map(|name| Json::String(name.to_owned()).to_string());
+
+        assert_eq!(
+            exact_numbers(row, &numeric),
+            r#"{"total":"310.00","meta":{"total":3.0},"prices":["1.10","2"],"score":1.50,"a,\"b":"7.0"}"#
+        );
     }
 
     #[test]
@@ -572,6 +635,8 @@ mod tests {
         assert_eq!(castable("INT4"), Some("INT4".to_owned()));
         assert_eq!(castable("TIMESTAMPTZ"), Some("TIMESTAMPTZ".to_owned()));
         assert_eq!(castable("INT4[]"), Some("INT4[]".to_owned()));
+        assert_eq!(castable("BIT"), Some("VARBIT".to_owned()));
+        assert_eq!(castable("BIT[]"), Some("VARBIT[]".to_owned()));
         assert_eq!(castable("TEXT"), None);
         assert_eq!(castable("UNKNOWN"), None);
         assert_eq!(castable("weird\"type"), None);

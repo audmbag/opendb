@@ -29,10 +29,16 @@ pub enum FieldType {
     Json,
     Uuid,
     Enum,
+    /// Bytes, typed in hexadecimal as the grid shows them.
+    Binary,
+    /// A geometry of MySQL, typed as its well-known text, such as `POINT(1 2)`.
+    Geometry,
+    /// A bit field of MySQL, typed as its bits, such as `0101`.
+    Bits,
 }
 
 impl FieldType {
-    /// The field of a column, or none for one whose values can't be typed, such as bytes or a geometry.
+    /// The field of a column, or none for one whose values can't be typed.
     fn of(column: &ColumnSchema) -> Option<Self> {
         Some(match &column.kind {
             Kind::Boolean => Self::Boolean,
@@ -44,10 +50,30 @@ impl FieldType {
             Kind::DateTime | Kind::TimestampTz => Self::Datetime,
             Kind::Json => Self::Json,
             Kind::Uuid => Self::Uuid,
-            Kind::Binary | Kind::Geometry | Kind::Bits(_) => return None,
+            Kind::Binary => Self::Binary,
+            Kind::Geometry => Self::Geometry,
+            Kind::Bits(_) => Self::Bits,
             Kind::Other if !column.labels.is_empty() => Self::Enum,
             _ => Self::String,
         })
+    }
+
+    /// Whether the value typed is not the one stored, but read by a function of the database: the grid, which
+    /// shows only the beginning of long bytes, doesn't change it.
+    pub fn is_encoded(self) -> bool {
+        matches!(self, Self::Binary | Self::Geometry | Self::Bits)
+    }
+
+    /// Where a value of the field goes in a statement: `?`, or the function of the database reading what was typed.
+    pub fn placeholder(self, family: Family) -> &'static str {
+        match (self, family) {
+            (Self::Binary, Family::Mysql) => "UNHEX(?)",
+            (Self::Binary, Family::Postgres) => "decode(?, 'hex')",
+            (Self::Binary, Family::Sqlite) => "unhex(?)",
+            (Self::Geometry, _) => "ST_GeomFromText(?)",
+            (Self::Bits, _) => "CAST(CONV(?, 2, 10) AS UNSIGNED)",
+            _ => "?",
+        }
     }
 }
 
@@ -182,12 +208,14 @@ impl RecordForm {
                 continue;
             };
 
-            if field.unique && holds(database, &self.table, &field.name, value, None).await? {
+            let placeholder = field.field_type.placeholder(database.family());
+
+            if field.unique && holds(database, &self.table, &field.name, placeholder, value, None).await? {
                 errors.push((field.name.clone(), "validation.unique".to_owned()));
             }
 
             if let Some(reference) = &field.references
-                && !holds(database, &reference.table, &reference.column, value, None).await?
+                && !holds(database, &reference.table, &reference.column, placeholder, value, None).await?
             {
                 errors.push((field.name.clone(), "validation.exists".to_owned()));
             }
@@ -205,9 +233,9 @@ impl RecordForm {
     /// values written.
     pub async fn insert(&self, database: &mut Database, values: &Map<String, Value>) -> Result<JsonRow, TableError> {
         let family = database.family();
-        let filled: Vec<(&String, &Value)> = values
+        let filled: Vec<(&String, &Value, &RecordField)> = values
             .iter()
-            .filter(|(name, _)| self.fields.iter().any(|field| &field.name == *name))
+            .filter_map(|(name, value)| Some((name, value, self.fields.iter().find(|field| &field.name == name)?)))
             .collect();
         let table = quote(family, &self.table);
         let mut sql = if filled.is_empty() {
@@ -216,12 +244,16 @@ impl RecordForm {
                 Family::Postgres | Family::Sqlite => format!("INSERT INTO {table} DEFAULT VALUES"),
             }
         } else {
-            let columns: Vec<String> = filled.iter().map(|(name, _)| quote(family, name)).collect();
-            let placeholders = vec!["?"; filled.len()].join(", ");
+            let columns: Vec<String> = filled.iter().map(|(name, ..)| quote(family, name)).collect();
+            let placeholders: Vec<&str> = filled
+                .iter()
+                .map(|(.., field)| field.field_type.placeholder(family))
+                .collect();
+            let placeholders = placeholders.join(", ");
 
             format!("INSERT INTO {table} ({}) VALUES ({placeholders})", columns.join(", "))
         };
-        let bindings = Value::Array(filled.iter().map(|(_, value)| (*value).clone()).collect());
+        let bindings = Value::Array(filled.iter().map(|(_, value, _)| (*value).clone()).collect());
 
         if family != Family::Mysql {
             sql.push_str(" RETURNING *");
@@ -236,7 +268,7 @@ impl RecordForm {
 
         let mut written: JsonRow = filled
             .into_iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
+            .map(|(name, value, _)| (name.clone(), value.clone()))
             .collect();
         let key: Option<Vec<(String, Value)>> = match (&self.numbered_column, inserted.last_insert_id) {
             (Some(column), Some(id)) if id > 0 => Some(vec![(column.clone(), json!(id))]),
@@ -308,6 +340,7 @@ impl RecordField {
             default,
             max_length: match (&column.kind, field_type) {
                 (Kind::Char(length) | Kind::Varchar(length), FieldType::String) => *length,
+                (Kind::Bits(length), _) => Some(*length),
                 _ => None,
             },
             options: (field_type == FieldType::Enum).then(|| column.labels.clone()),
@@ -326,17 +359,18 @@ impl RecordField {
 }
 
 /// Whether a row of the table holds the value in the column, as the database compares them, the row with the given key
-/// left out.
+/// left out. The placeholder is the one of the value's field.
 pub async fn holds(
     database: &mut Database,
     table: &str,
     column: &str,
+    placeholder: &str,
     value: &Value,
     except: Option<&Map<String, Value>>,
 ) -> Result<bool, TableError> {
     let family = database.family();
     let mut sql = format!(
-        "SELECT 1 FROM {} WHERE {} = ?",
+        "SELECT 1 FROM {} WHERE {} = {placeholder}",
         quote(family, table),
         quote(family, column)
     );
@@ -450,6 +484,42 @@ pub fn normalized(field: &RecordField, value: &Value) -> Result<Value, String> {
             }
             _ => invalid("validation.in"),
         },
+        FieldType::Binary => {
+            let hexadecimal = text.map(|text| {
+                text.strip_prefix("0x")
+                    .or_else(|| text.strip_prefix("0X"))
+                    .or_else(|| text.strip_prefix("\\x"))
+                    .unwrap_or(text)
+            });
+
+            match hexadecimal {
+                Some(hexadecimal)
+                    if hexadecimal.len() % 2 == 0 && hexadecimal.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                {
+                    Ok(Value::String(hexadecimal.to_ascii_lowercase()))
+                }
+                _ => invalid("tables.records.errors.binary"),
+            }
+        }
+        FieldType::Geometry => match text {
+            Some(text) => Ok(Value::String(text.to_owned())),
+            None => invalid("validation.string"),
+        },
+        FieldType::Bits => {
+            let bits = match value {
+                Value::Number(number) => number.to_string(),
+                _ => text.unwrap_or_default().to_owned(),
+            };
+            let max = field.max_length.unwrap_or(64);
+
+            if bits.is_empty() || !bits.bytes().all(|byte| matches!(byte, b'0' | b'1')) {
+                invalid("tables.records.errors.bits")
+            } else if bits.trim_start_matches('0').len() > max as usize {
+                Err(json!({ "key": "validation.max.string", "params": { "max": max } }).to_string())
+            } else {
+                Ok(Value::String(bits))
+            }
+        }
         FieldType::String | FieldType::Text => {
             // The text as the user typed it, its spaces included.
             let text = match value {
@@ -571,6 +641,14 @@ mod tests {
             (FieldType::Enum, json!("sent"), Ok(json!("sent"))),
             (FieldType::Enum, json!("lost"), Err("validation.in")),
             (FieldType::String, json!(" spaced "), Ok(json!(" spaced "))),
+            (FieldType::Binary, json!("0x1F2a"), Ok(json!("1f2a"))),
+            (FieldType::Binary, json!("\\x00ff"), Ok(json!("00ff"))),
+            (FieldType::Binary, json!("abc"), Err("tables.records.errors.binary")),
+            (FieldType::Binary, json!("0xzz"), Err("tables.records.errors.binary")),
+            (FieldType::Geometry, json!(" POINT(1 2) "), Ok(json!("POINT(1 2)"))),
+            (FieldType::Bits, json!("0101"), Ok(json!("0101"))),
+            (FieldType::Bits, json!(101), Ok(json!("101"))),
+            (FieldType::Bits, json!("0102"), Err("tables.records.errors.bits")),
         ];
 
         for (field_type, given, expected) in cases {
@@ -580,6 +658,15 @@ mod tests {
                 "{field_type:?} {given}"
             );
         }
+
+        let mut bits = field(FieldType::Bits);
+        bits.max_length = Some(3);
+
+        assert_eq!(normalized(&bits, &json!("00101")), Ok(json!("00101")));
+        assert_eq!(
+            normalized(&bits, &json!("1010")),
+            Err(json!({ "key": "validation.max.string", "params": { "max": 3 } }).to_string())
+        );
 
         let mut short = field(FieldType::String);
         short.max_length = Some(3);

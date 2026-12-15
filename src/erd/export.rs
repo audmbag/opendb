@@ -6,9 +6,14 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::SchemaTable;
 use super::layout::pretty;
+use crate::ai::tools::bindings::BoundQuery;
+use crate::ai::tools::statement;
+use crate::cloning::connection::Database;
+use crate::cloning::schema::Family;
 
 /// A text format of the export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -39,6 +44,55 @@ impl Format {
     }
 }
 
+/// The comments the database keeps on the tables and their columns, keyed by `table` and `table.column`. SQLite
+/// keeps none.
+pub async fn comments(database: &mut Database) -> Result<HashMap<String, String>, String> {
+    let sql = match database.family() {
+        Family::Sqlite => return Ok(HashMap::new()),
+        Family::Mysql => {
+            "select table_name as name, null as `column`, table_comment as comment from information_schema.tables \
+             where table_schema = database() and table_type = 'BASE TABLE' and table_comment <> '' \
+             union all select table_name, column_name, column_comment from information_schema.columns \
+             where table_schema = database() and column_comment <> ''"
+        }
+        Family::Postgres => {
+            "select c.relname as name, a.attname as column, d.description as comment from pg_description d \
+             join pg_class c on c.oid = d.objoid and d.classoid = 'pg_class'::regclass \
+             join pg_namespace n on n.oid = c.relnamespace \
+             left join pg_attribute a on a.attrelid = c.oid and a.attnum = d.objsubid \
+             where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) \
+             and (d.objsubid = 0 or a.attnum is not null) and d.description <> ''"
+        }
+    };
+    let query = BoundQuery::new(sql, None)?;
+    let rows = statement::read_only(database, &query, 100_000).await?.rows;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let name = row.get("name")?.as_str()?;
+            let comment = row.get("comment")?.as_str()?.trim();
+            let key = match row.get("column") {
+                Some(Value::String(column)) => format!("{name}.{column}"),
+                _ => name.to_owned(),
+            };
+
+            (!comment.is_empty()).then(|| (key, comment.to_owned()))
+        })
+        .collect())
+}
+
+/// The tables with the comments of the database on them and on their columns.
+pub fn annotate(tables: &mut [SchemaTable], comments: &HashMap<String, String>) {
+    for table in tables {
+        table.annotation = comments.get(&table.name).cloned();
+
+        for column in &mut table.columns {
+            column.annotation = comments.get(&format!("{}.{}", table.name, column.name)).cloned();
+        }
+    }
+}
+
 /// The tables written in the format, ending with a single new line.
 pub fn render(format: Format, tables: &[SchemaTable]) -> String {
     let text = match format {
@@ -60,6 +114,7 @@ static STRING_LITERAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)^'((?:[^']|'')*)'(?:::[a-z_][\w ."\[\]]*)?$"#).expect("the pattern is valid"));
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d+(\.\d+)?$").expect("the pattern is valid"));
 static KEYWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(true|false|null)$").expect("the pattern is valid"));
+static LINE_BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*").expect("the pattern is valid"));
 static CURRENT_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^current_timestamp").expect("the pattern is valid"));
 
 fn dbml(tables: &[SchemaTable]) -> String {
@@ -85,6 +140,10 @@ fn dbml_table(table: &SchemaTable) -> String {
 
         if let Some(default) = &column.default {
             settings.push(format!("default: {}", dbml_default(default)));
+        }
+
+        if let Some(annotation) = &column.annotation {
+            settings.push(format!("note: {}", dbml_note(annotation)));
         }
 
         let settings = if settings.is_empty() {
@@ -118,9 +177,20 @@ fn dbml_table(table: &SchemaTable) -> String {
         lines.push("  }".to_owned());
     }
 
+    if let Some(annotation) = &table.annotation {
+        lines.push(format!("  Note: {}", dbml_note(annotation)));
+    }
+
     lines.push("}".to_owned());
 
     lines.join("\n")
+}
+
+/// A note between single quotes, on one line, which neither a quote nor a backslash can end.
+fn dbml_note(note: &str) -> String {
+    let flat = LINE_BREAK.replace_all(note.trim(), " ");
+
+    format!("'{}'", flat.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 fn dbml_name(name: &str) -> String {
@@ -211,12 +281,20 @@ fn markdown_table(table: &SchemaTable) -> String {
         .iter()
         .flat_map(|key| key.columns.iter().map(String::as_str))
         .collect();
-    let mut lines = vec![
-        format!("## {}", table.name),
+    // The Description column appears only when a column of the table has a comment.
+    let described = table.columns.iter().any(|column| column.annotation.is_some());
+    let mut lines = vec![format!("## {}", table.name)];
+
+    if let Some(annotation) = &table.annotation {
+        lines.push(String::new());
+        lines.push(format!("> {}", annotation.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+
+    lines.extend([
         String::new(),
-        "| Column | Type | Null | Default | Key |".to_owned(),
-        "| --- | --- | --- | --- | --- |".to_owned(),
-    ];
+        format!("| Column | Type | Null | Default | Key |{}", if described { " Description |" } else { "" }),
+        format!("| --- | --- | --- | --- | --- |{}", if described { " --- |" } else { "" }),
+    ]);
 
     for column in &table.columns {
         let keys: Vec<&str> = [
@@ -227,14 +305,20 @@ fn markdown_table(table: &SchemaTable) -> String {
         .flatten()
         .collect();
 
-        lines.push(format!(
+        let mut row = format!(
             "| {} | {} | {} | {} | {} |",
             cell(&column.name),
             cell(&column.kind),
             if column.nullable { "yes" } else { "no" },
             cell(column.default.as_deref().unwrap_or_default()),
             keys.join(", ")
-        ));
+        );
+
+        if described {
+            row.push_str(&format!(" {} |", cell(column.annotation.as_deref().unwrap_or_default())));
+        }
+
+        lines.push(row);
     }
 
     if !table.indexes.is_empty() {
@@ -586,6 +670,7 @@ mod tests {
             kind: kind.to_owned(),
             nullable,
             default: default.map(str::to_owned),
+            annotation: None,
         }
     }
 
@@ -605,6 +690,7 @@ mod tests {
                     unique: true,
                 }],
                 foreign_keys: Vec::new(),
+                annotation: None,
             },
             SchemaTable {
                 name: "order lines".to_owned(),
@@ -623,6 +709,7 @@ mod tests {
                     on_update: "no action".to_owned(),
                     on_delete: "cascade".to_owned(),
                 }],
+                annotation: None,
             },
         ]
     }

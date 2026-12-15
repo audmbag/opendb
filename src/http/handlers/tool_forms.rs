@@ -16,7 +16,7 @@ use crate::exports::Destination;
 use crate::http::handlers::conversations::owned;
 use crate::mail::attachments::{self, MAX_TOTAL_BYTES};
 use crate::mail::{self, OutgoingMail};
-use crate::models::{Conversation, DriverConfig, MessagePart, Project, ToolState, User};
+use crate::models::{Conversation, DriverConfig, MessagePart, Project, ToolState, User, is_valid_address, normalized};
 use crate::privileges::Privilege;
 use crate::ssh::Tunnels;
 use crate::tables::record_form::{RecordError, RecordForm};
@@ -146,6 +146,24 @@ pub async fn submit_mail(
     let conversation = owned(conversation, &user)?;
 
     pending_input(&conversation, &call.tool_call, AgentTool::SendMail).await?;
+
+    // Each address the user typed wrong is pointed at in the list, by its place.
+    let mut errors = InvalidInput::new();
+
+    for (index, email) in input.to.iter().enumerate() {
+        let email = normalized(email);
+
+        if !email.is_empty() && !is_valid_address(&email) {
+            errors.add(
+                format!("to.{index}"),
+                json!({ "key": "mail.errors.invalid_address", "params": { "email": email } }).to_string(),
+            );
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
 
     let exports = exports_of(&conversation, &user).await?;
     let submitted = OutgoingMail::from_value(&json!({

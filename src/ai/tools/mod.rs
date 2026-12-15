@@ -1350,9 +1350,8 @@ impl Toolbox {
             browser.require_on_query(Privilege::Export, arguments["query"].as_str().unwrap_or_default())?;
 
             let database = &mut browser.database;
-            let (exported, rows) = exports::export_query(database, &query, compression, &destination, &database_name)
-                .await
-                .map_err(ArtifactError::Text)?;
+            let (exported, rows) =
+                exports::export_query(database, &query, compression, &destination, &database_name).await?;
 
             return Ok(json!({
                 "path": exported.path,
@@ -1367,7 +1366,7 @@ impl Toolbox {
 
         let format = format.unwrap_or(self.export_settings.format);
         let schema = self.schema().await.map_err(ArtifactError::Text)?;
-        let selected = exports::select(&schema, &only_tables, self.hidden_tables()).map_err(ArtifactError::Text)?;
+        let selected = exports::select(&schema, &only_tables, self.hidden_tables())?;
 
         for selected in &selected {
             self.access.require(Privilege::Export, Some(&selected.table.name))?;
@@ -1389,7 +1388,7 @@ impl Toolbox {
 
         database.close().await;
 
-        let exported = exported.map_err(ArtifactError::Text)?;
+        let exported = exported?;
         let tables = match only_tables.is_empty() {
             true => json!("all"),
             false => json!(only_tables.iter().map(|(name, _)| name).collect::<Vec<_>>()),

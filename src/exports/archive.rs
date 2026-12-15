@@ -8,8 +8,7 @@ use flate2::write::GzEncoder;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::ai::tools::english::message;
-use crate::exports::Compression;
+use crate::exports::{Compression, ExportError};
 
 /// Write the archive of the files in the folder and give its path. Its name is the base name with the extension of the
 /// archive, followed by a number when an archive of that name exists already.
@@ -18,11 +17,11 @@ pub(super) fn archive(
     directory: &Path,
     base_name: &str,
     compression: Compression,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, ExportError> {
     let failed = |path: &Path, error: io::Error| {
-        message(
+        ExportError::message(
             "exports.errors.archive_create_because",
-            &[("path", &path.display().to_string()), ("error", &error.to_string())],
+            &[("path", path.display().to_string()), ("error", error.to_string())],
         )
     };
 

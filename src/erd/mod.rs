@@ -21,6 +21,9 @@ pub struct SchemaTable {
     pub primary_key: Vec<String>,
     pub indexes: Vec<SchemaIndex>,
     pub foreign_keys: Vec<SchemaForeignKey>,
+    /// The comment the database keeps on the table, read only by the export.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -32,6 +35,9 @@ pub struct SchemaColumn {
     pub nullable: bool,
     /// The default as SQL writes it: a text between quotes, a number, a keyword or an expression.
     pub default: Option<String>,
+    /// The comment the database keeps on the column, read only by the export.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -113,11 +119,13 @@ fn schema_table(table: &TableSchema) -> SchemaTable {
                 kind: column.native.clone(),
                 nullable: column.nullable,
                 default: default_sql(column),
+                annotation: None,
             })
             .collect(),
         primary_key: table.primary_key.clone(),
         indexes,
         foreign_keys,
+        annotation: None,
     }
 }
 
@@ -210,6 +218,7 @@ mod tests {
                     on_delete: "cascade".to_owned(),
                 })
                 .collect(),
+            annotation: None,
         }
     }
 

@@ -285,3 +285,112 @@ async fn the_erd_leaves_out_the_tables_out_of_reach_of_the_user(app: Application
 
     Ok(())
 }
+
+/// The servers of the tests, started apart: MySQL 8 on 53306, MariaDB on 53307 and PostgreSQL 16 on 55432.
+fn server(driver: Driver, database: &str) -> ConnectionSettings {
+    let (port, username) = match driver {
+        Driver::Mysql => ("53306", "root"),
+        Driver::Mariadb => ("53307", "root"),
+        _ => ("55432", "postgres"),
+    };
+
+    ConnectionSettings {
+        driver,
+        host: Some("127.0.0.1".to_owned()),
+        port: Some(port.to_owned()),
+        username: Some(username.to_owned()),
+        password: Some("secret".to_owned()),
+        database: database.to_owned(),
+        ssh: None,
+        trusted_host_key: None,
+    }
+}
+
+#[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers of the tests"]
+async fn the_export_carries_the_comments_of_the_database(app: Application) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+
+    for driver in [Driver::Mysql, Driver::Mariadb, Driver::Pgsql] {
+        let name = format!("opendb_erd_{}", laravel::str::ulid().to_string().to_lowercase());
+        let settings = server(driver, &name);
+
+        app::cloning::connection::create_database(&settings, &tunnels).await?;
+
+        let mut database = Database::open(&settings, &tunnels, false).await?;
+        let statements: &[&str] = match driver {
+            Driver::Pgsql => &[
+                "create table customers (id int primary key, name text, email text)",
+                "comment on table customers is 'Who buys'",
+                "comment on column customers.name is 'Ada''s \"full\"\nname'",
+            ],
+            _ => &[
+                "create table customers (id int primary key, name text comment 'Ada''s \"full\"\nname', email text) \
+                 comment 'Who buys'",
+            ],
+        };
+
+        for statement in statements {
+            database.execute(statement).await?;
+        }
+
+        database.close().await;
+
+        let project = create!(Project::factory() { name: format!("Boutique {driver:?}") }).await?;
+        create!(DriverConfig::factory() {
+            project_id: project.id,
+            driver_id: driver,
+            host: settings.host.clone(),
+            port: settings.port.clone(),
+            username: settings.username.clone(),
+            password: settings.password.clone(),
+            database: name.clone(),
+        })
+        .await?;
+        let owner = User::find_or_fail(project.user_id).await?;
+        let export = |format: &'static str| {
+            app.post(format!("/{}/erd/export", project.id))
+                .acting_as(&owner)
+                .json(json!({ "format": format }))
+        };
+
+        let dbml = export("dbml").await.assert_ok().text();
+        assert!(
+            dbml.contains("  name text [note: 'Ada\\'s \"full\" name']\n  email text\n  Note: 'Who buys'\n}"),
+            "{driver:?}: {dbml}"
+        );
+
+        let markdown = export("markdown").await.assert_ok().text();
+        assert!(
+            markdown.contains("## customers\n\n> Who buys\n\n| Column | Type | Null | Default | Key | Description |\n"),
+            "{driver:?}: {markdown}"
+        );
+        assert!(
+            markdown.contains(" | Ada's \"full\" name |\n"),
+            "{driver:?}: {markdown}"
+        );
+
+        let json: serde_json::Value = serde_json::from_str(&export("json").await.assert_ok().text())?;
+        assert_eq!(json[0]["annotation"], "Who buys", "{driver:?}");
+        assert_eq!(
+            json[0]["columns"][1]["annotation"], "Ada's \"full\"\nname",
+            "{driver:?}"
+        );
+        assert!(json[0]["columns"][2].get("annotation").is_none(), "{driver:?}");
+
+        let mut server_database = Database::open(
+            &ConnectionSettings {
+                database: if driver == Driver::Pgsql { "postgres" } else { "mysql" }.to_owned(),
+                ..settings.clone()
+            },
+            &tunnels,
+            false,
+        )
+        .await?;
+        let quoted = app::cloning::connection::quote(app::cloning::schema::Family::of(driver), &name);
+        server_database.execute(&format!("drop database {quoted}")).await?;
+        server_database.close().await;
+    }
+
+    Ok(())
+}

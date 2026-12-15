@@ -509,6 +509,21 @@ async fn a_mail_is_sent_as_the_user_submitted_it_once_approved(app: Application)
             .contains("mail.errors.recipients_refused")
     );
 
+    // An address typed wrong is pointed at by its place in the list.
+    let refused = app
+        .post(&form_url)
+        .acting_as(&user)
+        .json(submit(json!(["ada@example.com", "Pas une adresse"]), json!([export])))
+        .await
+        .assert_status(422)
+        .json();
+    assert_eq!(
+        refused["errors"]["to.1"][0],
+        json!({ "key": "mail.errors.invalid_address", "params": { "email": "pas une adresse" } }).to_string(),
+        "{refused}"
+    );
+    assert!(refused["errors"].get("to.0").is_none(), "{refused}");
+
     let refused = app
         .post(&form_url)
         .acting_as(&user)
@@ -557,6 +572,14 @@ async fn a_mail_is_sent_as_the_user_submitted_it_once_approved(app: Application)
     assert!(mails[0].contains("Subject: Export du jour"), "{}", mails[0]);
     assert!(mails[0].contains("From: Me <Me@Example.com>"), "{}", mails[0]);
     assert!(mails[0].contains("filename=\"shop.csv\""), "{}", mails[0]);
+    // The body goes as its text, and as HTML for the clients that show it, its line breaks kept.
+    assert!(mails[0].contains("Content-Type: text/plain"), "{}", mails[0]);
+    assert!(mails[0].contains("Content-Type: text/html"), "{}", mails[0]);
+    assert!(
+        mails[0].contains("Bonjour,<br />\n<br />\nVoici l&#039;export."),
+        "{}",
+        mails[0]
+    );
 
     // The call no longer waits: its form is gone.
     app.post(&form_url)

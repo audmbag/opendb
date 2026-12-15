@@ -11,6 +11,7 @@ use serde_json::{Value as Json, json};
 
 use crate::ai::tools::english::message;
 use crate::ai::tools::guards;
+use crate::exports::ExportError;
 use crate::privileges::Privilege;
 use crate::privileges::guard::Denial;
 use crate::tables::rows::{self, InspectedRecord, JsonRow};
@@ -53,6 +54,15 @@ pub enum ArtifactError {
 impl From<Denial> for ArtifactError {
     fn from(denial: Denial) -> Self {
         Self::Denied(denial)
+    }
+}
+
+impl From<ExportError> for ArtifactError {
+    fn from(error: ExportError) -> Self {
+        match error {
+            ExportError::Message { key, params } => Self::Message { key, params },
+            other => Self::Text(other.english()),
+        }
     }
 }
 

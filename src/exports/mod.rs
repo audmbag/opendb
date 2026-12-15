@@ -113,9 +113,9 @@ pub fn select<'a>(
     schema: &'a DatabaseSchema,
     asked: &[(String, Parts)],
     hidden_tables: &[String],
-) -> Result<Vec<Selected<'a>>, String> {
+) -> Result<Vec<Selected<'a>>, ExportError> {
     for (name, _) in asked {
-        guards::assert_table_allowed(name, hidden_tables)?;
+        guards::assert_table_allowed(name, hidden_tables).map_err(ExportError::Text)?;
     }
 
     let unknown: Vec<&str> = asked
@@ -125,9 +125,9 @@ pub fn select<'a>(
         .collect();
 
     if !unknown.is_empty() {
-        return Err(message(
+        return Err(ExportError::message(
             "exports.errors.unknown_tables",
-            &[("tables", &unknown.join(", "))],
+            &[("tables", unknown.join(", "))],
         ));
     }
 
@@ -149,7 +149,7 @@ pub fn select<'a>(
         .collect();
 
     if !selected.iter().any(|table| table.parts.schema || table.parts.data) {
-        return Err(message("exports.errors.nothing_selected", &[]));
+        return Err(ExportError::message("exports.errors.nothing_selected", &[]));
     }
 
     Ok(selected)
@@ -213,27 +213,71 @@ pub struct Exported {
     pub modified_at: String,
 }
 
-/// Why an export failed, told to the agent in English.
+/// Why an export failed: told to the agent in English, translated on the page.
 #[derive(Debug)]
-enum Failure {
+pub enum ExportError {
     Database(sqlx::Error),
     /// A file of the export that couldn't be written.
     File(PathBuf),
+    /// A message of opendb, by its key.
+    Message {
+        key: &'static str,
+        params: Vec<(&'static str, String)>,
+    },
+    /// What a guard or the system said, as it said it.
     Text(String),
 }
 
-impl From<sqlx::Error> for Failure {
+/// A message key and its named parameters.
+type KeyedMessage = (&'static str, Vec<(&'static str, String)>);
+
+impl From<sqlx::Error> for ExportError {
     fn from(error: sqlx::Error) -> Self {
         Self::Database(error)
     }
 }
 
-impl Failure {
-    fn english(self) -> String {
+impl ExportError {
+    pub(crate) fn message(key: &'static str, params: &[(&'static str, String)]) -> Self {
+        Self::Message {
+            key,
+            params: params.to_vec(),
+        }
+    }
+
+    /// The key of the message and its parameters, or the text that has none.
+    fn parts(&self) -> Result<KeyedMessage, String> {
         match self {
-            Self::Database(error) => statement::error_message(&error),
-            Self::File(path) => message("exports.errors.write", &[("path", &path.display().to_string())]),
-            Self::Text(text) => text,
+            Self::Database(error) => Err(statement::error_message(error)),
+            Self::File(path) => Ok(("exports.errors.write", vec![("path", path.display().to_string())])),
+            Self::Message { key, params } => Ok((key, params.clone())),
+            Self::Text(text) => Err(text.clone()),
+        }
+    }
+
+    pub fn english(&self) -> String {
+        match self.parts() {
+            Ok((key, params)) => {
+                let params: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+
+                message(key, &params)
+            }
+            Err(text) => text,
+        }
+    }
+
+    /// The JSON `{key, params}` the page translates, or the text that has no translation.
+    pub fn translatable(&self) -> String {
+        match self.parts() {
+            Ok((key, params)) => {
+                let params: serde_json::Map<String, serde_json::Value> = params
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), serde_json::Value::String(value)))
+                    .collect();
+
+                serde_json::json!({ "key": key, "params": params }).to_string()
+            }
+            Err(text) => text,
         }
     }
 }
@@ -248,7 +292,7 @@ pub async fn export_tables(
     compression: Compression,
     destination: &Destination,
     database_name: &str,
-) -> Result<Exported, String> {
+) -> Result<Exported, ExportError> {
     let moment = laravel::now();
     let base_name = format!("{database_name}_{}", moment.format("%Y%m%d_%H%M%S"));
     let header = format!(
@@ -286,7 +330,7 @@ pub async fn export_query(
     compression: Compression,
     destination: &Destination,
     database_name: &str,
-) -> Result<(Exported, u64), String> {
+) -> Result<(Exported, u64), ExportError> {
     let base_name = format!("{database_name}_{}", laravel::now().format("%Y%m%d_%H%M%S"));
     let mut rows = 0;
     let exported = in_working_directory(destination, &base_name, compression, async |directory| {
@@ -295,7 +339,7 @@ pub async fn export_query(
         rows = csv::write_query(database, query, &path).await?;
 
         match rows {
-            0 => Err(Failure::Text(message("exports.errors.empty_query", &[]))),
+            0 => Err(ExportError::message("exports.errors.empty_query", &[])),
             _ => Ok(vec![path]),
         }
     })
@@ -309,13 +353,13 @@ async fn in_working_directory(
     destination: &Destination,
     base_name: &str,
     compression: Compression,
-    write: impl AsyncFnOnce(&Path) -> Result<Vec<PathBuf>, Failure>,
-) -> Result<Exported, String> {
+    write: impl AsyncFnOnce(&Path) -> Result<Vec<PathBuf>, ExportError>,
+) -> Result<Exported, ExportError> {
     let directory = std::env::temp_dir().join(format!("opendb-export-{}", Ulid::new()));
 
     tokio::fs::create_dir_all(&directory)
         .await
-        .map_err(|_| Failure::File(directory.clone()).english())?;
+        .map_err(|_| ExportError::File(directory.clone()))?;
 
     let archived = match write(&directory).await {
         Ok(files) => {
@@ -324,10 +368,10 @@ async fn in_working_directory(
 
             tokio::task::spawn_blocking(move || archive::archive(&files, &target, &base_name, compression))
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| ExportError::Text(error.to_string()))
                 .and_then(|archived| archived)
         }
-        Err(failure) => Err(failure.english()),
+        Err(failure) => Err(failure),
     };
 
     let _ = tokio::fs::remove_dir_all(&directory).await;
@@ -337,7 +381,7 @@ async fn in_working_directory(
 
     let metadata = tokio::fs::metadata(&path)
         .await
-        .map_err(|_| Failure::File(path.clone()).english())?;
+        .map_err(|_| ExportError::File(path.clone()))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
 
     Ok(Exported {
@@ -357,7 +401,7 @@ async fn ignore_in_version_control(directory: &Path) {
 }
 
 /// The session of the export: dates in UTC, and a read-only transaction whose reads all see the same state.
-async fn begin_snapshot(database: &mut Database) -> Result<(), Failure> {
+async fn begin_snapshot(database: &mut Database) -> Result<(), ExportError> {
     let statements: &[&str] = match database.family() {
         Family::Mysql => &[
             "set time_zone = '+00:00'",

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use app::ai::instructions::AccessMode;
 use app::ai::tools::Toolbox;
+use app::ai::tools::bindings::BoundQuery;
+use app::ai::tools::statement;
 use app::cloning::connection::Database;
 use app::models::{
     ConnectionSettings, Conversation, Driver, DriverConfig, MessagePart, MessageStatus, Project, ToolState, User,
@@ -457,10 +459,7 @@ async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> lara
         assert_eq!(row["id"], 1, "{driver:?}");
         assert_eq!(row["label"], "Thé", "{driver:?}");
         assert_eq!(row["added_on"], "2026-02-03", "{driver:?}");
-        assert!(
-            row["price"].as_f64().or_else(|| row["price"].as_str()?.parse().ok()) == Some(12.5),
-            "{driver:?}: {answer}"
-        );
+        assert_eq!(row["price"], "12.50", "{driver:?}: {answer}");
 
         match driver {
             Driver::Pgsql => {
@@ -1026,6 +1025,62 @@ async fn a_record_is_written_only_with_values_submitted_for_a_table_the_agent_ma
     Ok(())
 }
 
+#[laravel::test]
+async fn bytes_typed_in_hexadecimal_are_written_in_sqlite(_app: Application) -> laravel::Result<()> {
+    let config = shop_config(false).await?;
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let mut shop = Database::open(&config.settings(), &tunnels, false).await?;
+    shop.execute("create table files (id integer primary key, content blob not null unique)")
+        .await?;
+    shop.close().await;
+
+    let schemas = laravel::resolve::<Schemas>().await?;
+    let mut browser = Browser::open(&config, &tunnels, &schemas, true).await?;
+    let form = RecordForm::of(browser.table("files")?);
+    let content = json!({ "content": "0x0A0B" });
+
+    assert_eq!(serde_json::to_value(&form.fields)?[0]["type"], "binary");
+
+    let values = match form
+        .validate(&mut browser.database, content.as_object().expect("an object"))
+        .await
+    {
+        Ok(values) => values,
+        Err(error) => panic!("{error:?}"),
+    };
+    let row = form.insert(&mut browser.database, &values).await?;
+
+    assert_eq!(row["content"], "0x0A0B");
+    match form
+        .validate(&mut browser.database, content.as_object().expect("an object"))
+        .await
+    {
+        Err(RecordError::Invalid(errors)) => {
+            assert_eq!(errors, [("content".to_owned(), "validation.unique".to_owned())])
+        }
+        other => panic!("{other:?}"),
+    }
+    match form
+        .validate(
+            &mut browser.database,
+            json!({ "content": "0xABC" }).as_object().expect("an object"),
+        )
+        .await
+    {
+        Err(RecordError::Invalid(errors)) => {
+            assert_eq!(
+                errors,
+                [("content".to_owned(), "tables.records.errors.binary".to_owned())]
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+
+    browser.close().await;
+
+    Ok(())
+}
+
 /// A table of each engine whose columns take values of every kind of field, with defaults and a numbered key.
 fn tickets_statements(driver: Driver) -> Vec<&'static str> {
     match driver {
@@ -1033,12 +1088,14 @@ fn tickets_statements(driver: Driver) -> Vec<&'static str> {
             "create type mood as enum ('calm', 'busy')",
             "create table tickets (id serial primary key, code varchar(10) not null unique, \
              mood mood not null default 'calm', price numeric(8,2), opened_on date, \
-             opened_at timestamp not null default now(), done boolean not null default false, data jsonb)",
+             opened_at timestamp not null default now(), done boolean not null default false, data jsonb, \
+             token bytea unique, flags bit(4))",
         ],
         _ => vec![
             "create table tickets (id int auto_increment primary key, code varchar(10) not null unique, \
              mood enum('calm', 'busy') not null default 'calm', price decimal(8,2), opened_on date, \
-             opened_at datetime not null default current_timestamp, done boolean not null default false, data json)",
+             opened_at datetime not null default current_timestamp, done boolean not null default false, data json, \
+             token varbinary(16) unique, shape point, flags bit(4))",
         ],
     }
 }
@@ -1073,11 +1130,23 @@ async fn a_record_is_written_in_every_engine(_app: Application) -> laravel::Resu
         let form = RecordForm::of(browser.table("tickets")?);
         let names: Vec<&str> = form.fields.iter().map(|field| field.name.as_str()).collect();
 
-        assert_eq!(
-            names,
-            ["code", "mood", "price", "opened_on", "opened_at", "done", "data"],
-            "{driver:?}"
-        );
+        let mut expected = vec![
+            "code",
+            "mood",
+            "price",
+            "opened_on",
+            "opened_at",
+            "done",
+            "data",
+            "token",
+        ];
+        if driver == Driver::Pgsql {
+            expected.push("flags");
+        } else {
+            expected.extend(["shape", "flags"]);
+        }
+
+        assert_eq!(names, expected, "{driver:?}");
         assert_eq!(
             form.fields[1].options,
             Some(vec!["calm".to_owned(), "busy".to_owned()]),
@@ -1096,6 +1165,9 @@ async fn a_record_is_written_in_every_engine(_app: Application) -> laravel::Resu
                     "opened_on": "2026-12-08",
                     "done": true,
                     "data": "{\"a\": 1}",
+                    "token": "0x0A0B",
+                    "shape": "POINT(1 2)",
+                    "flags": "0101",
                 })
                 .as_object()
                 .expect("an object"),
@@ -1113,6 +1185,24 @@ async fn a_record_is_written_in_every_engine(_app: Application) -> laravel::Resu
         assert_eq!(row["opened_on"], "2026-12-08", "{driver:?}");
         assert!(!row["opened_at"].is_null(), "{driver:?}: the default applies");
         assert!(row["done"] == true || row["done"] == 1, "{driver:?}: {row:?}");
+        assert!(
+            row["token"] == "0x0A0B" || row["token"] == "\\x0a0b",
+            "{driver:?}: {row:?}"
+        );
+
+        if driver == Driver::Pgsql {
+            assert_eq!(row["flags"], "0101", "{driver:?}");
+        } else {
+            assert_eq!(row["flags"], "0x05", "{driver:?}");
+
+            let query =
+                BoundQuery::new("select ST_AsText(shape) as shape from tickets", None).map_err(laravel::Error::msg)?;
+            let read = statement::read_only(&mut browser.database, &query, 1)
+                .await
+                .map_err(laravel::Error::msg)?;
+
+            assert_eq!(read.rows[0]["shape"], "POINT(1 2)", "{driver:?}");
+        }
 
         match form
             .validate(
@@ -1129,14 +1219,17 @@ async fn a_record_is_written_in_every_engine(_app: Application) -> laravel::Resu
         match form
             .validate(
                 &mut browser.database,
-                json!({ "code": "A1" }).as_object().expect("an object"),
+                json!({ "code": "A1", "token": "0a0b" }).as_object().expect("an object"),
             )
             .await
         {
             Err(RecordError::Invalid(errors)) => {
                 assert_eq!(
                     errors,
-                    [("code".to_owned(), "validation.unique".to_owned())],
+                    [
+                        ("code".to_owned(), "validation.unique".to_owned()),
+                        ("token".to_owned(), "validation.unique".to_owned())
+                    ],
                     "{driver:?}"
                 )
             }
