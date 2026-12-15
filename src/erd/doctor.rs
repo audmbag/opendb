@@ -103,23 +103,125 @@ struct Rule {
 
 /// The rules in the order of the registry of Truss.
 const RULES: [Rule; 17] = [
-    rule("TRUSS-INT-001", Category::Integrity, Confidence::High, Severity::Error, missing_primary_key),
-    rule("TRUSS-INT-002", Category::Integrity, Confidence::Heuristic, Severity::Warning, likely_missing_foreign_key),
-    rule("TRUSS-INT-003", Category::Integrity, Confidence::High, Severity::Error, foreign_key_type_mismatch),
-    rule("TRUSS-INT-004", Category::Integrity, Confidence::High, Severity::Warning, duplicate_foreign_key),
-    rule("TRUSS-INT-007", Category::Integrity, Confidence::High, Severity::Warning, pivot_without_unique_key),
-    rule("TRUSS-INT-008", Category::Integrity, Confidence::High, Severity::Error, invalid_referenced_key),
-    rule("TRUSS-INT-009", Category::Integrity, Confidence::Heuristic, Severity::Warning, polymorphic_without_index),
-    rule("TRUSS-INT-010", Category::Integrity, Confidence::High, Severity::Error, foreign_key_points_at_wrong_table),
-    rule("TRUSS-IDX-001", Category::Index, Confidence::High, Severity::Error, foreign_key_without_index),
-    rule("TRUSS-IDX-002", Category::Index, Confidence::High, Severity::Warning, duplicate_index),
-    rule("TRUSS-IDX-003", Category::Index, Confidence::High, Severity::Warning, redundant_prefix_index),
-    rule("TRUSS-IDX-004", Category::Index, Confidence::High, Severity::Warning, index_duplicating_primary_key),
-    rule("TRUSS-IDX-005", Category::Index, Confidence::Heuristic, Severity::Warning, unindexed_soft_delete),
-    rule("TRUSS-IDX-006", Category::Index, Confidence::Heuristic, Severity::Warning, missing_unique_constraint),
-    rule("TRUSS-TYP-001", Category::Type, Confidence::Heuristic, Severity::Error, money_as_float),
-    rule("TRUSS-TYP-002", Category::Type, Confidence::Heuristic, Severity::Warning, boolean_as_string),
-    rule("TRUSS-TYP-009", Category::Type, Confidence::Heuristic, Severity::Warning, uuid_as_varchar),
+    rule(
+        "TRUSS-INT-001",
+        Category::Integrity,
+        Confidence::High,
+        Severity::Error,
+        missing_primary_key,
+    ),
+    rule(
+        "TRUSS-INT-002",
+        Category::Integrity,
+        Confidence::Heuristic,
+        Severity::Warning,
+        likely_missing_foreign_key,
+    ),
+    rule(
+        "TRUSS-INT-003",
+        Category::Integrity,
+        Confidence::High,
+        Severity::Error,
+        foreign_key_type_mismatch,
+    ),
+    rule(
+        "TRUSS-INT-004",
+        Category::Integrity,
+        Confidence::High,
+        Severity::Warning,
+        duplicate_foreign_key,
+    ),
+    rule(
+        "TRUSS-INT-007",
+        Category::Integrity,
+        Confidence::High,
+        Severity::Warning,
+        pivot_without_unique_key,
+    ),
+    rule(
+        "TRUSS-INT-008",
+        Category::Integrity,
+        Confidence::High,
+        Severity::Error,
+        invalid_referenced_key,
+    ),
+    rule(
+        "TRUSS-INT-009",
+        Category::Integrity,
+        Confidence::Heuristic,
+        Severity::Warning,
+        polymorphic_without_index,
+    ),
+    rule(
+        "TRUSS-INT-010",
+        Category::Integrity,
+        Confidence::High,
+        Severity::Error,
+        foreign_key_points_at_wrong_table,
+    ),
+    rule(
+        "TRUSS-IDX-001",
+        Category::Index,
+        Confidence::High,
+        Severity::Error,
+        foreign_key_without_index,
+    ),
+    rule(
+        "TRUSS-IDX-002",
+        Category::Index,
+        Confidence::High,
+        Severity::Warning,
+        duplicate_index,
+    ),
+    rule(
+        "TRUSS-IDX-003",
+        Category::Index,
+        Confidence::High,
+        Severity::Warning,
+        redundant_prefix_index,
+    ),
+    rule(
+        "TRUSS-IDX-004",
+        Category::Index,
+        Confidence::High,
+        Severity::Warning,
+        index_duplicating_primary_key,
+    ),
+    rule(
+        "TRUSS-IDX-005",
+        Category::Index,
+        Confidence::Heuristic,
+        Severity::Warning,
+        unindexed_soft_delete,
+    ),
+    rule(
+        "TRUSS-IDX-006",
+        Category::Index,
+        Confidence::Heuristic,
+        Severity::Warning,
+        missing_unique_constraint,
+    ),
+    rule(
+        "TRUSS-TYP-001",
+        Category::Type,
+        Confidence::Heuristic,
+        Severity::Error,
+        money_as_float,
+    ),
+    rule(
+        "TRUSS-TYP-002",
+        Category::Type,
+        Confidence::Heuristic,
+        Severity::Warning,
+        boolean_as_string,
+    ),
+    rule(
+        "TRUSS-TYP-009",
+        Category::Type,
+        Confidence::Heuristic,
+        Severity::Warning,
+        uuid_as_varchar,
+    ),
 ];
 
 const fn rule(
@@ -724,16 +826,14 @@ fn table_the_name_names<'a>(base: &str, table_names: &[&'a str], referenced: &st
 
 fn foreign_key_without_index(rule: &Rule, snapshot: &Snapshot) -> Vec<Finding> {
     let auto_indexed = matches!(snapshot.driver, "mysql" | "mariadb");
-    let severity = if auto_indexed {
-        Severity::Info
-    } else {
-        Severity::Error
-    };
+    let severity = if auto_indexed { Severity::Info } else { Severity::Error };
     let mut findings = Vec::new();
 
     for table in snapshot.tables {
         for key in &table.foreign_keys {
-            let leads = |columns: &[String]| columns.len() >= key.columns.len() && columns[..key.columns.len()] == key.columns[..];
+            let leads = |columns: &[String]| {
+                columns.len() >= key.columns.len() && columns[..key.columns.len()] == key.columns[..]
+            };
 
             if leads(&table.primary_key) || table.indexes.iter().any(|index| leads(&index.columns)) {
                 continue;
@@ -960,7 +1060,8 @@ fn boolean_as_string(rule: &Rule, snapshot: &Snapshot) -> Vec<Finding> {
             let name = column.name.to_lowercase();
             let kind = column.kind.to_lowercase();
 
-            if !(name.starts_with("is_") || name.starts_with("has_")) || !(kind.contains("char") || kind.contains("text"))
+            if !(name.starts_with("is_") || name.starts_with("has_"))
+                || !(kind.contains("char") || kind.contains("text"))
             {
                 continue;
             }
@@ -1141,7 +1242,10 @@ mod tests {
     fn the_doctor_finds_the_problems_of_the_structure() {
         let report = diagnose(&shop(), "pgsql", "shop");
 
-        assert_eq!(codes(&report, "categories"), [("TRUSS-IDX-006", Some("slug".to_owned()))]);
+        assert_eq!(
+            codes(&report, "categories"),
+            [("TRUSS-IDX-006", Some("slug".to_owned()))]
+        );
         assert_eq!(
             codes(&report, "logs"),
             [("TRUSS-INT-001", None), ("TRUSS-TYP-002", Some("is_read".to_owned()))]
@@ -1173,7 +1277,11 @@ mod tests {
             }
         );
 
-        let implicit = report.findings.iter().find(|finding| finding.code == IMPLICIT_RELATION).unwrap();
+        let implicit = report
+            .findings
+            .iter()
+            .find(|finding| finding.code == IMPLICIT_RELATION)
+            .unwrap();
 
         assert_eq!(
             implicit.references,
@@ -1189,7 +1297,11 @@ mod tests {
     #[test]
     fn mysql_indexes_its_foreign_keys_itself() {
         let report = diagnose(&shop(), "mysql", "shop");
-        let unindexed = report.findings.iter().find(|finding| finding.code == "TRUSS-IDX-001").unwrap();
+        let unindexed = report
+            .findings
+            .iter()
+            .find(|finding| finding.code == "TRUSS-IDX-001")
+            .unwrap();
 
         assert_eq!(unindexed.severity, Severity::Info);
     }

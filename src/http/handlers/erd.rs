@@ -56,7 +56,13 @@ pub async fn index(
 
                 (tables, schema, out_of_reach, driver, None)
             }
-            Err(error) => (Vec::new(), Vec::new(), Vec::new(), config.driver_id.id(), Some(error.to_string())),
+            Err(error) => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                config.driver_id.id(),
+                Some(error.to_string()),
+            ),
         };
     let layout = layout::read(&workspace, &out_of_reach).await;
     let diagnosed = schema.clone();

@@ -113,9 +113,11 @@ static TYPE_NEEDS_QUOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[\s,"
 static STRING_LITERAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)^'((?:[^']|'')*)'(?:::[a-z_][\w ."\[\]]*)?$"#).expect("the pattern is valid"));
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d+(\.\d+)?$").expect("the pattern is valid"));
-static KEYWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(true|false|null)$").expect("the pattern is valid"));
+static KEYWORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(true|false|null)$").expect("the pattern is valid"));
 static LINE_BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*").expect("the pattern is valid"));
-static CURRENT_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^current_timestamp").expect("the pattern is valid"));
+static CURRENT_TIMESTAMP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^current_timestamp").expect("the pattern is valid"));
 
 fn dbml(tables: &[SchemaTable]) -> String {
     let blocks = tables.iter().map(dbml_table);
@@ -287,13 +289,22 @@ fn markdown_table(table: &SchemaTable) -> String {
 
     if let Some(annotation) = &table.annotation {
         lines.push(String::new());
-        lines.push(format!("> {}", annotation.split_whitespace().collect::<Vec<_>>().join(" ")));
+        lines.push(format!(
+            "> {}",
+            annotation.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
     }
 
     lines.extend([
         String::new(),
-        format!("| Column | Type | Null | Default | Key |{}", if described { " Description |" } else { "" }),
-        format!("| --- | --- | --- | --- | --- |{}", if described { " --- |" } else { "" }),
+        format!(
+            "| Column | Type | Null | Default | Key |{}",
+            if described { " Description |" } else { "" }
+        ),
+        format!(
+            "| --- | --- | --- | --- | --- |{}",
+            if described { " --- |" } else { "" }
+        ),
     ]);
 
     for column in &table.columns {
@@ -315,7 +326,10 @@ fn markdown_table(table: &SchemaTable) -> String {
         );
 
         if described {
-            row.push_str(&format!(" {} |", cell(column.annotation.as_deref().unwrap_or_default())));
+            row.push_str(&format!(
+                " {} |",
+                cell(column.annotation.as_deref().unwrap_or_default())
+            ));
         }
 
         lines.push(row);
@@ -386,34 +400,44 @@ const SPACE: &str = r"\t\n\x{0B}\f\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2
 const ATTRIBUTE_CLASS: &str = r"A-Za-z0-9\-_\[\]().,*\x{B5}\x{C0}-\x{10FFFF}";
 const ATTRIBUTE_START: &str = r"*A-Za-z_\x{B5}\x{C0}-\x{10FFFF}";
 
-static STARTS_WITH_SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^[{SPACE}]")).expect("the pattern is valid"));
+static STARTS_WITH_SPACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^[{SPACE}]")).expect("the pattern is valid"));
 static SAFE_ATTRIBUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("^[{ATTRIBUTE_START}][{ATTRIBUTE_CLASS}]*$")).expect("the pattern is valid"));
-static GENERIC_TYPE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"^[^{SPACE}]*~[^\n\r\x{{2028}}\x{{2029}}]*~[^{SPACE}]*$")).unwrap()
-});
+static GENERIC_TYPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^[^{SPACE}]*~[^\n\r\x{{2028}}\x{{2029}}]*~[^{SPACE}]*$")).unwrap());
 static ATTRIBUTE_UNSAFE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("[^{ATTRIBUTE_CLASS}]|[{SPACE}]")).expect("the pattern is valid"));
-static ATTRIBUTE_FIRST: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^[{ATTRIBUTE_START}]")).expect("the pattern is valid"));
+static ATTRIBUTE_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^[{ATTRIBUTE_START}]")).expect("the pattern is valid"));
 static SAFE_TABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[^\x00-\x7F]|[A-Za-z0-9_\-*.])+$").expect("the pattern is valid"));
 static DIRECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("direction[{SPACE}]+(?:tb|bt|rl|lr)")).expect("the pattern is valid"));
-static WHOLE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+(?:\.[0-9]+)?$").expect("the pattern is valid"));
-static TABLE_UNSAFE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"[^A-Za-z0-9_\-*.\x{{80}}-\x{{10FFFF}}]|[{SPACE}]")).expect("the pattern is valid"));
+static WHOLE_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]+(?:\.[0-9]+)?$").expect("the pattern is valid"));
+static TABLE_UNSAFE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"[^A-Za-z0-9_\-*.\x{{80}}-\x{{10FFFF}}]|[{SPACE}]")).expect("the pattern is valid")
+});
 static NEW_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\r\n]+").expect("the pattern is valid"));
-static DIRECTION_I: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("(?i)(d)(i)(rection[{SPACE}]+(?:TB|BT|RL|LR))")).expect("the pattern is valid"));
-static ENUM_OR_SET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^\s*(enum|set)\b").expect("the pattern is valid"));
-static NOT_ALPHANUMERIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9]+").expect("the pattern is valid"));
+static DIRECTION_I: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("(?i)(d)(i)(rection[{SPACE}]+(?:TB|BT|RL|LR))")).expect("the pattern is valid")
+});
+static ENUM_OR_SET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i-u)^\s*(enum|set)\b").expect("the pattern is valid"));
+static NOT_ALPHANUMERIC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[^A-Za-z0-9]+").expect("the pattern is valid"));
 
 fn mermaid(tables: &[SchemaTable]) -> String {
     let names: Vec<&str> = tables.iter().map(|table| table.name.as_str()).collect();
     let ids = table_ids(&names);
     let mut lines = vec!["erDiagram".to_owned()];
 
-    lines.extend(tables.iter().map(|table| entity_block(table, &ids[table.name.as_str()])));
+    lines.extend(
+        tables
+            .iter()
+            .map(|table| entity_block(table, &ids[table.name.as_str()])),
+    );
 
     // A relationship is written only when both of its tables are: an export never draws a table it lacks.
     for table in tables {
@@ -680,7 +704,12 @@ mod tests {
                 name: "customers".to_owned(),
                 columns: vec![
                     column("id", "integer", false, None),
-                    column("name", "character varying(80)", false, Some("'Ada''s'::character varying")),
+                    column(
+                        "name",
+                        "character varying(80)",
+                        false,
+                        Some("'Ada''s'::character varying"),
+                    ),
                     column("created_at", "timestamp", true, Some("CURRENT_TIMESTAMP")),
                 ],
                 primary_key: vec!["id".to_owned()],
@@ -732,7 +761,9 @@ mod tests {
         assert!(text.starts_with("# Data dictionary\n\n## customers\n\n| Column | Type | Null | Default | Key |\n"));
         assert!(text.contains("| id | integer | no |  | PK |\n"));
         assert!(text.contains("Indexes: customers_name_unique (name) UNIQUE\n"));
-        assert!(text.ends_with("Foreign keys: customer_id -> customers.id (on delete: cascade, on update: no action)\n"));
+        assert!(
+            text.ends_with("Foreign keys: customer_id -> customers.id (on delete: cascade, on update: no action)\n")
+        );
     }
 
     #[test]

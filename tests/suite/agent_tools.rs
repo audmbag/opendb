@@ -178,7 +178,10 @@ async fn the_diagram_tool_names_the_tables_it_shows_but_those_hidden_from_the_ag
 
     let missing: Value = serde_json::from_str(
         &tools
-            .call("ShowSchemaDiagram", &json!({ "focusedTable": { "tableName": "orders" } }))
+            .call(
+                "ShowSchemaDiagram",
+                &json!({ "focusedTable": { "tableName": "orders" } }),
+            )
             .await,
     )?;
     assert_eq!(missing["success"], false);

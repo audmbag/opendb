@@ -70,8 +70,20 @@ async fn the_usage_of_a_period_is_summed_by_provider_feature_and_day(app: Applic
     FakeModel::start(Script::default()).await.provider().await?;
     let user = User::factory().root().create().await?;
 
-    record(Call { tokens: (100, 20), cache_read: 40, duration: 1000, ..Call::default() }).await?;
-    record(Call { tokens: (200, 30), duration: 3000, at: "2026-06-14T08:00:00Z", ..Call::default() }).await?;
+    record(Call {
+        tokens: (100, 20),
+        cache_read: 40,
+        duration: 1000,
+        ..Call::default()
+    })
+    .await?;
+    record(Call {
+        tokens: (200, 30),
+        duration: 3000,
+        at: "2026-06-14T08:00:00Z",
+        ..Call::default()
+    })
+    .await?;
     record(Call {
         model: "other-model",
         feature: AiFeature::QueryWriter,
@@ -94,12 +106,27 @@ async fn the_usage_of_a_period_is_summed_by_provider_feature_and_day(app: Applic
     })
     .await?;
     // The period before, then a call older still.
-    record(Call { run: "run-4", tokens: (1000, 0), at: "2026-06-05T10:00:00Z", ..Call::default() }).await?;
-    record(Call { run: "run-5", tokens: (5000, 0), at: "2026-05-01T10:00:00Z", ..Call::default() }).await?;
+    record(Call {
+        run: "run-4",
+        tokens: (1000, 0),
+        at: "2026-06-05T10:00:00Z",
+        ..Call::default()
+    })
+    .await?;
+    record(Call {
+        run: "run-5",
+        tokens: (5000, 0),
+        at: "2026-05-01T10:00:00Z",
+        ..Call::default()
+    })
+    .await?;
 
     let data = statistics(&app, &user, "7").await;
 
-    assert_eq!(data["period"], json!({ "days": 7, "from": "2026-06-09", "to": "2026-06-15" }));
+    assert_eq!(
+        data["period"],
+        json!({ "days": 7, "from": "2026-06-09", "to": "2026-06-15" })
+    );
     assert_eq!(
         data["totals"],
         json!({
@@ -137,32 +164,61 @@ async fn the_usage_of_a_period_is_summed_by_provider_feature_and_day(app: Applic
     assert_eq!(data["timeline"]["bucket"], "day");
     let points = data["timeline"]["points"].as_array().cloned().unwrap_or_default();
     assert_eq!(points.len(), 7);
-    assert_eq!(points[0], json!({ "date": "2026-06-09", "total": 15, "providers": { "fake": 15 } }));
+    assert_eq!(
+        points[0],
+        json!({ "date": "2026-06-09", "total": 15, "providers": { "fake": 15 } })
+    );
     assert_eq!(points[1], json!({ "date": "2026-06-10", "total": 0, "providers": {} }));
-    assert_eq!(points[3], json!({ "date": "2026-06-12", "total": 50, "providers": { "gone": 50 } }));
-    assert_eq!(points[6], json!({ "date": "2026-06-15", "total": 120, "providers": { "fake": 120 } }));
+    assert_eq!(
+        points[3],
+        json!({ "date": "2026-06-12", "total": 50, "providers": { "gone": 50 } })
+    );
+    assert_eq!(
+        points[6],
+        json!({ "date": "2026-06-15", "total": 120, "providers": { "fake": 120 } })
+    );
 
     Ok(())
 }
 
 #[laravel::test]
-async fn the_whole_history_starts_at_the_first_call_and_shows_months_when_long(app: Application) -> laravel::Result<()> {
+async fn the_whole_history_starts_at_the_first_call_and_shows_months_when_long(
+    app: Application,
+) -> laravel::Result<()> {
     app.travel_to("2026-06-15T12:00:00Z".parse::<Timestamp>()?);
     let user = User::factory().root().create().await?;
 
-    record(Call { tokens: (5000, 0), at: "2025-11-20T10:00:00Z", ..Call::default() }).await?;
-    record(Call { tokens: (100, 20), ..Call::default() }).await?;
+    record(Call {
+        tokens: (5000, 0),
+        at: "2025-11-20T10:00:00Z",
+        ..Call::default()
+    })
+    .await?;
+    record(Call {
+        tokens: (100, 20),
+        ..Call::default()
+    })
+    .await?;
 
     let data = statistics(&app, &user, "all").await;
 
-    assert_eq!(data["period"], json!({ "days": null, "from": "2025-11-20", "to": "2026-06-15" }));
+    assert_eq!(
+        data["period"],
+        json!({ "days": null, "from": "2025-11-20", "to": "2026-06-15" })
+    );
     assert_eq!(data["previous"], Value::Null);
     assert_eq!(data["totals"]["input_tokens"], 5100);
     assert_eq!(data["timeline"]["bucket"], "month");
     let points = data["timeline"]["points"].as_array().cloned().unwrap_or_default();
     assert_eq!(points.len(), 8);
-    assert_eq!(points[0], json!({ "date": "2025-11", "total": 5000, "providers": { "fake": 5000 } }));
-    assert_eq!(points[7], json!({ "date": "2026-06", "total": 120, "providers": { "fake": 120 } }));
+    assert_eq!(
+        points[0],
+        json!({ "date": "2025-11", "total": 5000, "providers": { "fake": 5000 } })
+    );
+    assert_eq!(
+        points[7],
+        json!({ "date": "2026-06", "total": 120, "providers": { "fake": 120 } })
+    );
 
     // An unknown period is the last 30 days; nothing used is an empty summary.
     let data = statistics(&app, &user, "12").await;
@@ -266,9 +322,16 @@ async fn only_who_manages_the_models_sees_their_usage(app: Application) -> larav
 
     app.get("/settings/usage").acting_as(&user).await.assert_forbidden();
 
-    privileges::grant(None, &Grantee::User(user.clone()), &[Privilege::ManageProviders], None, None, false)
-        .await
-        .map_err(|error| laravel::Error::msg(format!("{error:?}")))?;
+    privileges::grant(
+        None,
+        &Grantee::User(user.clone()),
+        &[Privilege::ManageProviders],
+        None,
+        None,
+        false,
+    )
+    .await
+    .map_err(|error| laravel::Error::msg(format!("{error:?}")))?;
 
     app.get("/settings/usage").acting_as(&user).await.assert_ok();
 
