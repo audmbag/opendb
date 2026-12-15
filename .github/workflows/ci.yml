@@ -16,6 +16,42 @@ jobs:
     rust:
         name: Rust
         runs-on: ubuntu-latest
+        # The database servers of the tests, as they run on a developer's machine: the tests that read, write or clone
+        # every engine reach them on these ports, with the password `secret`.
+        services:
+            mysql:
+                image: mysql:8.0
+                env:
+                    MYSQL_ROOT_PASSWORD: secret
+                ports:
+                    - 53306:3306
+                options: >-
+                    --health-cmd "mysqladmin ping -h 127.0.0.1 -psecret"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+            mariadb:
+                image: mariadb:12
+                env:
+                    MARIADB_ROOT_PASSWORD: secret
+                ports:
+                    - 53307:3306
+                options: >-
+                    --health-cmd "healthcheck.sh --connect --innodb_initialized"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+            postgres:
+                image: postgres:16
+                env:
+                    POSTGRES_PASSWORD: secret
+                ports:
+                    - 55432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
@@ -41,7 +77,7 @@ jobs:
               run: cargo clippy --all-targets -- -D warnings
 
             - name: Test
-              run: cargo test
+              run: cargo test -- --include-ignored
 
     frontend:
         name: Frontend
