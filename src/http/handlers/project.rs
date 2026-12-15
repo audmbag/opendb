@@ -246,13 +246,20 @@ pub async fn check_info(input: &ProjectInfo, except: Option<Ulid>) -> laravel::R
 /// Delete the project and its connection, once its name is typed again: its folder stays on the disk. The list of the
 /// projects opens, from it or from the settings of the deleted project.
 pub async fn destroy(project: Project, input: Valid<ProjectDeletion>) -> laravel::Result<Redirect> {
+    delete_project(project, &input).await?;
+
+    Ok(redirect!(crate::http::handlers::home::show))
+}
+
+/// Delete the project and its connection once its name is typed again; its folder stays on the disk.
+pub async fn delete_project(project: Project, input: &ProjectDeletion) -> laravel::Result<()> {
     if input.name != project.name {
         invalid!(name => "requests.project_deletion.in");
     }
 
     project.delete().await?;
 
-    Ok(redirect!(crate::http::handlers::home::show))
+    Ok(())
 }
 
 /// Open the folder of the project in the file explorer of the system, on the machine opendb runs on.

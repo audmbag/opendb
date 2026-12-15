@@ -193,3 +193,101 @@ async fn the_tables_kept_from_the_agent_are_saved(app: Application) -> laravel::
 
     Ok(())
 }
+
+/// A text of the console, in the language of the system.
+fn text(key: &str, replacements: &[(&str, &str)]) -> String {
+    app::lang::Locale::of_system().message(key, replacements)
+}
+
+#[laravel::test]
+async fn a_project_is_set_up_and_deleted_from_the_terminal(app: Application) -> laravel::Result<()> {
+    use app::models::MemoryEntry;
+
+    let user = User::factory().root().create().await?;
+    let config = project_behind_ssh().await?;
+    let project = Project::query().find_or_fail(config.project_id).await?;
+    let menu = text("projects.settings.description", &[("project", &project.name)]);
+    let database = std::env::temp_dir().join(format!("console-settings-{}.sqlite", project.id));
+
+    std::fs::write(&database, b"")?;
+
+    app.command_args(["project:settings", &project.key(), "--name", &user.name])
+        .expects_password(text("login.password", &[]), "password")
+        // A folder that does not exist is refused, as on the page.
+        .expects_choice(&menu, String::from("info"))
+        .expects_question(text("projects.form.name", &[]), &project.name)
+        .expects_question(text("projects.form.description", &[]), "Les ventes")
+        .expects_question(text("console.project_settings.path", &[]), "/missing/folder")
+        .expects_choice(&menu, String::from("connection"))
+        .expects_confirmation(text("projects.settings.database.change_title", &[]), true)
+        .expects_choice(text("console.project_settings.connection.driver", &[]), Driver::Sqlite)
+        .expects_question(
+            text("console.project_settings.connection.sqlite_file", &[]),
+            database.to_string_lossy(),
+        )
+        .expects_confirmation(text("projects.form.create_database", &[]), false)
+        .expects_choice(&menu, String::from("read_only"))
+        .expects_choice(&menu, String::from("memory"))
+        .expects_choice(text("projects.settings.memory.title", &[]), String::from("add"))
+        .expects_question(
+            text("console.project_settings.memory.note", &[]),
+            "Les montants sont en centimes.",
+        )
+        .expects_choice(text("projects.settings.memory.title", &[]), String::from("back"))
+        // The name must be typed again to delete the project.
+        .expects_choice(&menu, String::from("deletion"))
+        .expects_question(text("projects.delete.name_label", &[]), "another")
+        .expects_choice(&menu, String::from("deletion"))
+        .expects_question(text("projects.delete.name_label", &[]), &project.name)
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&text("requests.writable_directory", &[]))
+        .assert_error_output_contains(&text("projects.settings.database.saved", &[]))
+        .assert_error_output_contains(&text("projects.read_only.enabled", &[]))
+        .assert_error_output_contains(&text("projects.messages.memory_saved", &[]))
+        .assert_error_output_contains(&text("requests.project_deletion.in", &[]))
+        .assert_error_output_contains(&text("projects.deleted", &[("project", &project.name)]));
+
+    assert!(Project::find(project.id).await?.is_none());
+    assert!(MemoryEntry::notes(project.id).await?.is_empty());
+
+    std::fs::remove_file(database)?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_archived_conversation_is_restored_from_the_terminal(app: Application) -> laravel::Result<()> {
+    use app::models::Conversation;
+
+    let user = User::factory().root().create().await?;
+    let config = DriverConfig::factory().create().await?;
+    let project = Project::query().find_or_fail(config.project_id).await?;
+    let conversation = create!(Conversation {
+        user_id: user.id,
+        project_id: project.id,
+        title: "Ventes de mars",
+        is_archived: true,
+    })
+    .await?;
+    let menu = text("projects.settings.description", &[("project", &project.name)]);
+    let archives = text("projects.settings.nav.archives", &[]);
+
+    app.command_args(["project:settings", &project.name, "--name", &user.name])
+        .expects_password(text("login.password", &[]), "password")
+        .expects_choice(&menu, String::from("archives"))
+        .expects_choice(&archives, String::from("restore"))
+        .expects_choice(
+            text("console.project_settings.archives.restore", &[]),
+            conversation.id.to_string(),
+        )
+        .expects_choice(&archives, String::from("back"))
+        .expects_choice(&menu, String::from("back"))
+        .await
+        .assert_successful()
+        .assert_output_contains("Ventes de mars");
+
+    assert!(!Conversation::find_or_fail(conversation.id).await?.is_archived);
+
+    Ok(())
+}

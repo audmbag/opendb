@@ -17,7 +17,7 @@ use crate::models::Project;
 use crate::ssh::{SshSettings, TunnelError, Tunnels};
 
 /// The database systems a project may connect to, with how the pages show them.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "lowercase")]
 pub enum Driver {
     Mysql,

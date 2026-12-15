@@ -38,6 +38,16 @@ pub struct MemoryInput {
 
 /// Put the entries the user left in place of the memory.
 pub async fn update(project: Project, Valid(input): Valid<MemoryInput>) -> laravel::Result<Json<Value>> {
+    save(&project, input).await?;
+
+    Ok(Json(json!({
+        "data": MemoryEntry::notes(project.id).await?,
+        "message": "projects.messages.memory_saved",
+    })))
+}
+
+/// Keep the entries of the input in place of the memory of the project.
+pub async fn save(project: &Project, input: MemoryInput) -> laravel::Result<()> {
     let notes: Vec<(Option<String>, String)> = input
         .entries
         .into_iter()
@@ -52,8 +62,5 @@ pub async fn update(project: Project, Valid(input): Valid<MemoryInput>) -> larav
         Err(MemoryFailure::Database(error)) => return Err(error),
     }
 
-    Ok(Json(json!({
-        "data": MemoryEntry::notes(project.id).await?,
-        "message": "projects.messages.memory_saved",
-    })))
+    Ok(())
 }

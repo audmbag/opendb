@@ -6,6 +6,7 @@ mod mcp;
 mod menu;
 mod models;
 mod privileges;
+mod project_settings;
 mod roles;
 mod settings;
 mod users;
