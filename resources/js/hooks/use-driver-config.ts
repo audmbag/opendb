@@ -18,6 +18,8 @@ export type ConnectionTestResult = {
     willCreateDatabase?: boolean;
     /** The fingerprint of an SSH server met for the first time, for the user to trust it or not. */
     hostKey?: string;
+    /** The server that key belongs to: the SSH server, or one of the jump hosts on the way to it. */
+    hostKeyServer?: string;
 };
 
 const purgeConfig = (driverConfig: DriverConfig): Omit<DriverConfig, 'id'> & { id?: number } => {

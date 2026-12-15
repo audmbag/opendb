@@ -194,9 +194,9 @@ pub struct ConnectionSettings {
 /// Why the database could not be reached.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectionError {
-    /// The SSH server is met for the first time: the user may trust its key, by its fingerprint.
-    #[error("The authenticity of the SSH server can't be established: its key fingerprint is {fingerprint}.")]
-    UnknownHostKey { fingerprint: String },
+    /// A server of the way to the database is met for the first time: the user may trust its key, by its fingerprint.
+    #[error("The authenticity of the SSH server {server} can't be established: its key fingerprint is {fingerprint}.")]
+    UnknownHostKey { server: String, fingerprint: String },
     /// The reason the database, the SSH server or the network gave, shown as is.
     #[error("{0}")]
     Failed(String),
@@ -205,7 +205,7 @@ pub enum ConnectionError {
 impl From<TunnelError> for ConnectionError {
     fn from(error: TunnelError) -> Self {
         match error {
-            TunnelError::UnknownHostKey { fingerprint } => Self::UnknownHostKey { fingerprint },
+            TunnelError::UnknownHostKey { server, fingerprint } => Self::UnknownHostKey { server, fingerprint },
             TunnelError::Failed(message) => Self::Failed(message),
         }
     }

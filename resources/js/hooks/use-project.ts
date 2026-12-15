@@ -178,12 +178,13 @@ const toSshPayload = (ssh: SSHConfigFormData): SSHConfiguration => ({
 });
 
 /**
- * Asks the user whether to trust an SSH server met for the first time, by the fingerprint of its key.
+ * Asks the user whether to trust an SSH server met for the first time, by the fingerprint of its key. Through jump
+ * hosts, each server met for the first time is asked for in turn.
  */
-const trustHostKey = (fingerprint: string) =>
+const trustHostKey = (fingerprint: string, server = '') =>
     AlertDialog.call({
         title: trans('projects.form.ssh_trust_title'),
-        description: trans('projects.form.ssh_trust_description', { fingerprint }),
+        description: trans('projects.form.ssh_trust_description', { fingerprint, server }),
         confirmText: trans('projects.form.ssh_trust'),
         icon: ShieldQuestionIcon,
     });
@@ -371,6 +372,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
         if (savedProject) {
             const send = async (trustedKey?: string): Promise<{ message: string } | undefined> => {
                 let hostKey: string | undefined;
+                let hostKeyServer: string | undefined;
 
                 optimistic(() => withTrustedKey(formData, trustedKey));
 
@@ -380,6 +382,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
                     onError: (errors) => {
                         if (errors.hostKey) {
                             hostKey = errors.hostKey;
+                            hostKeyServer = errors.hostKeyServer;
                         } else if (errors.connectionFailed) {
                             setTestConnectionState({
                                 success: false,
@@ -392,7 +395,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
                     },
                 }).catch(() => undefined);
 
-                if (hostKey && !trustedKey && (await trustHostKey(hostKey))) {
+                if (hostKey && hostKey !== trustedKey && (await trustHostKey(hostKey, hostKeyServer))) {
                     return send(hostKey);
                 }
 
@@ -421,6 +424,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
 
         const send = async (trustedKey?: string): Promise<{ driverConfig: DriverConfig } | undefined> => {
             let hostKey: string | undefined;
+            let hostKeyServer: string | undefined;
 
             optimistic(() => withTrustedKey(formData, trustedKey));
 
@@ -430,6 +434,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
                 onError: (errors) => {
                     if (errors.hostKey) {
                         hostKey = errors.hostKey;
+                        hostKeyServer = errors.hostKeyServer;
                     } else if (errors.connectionFailed) {
                         setTestConnectionState({
                             success: false,
@@ -442,7 +447,7 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
                 },
             }).catch(() => undefined);
 
-            if (hostKey && !trustedKey && (await trustHostKey(hostKey))) {
+            if (hostKey && hostKey !== trustedKey && (await trustHostKey(hostKey, hostKeyServer))) {
                 return send(hostKey);
             }
 
@@ -474,7 +479,11 @@ const useProjectDriverConfig = ({ onStart, onFinish, cloning = false, savedProje
                 () => onFinish?.(),
             );
 
-            if (result?.hostKey && !trustedKey && (await trustHostKey(result.hostKey))) {
+            if (
+                result?.hostKey &&
+                result.hostKey !== trustedKey &&
+                (await trustHostKey(result.hostKey, result.hostKeyServer))
+            ) {
                 return run(result.hostKey);
             }
 

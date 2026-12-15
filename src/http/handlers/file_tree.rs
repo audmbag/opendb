@@ -1,11 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 
 use laravel::config::Section;
-use laravel::config::filesystems::LocalDisk;
 use laravel::http::Json;
 use laravel::prelude::*;
-use laravel::storage::{self, Disk};
-use laravel::stream::TryStreamExt;
 use serde::Serialize;
 
 use crate::config::files::Files;
@@ -45,15 +42,15 @@ pub struct FileNode {
 }
 
 /// The entries of one folder of the home folder, never outside of it: the picker reads a folder when it is opened.
-/// Links are left out, hidden entries too unless asked for, and a file picker only lists the files of the extensions
-/// it accepts.
+/// Links are followed, as the folder or file they lead to; hidden entries are left out unless asked for, and a file
+/// picker only lists the files of the extensions it accepts. A name that is not UTF-8 is left out too: no form could
+/// hold its path.
 pub async fn index(files: Section<Files>, Query(query): Query<FileTreeQuery>) -> laravel::Result<Json<FileNode>> {
     let root = files
         .root()
         .filter(|root| root.is_dir())
         .ok_or_else(|| laravel::abort(404))?;
     let explorer = Explorer {
-        disk: storage::build(LocalDisk::new(&root))?,
         root,
         only_folders: query.only_folders,
         show_hidden: query.show_hidden,
@@ -71,7 +68,11 @@ pub async fn index(files: Section<Files>, Query(query): Query<FileTreeQuery>) ->
         None => String::new(),
     };
 
-    if !relative.is_empty() && !explorer.disk.directory_exists(&relative).await? {
+    let is_folder = tokio::fs::metadata(explorer.absolute(&relative))
+        .await
+        .is_ok_and(|metadata| metadata.is_dir());
+
+    if !is_folder {
         return Err(laravel::abort(404));
     }
 
@@ -92,7 +93,6 @@ pub async fn index(files: Section<Files>, Query(query): Query<FileTreeQuery>) ->
 
 struct Explorer {
     root: PathBuf,
-    disk: Disk,
     only_folders: bool,
     show_hidden: bool,
     extensions: Vec<String>,
@@ -121,44 +121,46 @@ impl Explorer {
     }
 
     /// The folders first, then the files, each in natural order. The folders leading to `reveal` come with their
-    /// entries; a revealed folder that cannot be read is left closed.
+    /// entries; a revealed folder that cannot be read is left closed. An entry whose link leads nowhere is left out.
     async fn children(&self, relative: &str, reveal: Option<&Path>) -> laravel::Result<Vec<FileNode>> {
         let mut folders = Vec::new();
+        let mut files = Vec::new();
+        let mut entries = tokio::fs::read_dir(self.absolute(relative)).await?;
 
-        for entry in self.disk.directories(relative).try_collect::<Vec<_>>().await? {
-            let path = self.absolute(&entry);
-            let name = name_of(&path);
+        while let Some(entry) = entries.next_entry().await? {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
 
             if self.is_hidden(&name) {
                 continue;
             }
 
-            let children = match reveal {
-                Some(reveal) if reveal.starts_with(&path) => {
-                    Box::pin(self.children(&entry, Some(reveal))).await.unwrap_or_default()
-                }
-                _ => Vec::new(),
+            let Ok(metadata) = tokio::fs::metadata(entry.path()).await else {
+                continue;
             };
+            let entry = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
+            let path = self.absolute(&entry);
 
-            folders.push(FileNode {
-                id: path.to_string_lossy().into_owned(),
-                name,
-                kind: NodeType::Folder,
-                children: Some(children),
-            });
-        }
+            if metadata.is_dir() {
+                let children = match reveal {
+                    Some(reveal) if reveal.starts_with(&path) => {
+                        Box::pin(self.children(&entry, Some(reveal))).await.unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                };
 
-        let mut files = Vec::new();
-
-        if !self.only_folders {
-            for entry in self.disk.files(relative).try_collect::<Vec<_>>().await? {
-                let path = self.absolute(&entry);
-                let name = name_of(&path);
-
-                if self.is_hidden(&name) || !self.accepts(&path) {
-                    continue;
-                }
-
+                folders.push(FileNode {
+                    id: path.to_string_lossy().into_owned(),
+                    name,
+                    kind: NodeType::Folder,
+                    children: Some(children),
+                });
+            } else if metadata.is_file() && !self.only_folders && self.accepts(&path) {
                 files.push(FileNode {
                     id: path.to_string_lossy().into_owned(),
                     name,

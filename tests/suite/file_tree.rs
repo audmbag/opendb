@@ -128,3 +128,48 @@ async fn hidden_entries_are_shown_on_demand(app: Application) -> laravel::Result
 
     Ok(())
 }
+
+#[cfg(unix)]
+#[laravel::test(app = explorer)]
+async fn links_are_followed_and_names_that_are_not_utf8_left_out(app: Application) -> laravel::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let user = User::factory().create().await?;
+    let home = home();
+    let elsewhere = std::env::temp_dir().join(format!("opendb-elsewhere-{}", laravel::str::ulid()));
+
+    fs::create_dir_all(elsewhere.join("bases"))?;
+    fs::write(elsewhere.join("shop.sqlite"), b"")?;
+    symlink(&elsewhere, home.join("linked"))?;
+    symlink(elsewhere.join("shop.sqlite"), home.join("shop.sqlite"))?;
+    symlink(elsewhere.join("missing.sqlite"), home.join("broken.sqlite"))?;
+    fs::write(home.join(std::ffi::OsStr::from_bytes(b"caf\xe9.sqlite")), b"")?;
+
+    app.get("/helpers/file-tree?targetFileExtensions=sqlite")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "id": path(""),
+            "type": "folder",
+            "children": [
+                { "id": path("linked"), "name": "linked", "type": "folder", "children": [] },
+                { "id": path("projet2"), "name": "projet2", "type": "folder", "children": [] },
+                { "id": path("projet10"), "name": "projet10", "type": "folder", "children": [] },
+                { "id": path("base.SQLITE"), "name": "base.SQLITE", "type": "file" },
+                { "id": path("shop.sqlite"), "name": "shop.sqlite", "type": "file" },
+            ]
+        }))
+        .assert_json_count_at("children", 5);
+
+    app.get(format!("/helpers/file-tree?path={}", path("linked")))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("children.0.name", "bases")
+        .assert_json_path("children.1.name", "shop.sqlite")
+        .assert_json_count_at("children", 2);
+
+    Ok(())
+}

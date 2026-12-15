@@ -75,7 +75,9 @@ pub async fn update_database(
 
     match settings.test(&database, &tunnels).await {
         Ok(()) => {}
-        Err(ConnectionError::UnknownHostKey { fingerprint }) => invalid!(hostKey => fingerprint),
+        Err(ConnectionError::UnknownHostKey { server, fingerprint }) => {
+            invalid!(hostKey => fingerprint, hostKeyServer => server)
+        }
         Err(error) => invalid!(connectionFailed => error.to_string()),
     }
 

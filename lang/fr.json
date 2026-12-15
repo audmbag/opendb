@@ -1418,7 +1418,7 @@
     "projects.form.ssh_password_placeholder": "Le mot de passe de l'utilisateur SSH",
     "projects.form.ssh_port_placeholder": "Ex : 22",
     "projects.form.ssh_trust": "Faire confiance",
-    "projects.form.ssh_trust_description": "opendb ne connaît pas encore ce serveur. Vérifiez auprès de son administrateur que l'empreinte de sa clé est bien :fingerprint avant de lui faire confiance. opendb s'en souviendra ensuite.",
+    "projects.form.ssh_trust_description": "opendb ne connaît pas encore le serveur :server. Vérifiez auprès de son administrateur que l'empreinte de sa clé est bien :fingerprint avant de lui faire confiance. opendb s'en souviendra ensuite.",
     "projects.form.ssh_trust_title": "Première connexion à ce serveur SSH",
     "projects.form.ssh_user": "Utilisateur",
     "projects.form.ssh_user_placeholder": "Ex : user",

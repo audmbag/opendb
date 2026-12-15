@@ -244,6 +244,9 @@ pub struct ConnectionTestResult {
     /// The fingerprint of an SSH server met for the first time, for the user to trust it or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_key: Option<String>,
+    /// That server, by its host and port: a jump host may be the one met.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_key_server: Option<String>,
 }
 
 /// Reach the saved database of a project again: its secrets never leave the server, unlike opendb, which sent them to
@@ -275,6 +278,7 @@ pub async fn test_saved(
         },
         will_create_database: false,
         host_key: None,
+        host_key_server: None,
     }))
 }
 
@@ -296,6 +300,13 @@ pub async fn test_connection(
         false => (settings.test(&database, &tunnels).await, false),
     };
 
+    let (host_key, host_key_server) = match &tested {
+        Err(ConnectionError::UnknownHostKey { server, fingerprint }) => {
+            (Some(fingerprint.clone()), Some(server.clone()))
+        }
+        _ => (None, None),
+    };
+
     Ok(Json(ConnectionTestResult {
         success: tested.is_ok(),
         message: match &tested {
@@ -304,9 +315,7 @@ pub async fn test_connection(
         },
         connection: settings.connection_string(),
         will_create_database,
-        host_key: match tested {
-            Err(ConnectionError::UnknownHostKey { fingerprint }) => Some(fingerprint),
-            _ => None,
-        },
+        host_key,
+        host_key_server,
     }))
 }

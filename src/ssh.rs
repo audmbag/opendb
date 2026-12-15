@@ -1,8 +1,9 @@
 //! The tunnels to the databases reached through an SSH server: a local port forwarded to the database, each
-//! connection to it going through a channel of one SSH session.
+//! connection to it going through a channel of one SSH session. The server may be reached through jump hosts, as the
+//! `ProxyJump` of `~/.ssh/config` says.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,9 +13,11 @@ use laravel::container::singleton;
 use laravel::db;
 use laravel::prelude::*;
 use russh::client::{self, Handle};
+use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
-use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{self, Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -23,8 +26,15 @@ use crate::config::ssh::Ssh;
 /// How long a tunnel stays open once no connection goes through it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long the SSH server has to answer, so that an unreachable host fails quickly.
+/// How long each SSH server has to answer, so that an unreachable host fails quickly.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How many jump hosts the way to a server may go through, the jump hosts of the jump hosts included: a `ProxyJump`
+/// that leads back to itself ends there.
+const MAX_JUMPS: usize = 8;
+
+/// The key files `ssh` tries when the configuration names none, in its order.
+const DEFAULT_ID_FILES: [&str; 3] = ["id_rsa", "id_ecdsa", "id_ed25519"];
 
 /// How the tunnel signs in to the SSH server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
@@ -38,7 +48,7 @@ pub enum SshAuth {
 }
 
 /// The SSH server in front of a database, as its connection form saves it. The host may be an alias of
-/// `~/.ssh/config`, whose host name and `ProxyCommand` apply.
+/// `~/.ssh/config`, whose host name, `ProxyCommand` and `ProxyJump` apply.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, db::Json)]
 pub struct SshSettings {
     pub host: String,
@@ -64,9 +74,9 @@ impl SshSettings {
 /// Why a tunnel could not be opened.
 #[derive(Debug, thiserror::Error)]
 pub enum TunnelError {
-    /// The server is met for the first time: the user may trust its key, by its fingerprint.
-    #[error("The authenticity of the SSH server can't be established: its key fingerprint is {fingerprint}.")]
-    UnknownHostKey { fingerprint: String },
+    /// A server of the way is met for the first time: the user may trust its key, by its fingerprint.
+    #[error("The authenticity of the SSH server {server} can't be established: its key fingerprint is {fingerprint}.")]
+    UnknownHostKey { server: String, fingerprint: String },
     /// The reason the server or the network gave, shown as is.
     #[error("{0}")]
     Failed(String),
@@ -83,6 +93,8 @@ pub struct Tunnels {
     open: Arc<tokio::sync::Mutex<HashMap<TunnelKey, Arc<Tunnel>>>>,
     known_hosts: Option<PathBuf>,
     trusted_hosts: PathBuf,
+    config_file: Option<PathBuf>,
+    agent_socket: Option<PathBuf>,
 }
 
 #[singleton]
@@ -91,6 +103,8 @@ async fn tunnels(ssh: Section<Ssh>) -> laravel::Result<Tunnels> {
         open: Arc::default(),
         known_hosts: ssh.known_hosts(),
         trusted_hosts: ssh.trusted_hosts(),
+        config_file: ssh.config_file(),
+        agent_socket: ssh.agent_socket(),
     })
 }
 
@@ -98,7 +112,8 @@ type TunnelKey = (SshSettings, String, u16);
 
 impl Tunnels {
     /// The local port forwarded to `host:port` through the SSH server, opening the tunnel unless it is open already.
-    /// A server met for the first time is trusted only if the user accepted its key's fingerprint, `trusted_key`.
+    /// A server met for the first time, the SSH server or one of its jump hosts, is trusted only if the user accepted
+    /// its key's fingerprint, `trusted_key`.
     pub async fn forward(
         &self,
         ssh: &SshSettings,
@@ -115,14 +130,15 @@ impl Tunnels {
             return Ok(tunnel.port);
         }
 
-        let server = Server {
-            host: String::new(),
-            port: 0,
-            known_hosts: self.known_hosts.clone(),
-            trusted_hosts: self.trusted_hosts.clone(),
-            trusted_key: trusted_key.map(ToOwned::to_owned),
+        let way = Way {
+            form: ssh,
+            known_hosts: self.known_hosts.as_deref(),
+            trusted_hosts: &self.trusted_hosts,
+            trusted_key,
+            config_file: self.config_file.as_deref(),
+            agent_socket: self.agent_socket.as_deref(),
         };
-        let tunnel = Arc::new(Tunnel::open(ssh, server, host, port).await?);
+        let tunnel = Arc::new(Tunnel::open(&way, host, port).await?);
 
         open.insert(key.clone(), Arc::clone(&tunnel));
         tokio::spawn(close_when_idle(Arc::clone(&self.open), key, Arc::clone(&tunnel)));
@@ -160,6 +176,8 @@ async fn close_when_idle(
 struct Tunnel {
     port: u16,
     session: Arc<Handle<Server>>,
+    /// The sessions of the jump hosts the session goes through, from the last one: they end with it.
+    jumps: Vec<Handle<Server>>,
     activity: Arc<Activity>,
     listener: JoinHandle<()>,
 }
@@ -201,8 +219,9 @@ impl Drop for InUse {
 }
 
 impl Tunnel {
-    async fn open(ssh: &SshSettings, server: Server, host: &str, port: u16) -> Result<Self, TunnelError> {
-        let session = Arc::new(connect(ssh, server).await?);
+    async fn open(way: &Way<'_>, host: &str, port: u16) -> Result<Self, TunnelError> {
+        let (session, jumps) = way.connect().await?;
+        let session = Arc::new(session);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(TunnelError::failed)?;
         let local_port = listener.local_addr().map_err(TunnelError::failed)?.port();
         let activity = Arc::new(Activity {
@@ -245,6 +264,7 @@ impl Tunnel {
         Ok(Self {
             port: local_port,
             session,
+            jumps,
             activity,
             listener,
         })
@@ -252,103 +272,357 @@ impl Tunnel {
 
     async fn close(&self) {
         self.listener.abort();
-        let _ = self
-            .session
-            .disconnect(russh::Disconnect::ByApplication, "", "en")
-            .await;
+
+        for session in std::iter::once(self.session.as_ref()).chain(self.jumps.iter().rev()) {
+            let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        }
     }
 }
 
-/// Reach the SSH server with the settings of the form, over those of `~/.ssh/config` for the same host.
-async fn connect(ssh: &SshSettings, mut server: Server) -> Result<Handle<Server>, TunnelError> {
-    let mut config = russh_config::parse_home(&ssh.host).unwrap_or_else(|_| russh_config::Config::default(&ssh.host));
+/// A connection to an SSH server, whatever carries it: TCP, a `ProxyCommand`, or a channel of a jump host.
+trait Transport: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 
-    if let Some(port) = ssh.port {
-        config.host_config.port = Some(port);
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Transport for T {}
+
+/// One jump host of a `ProxyJump`: `[user@]host[:port]`, or the same as an `ssh://` address.
+#[derive(Debug, PartialEq, Eq)]
+struct Jump {
+    user: Option<String>,
+    host: String,
+    port: Option<u16>,
+}
+
+impl Jump {
+    /// The jump hosts of a `ProxyJump`, in their order.
+    fn list(proxy_jump: &str) -> Result<Vec<Self>, TunnelError> {
+        proxy_jump
+            .split(',')
+            .map(str::trim)
+            .filter(|jump| !jump.is_empty())
+            .map(|jump| {
+                Self::parse(jump).ok_or_else(|| TunnelError::Failed(format!("ProxyJump: invalid jump host {jump}")))
+            })
+            .collect()
     }
 
-    config.user = Some(ssh.user.clone());
-    server.host = config.host().to_owned();
-    server.port = config.port();
+    fn parse(jump: &str) -> Option<Self> {
+        let jump = jump.strip_prefix("ssh://").unwrap_or(jump);
+        let (user, address) = match jump.rsplit_once('@') {
+            Some((user, address)) => (Some(user.to_owned()).filter(|user| !user.is_empty()), address),
+            None => (None, jump),
+        };
+        let (host, port) = match address.strip_prefix('[') {
+            Some(bracketed) => {
+                let (host, rest) = bracketed.split_once(']')?;
 
-    let timed_out = || {
-        TunnelError::Failed(format!(
-            "ssh: connect to host {} port {}: Connection timed out",
-            config.host(),
-            config.port()
-        ))
-    };
+                (host, rest.strip_prefix(':'))
+            }
+            None if address.matches(':').count() == 1 => {
+                let (host, port) = address.split_once(':')?;
 
-    let mut session = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let stream = config.stream().await.map_err(TunnelError::failed)?;
+                (host, Some(port))
+            }
+            None => (address, None),
+        };
+        let port = match port {
+            Some(port) => Some(port.parse().ok()?),
+            None => None,
+        };
+
+        (!host.is_empty()).then(|| Self {
+            user,
+            host: host.to_owned(),
+            port,
+        })
+    }
+}
+
+/// What reaching the SSH server of a form needs: the user's SSH configuration and agent, and the servers trusted.
+struct Way<'a> {
+    form: &'a SshSettings,
+    known_hosts: Option<&'a Path>,
+    trusted_hosts: &'a Path,
+    trusted_key: Option<&'a str>,
+    config_file: Option<&'a Path>,
+    agent_socket: Option<&'a Path>,
+}
+
+impl Way<'_> {
+    /// The server of the form, signed in to as the form says, with the sessions of the jump hosts it goes through,
+    /// from the first one. The form has the last word on the port and the user, over `~/.ssh/config`.
+    async fn connect(&self) -> Result<(Handle<Server>, Vec<Handle<Server>>), TunnelError> {
+        let mut config = self.config(&self.form.host);
+
+        if let Some(port) = self.form.port {
+            config.host_config.port = Some(port);
+        }
+
+        config.user = Some(self.form.user.clone());
+
+        let mut jumps = Vec::new();
+        let transport = self.transport(&config, &mut jumps, 0).await?;
+        let mut session = self.handshake(&config, transport).await?;
+        let user = config.user();
+        let signed_in = match self.form.auth {
+            SshAuth::Password => session
+                .authenticate_password(&user, self.form.password.clone().unwrap_or_default())
+                .await
+                .map_err(TunnelError::failed)?
+                .success(),
+            SshAuth::Key => {
+                let id_file = self.form.id_file.as_deref().unwrap_or_default();
+                let key = keys::load_secret_key(id_file, self.form.passphrase.as_deref())
+                    .map_err(|error| TunnelError::Failed(format!("{id_file}: {error}")))?;
+
+                sign_in_with_key(&mut session, &user, key, Path::new(id_file)).await?
+            }
+            SshAuth::Agent => sign_in_with_agent(&mut session, &user, &mut self.agent().await?).await?,
+        };
+
+        if !signed_in {
+            return Err(permission_denied(&user, &config));
+        }
+
+        Ok((session, jumps))
+    }
+
+    /// The settings of `~/.ssh/config` for the host, none when it has no such file or cannot read it.
+    fn config(&self, host: &str) -> russh_config::Config {
+        self.config_file
+            .filter(|file| file.is_file())
+            .and_then(|file| russh_config::parse_path(file, host).ok())
+            .unwrap_or_else(|| russh_config::Config::default(host))
+    }
+
+    /// The way to the server: its `ProxyCommand`, else its jump hosts, else TCP. The sessions of the jump hosts are
+    /// added to `jumps`; `depth` counts those already gone through.
+    async fn transport(
+        &self,
+        config: &russh_config::Config,
+        jumps: &mut Vec<Handle<Server>>,
+        depth: usize,
+    ) -> Result<Box<dyn Transport>, TunnelError> {
+        let mut config = config.clone();
+        let is_none = |value: &String| value.eq_ignore_ascii_case("none");
+
+        config.host_config.proxy_command = config.host_config.proxy_command.filter(|command| !is_none(command));
+
+        let proxy_jump = match config.host_config.proxy_command {
+            Some(_) => None,
+            None => config.host_config.proxy_jump.clone().filter(|jump| !is_none(jump)),
+        };
+
+        let Some(proxy_jump) = proxy_jump else {
+            let stream = tokio::time::timeout(CONNECT_TIMEOUT, config.stream())
+                .await
+                .map_err(|_| timed_out(&config))?
+                .map_err(TunnelError::failed)?;
+
+            return Ok(Box::new(stream));
+        };
+
+        let hops = Jump::list(&proxy_jump)?;
+
+        if depth + hops.len() > MAX_JUMPS {
+            return Err(TunnelError::Failed(format!(
+                "ProxyJump: more than {MAX_JUMPS} jump hosts to reach {}",
+                config.host()
+            )));
+        }
+
+        let mut session: Option<Handle<Server>> = None;
+
+        for hop in &hops {
+            let hop_config = self.jump_config(hop);
+            let transport = match session.take() {
+                None => Box::pin(self.transport(&hop_config, jumps, depth + hops.len())).await?,
+                Some(previous) => {
+                    let channel = open_channel(&previous, &hop_config).await?;
+
+                    jumps.push(previous);
+                    channel
+                }
+            };
+
+            session = Some(self.sign_in_to_jump(&hop_config, transport).await?);
+        }
+
+        let last = session.ok_or_else(|| TunnelError::Failed("ProxyJump: no jump host".to_owned()))?;
+        let channel = open_channel(&last, &config).await?;
+
+        jumps.push(last);
+
+        Ok(channel)
+    }
+
+    /// The settings of a jump host: those of `~/.ssh/config` for its name, its user and port coming first.
+    fn jump_config(&self, jump: &Jump) -> russh_config::Config {
+        let mut config = self.config(&jump.host);
+
+        if let Some(port) = jump.port {
+            config.host_config.port = Some(port);
+        }
+
+        if jump.user.is_some() {
+            config.user.clone_from(&jump.user);
+        }
+
+        config
+    }
+
+    /// The SSH session, once the server proved it is a trusted one.
+    async fn handshake(
+        &self,
+        config: &russh_config::Config,
+        transport: Box<dyn Transport>,
+    ) -> Result<Handle<Server>, TunnelError> {
+        let server = Server {
+            host: config.host().to_owned(),
+            port: config.port(),
+            known_hosts: self.known_hosts.map(Path::to_path_buf),
+            trusted_hosts: self.trusted_hosts.to_path_buf(),
+            trusted_key: self.trusted_key.map(ToOwned::to_owned),
+        };
         let client_config = Arc::new(client::Config {
             nodelay: true,
             keepalive_interval: Some(Duration::from_secs(30)),
             ..Default::default()
         });
 
-        client::connect_stream(client_config, stream, server)
-            .await
-            .map_err(|error| match error {
-                ServerError::UnknownHostKey(fingerprint) => TunnelError::UnknownHostKey { fingerprint },
-                error => TunnelError::failed(error),
-            })
-    })
-    .await
-    .map_err(|_| timed_out())??;
-
-    let user = config.user();
-    let signed_in = match ssh.auth {
-        SshAuth::Password => session
-            .authenticate_password(&user, ssh.password.clone().unwrap_or_default())
-            .await
-            .map_err(TunnelError::failed)?
-            .success(),
-        SshAuth::Key => {
-            let id_file = ssh.id_file.as_deref().unwrap_or_default();
-            let key = keys::load_secret_key(id_file, ssh.passphrase.as_deref())
-                .map_err(|error| TunnelError::Failed(format!("{id_file}: {error}")))?;
-            let hash = session
-                .best_supported_rsa_hash()
-                .await
-                .map_err(TunnelError::failed)?
-                .flatten();
-
-            session
-                .authenticate_publickey(&user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
-                .map_err(TunnelError::failed)?
-                .success()
-        }
-        SshAuth::Agent => sign_in_with_agent(&mut session, &user).await?,
-    };
-
-    if !signed_in {
-        return Err(TunnelError::Failed(format!(
-            "{user}@{}: Permission denied.",
-            config.host()
-        )));
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            client::connect_stream(client_config, transport, server),
+        )
+        .await
+        .map_err(|_| timed_out(config))?
+        .map_err(|error| match error {
+            ServerError::UnknownHostKey { server, fingerprint } => TunnelError::UnknownHostKey { server, fingerprint },
+            error => TunnelError::failed(error),
+        })
     }
 
-    Ok(session)
+    /// Sign in to a jump host as `ssh` would without asking anything: with the keys of the agent, then the key files
+    /// `~/.ssh/config` gives it, or the usual ones of `~/.ssh`, each with its certificate. The key of the form, when
+    /// it has one, is tried last: the same key often opens both.
+    async fn sign_in_to_jump(
+        &self,
+        config: &russh_config::Config,
+        transport: Box<dyn Transport>,
+    ) -> Result<Handle<Server>, TunnelError> {
+        let mut session = self.handshake(config, transport).await?;
+        let user = config.user();
+
+        if let Ok(mut agent) = self.agent().await
+            && sign_in_with_agent(&mut session, &user, &mut agent)
+                .await
+                .unwrap_or(false)
+        {
+            return Ok(session);
+        }
+
+        let id_files = config.host_config.identity_file.clone().unwrap_or_else(|| {
+            std::env::home_dir()
+                .map(|home| {
+                    DEFAULT_ID_FILES
+                        .iter()
+                        .map(|name| home.join(".ssh").join(name))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        let keys = id_files
+            .into_iter()
+            .filter_map(|id_file| Some((keys::load_secret_key(&id_file, None).ok()?, id_file)))
+            .chain(
+                self.form
+                    .id_file
+                    .as_deref()
+                    .filter(|_| self.form.auth == SshAuth::Key)
+                    .and_then(|id_file| {
+                        let key = keys::load_secret_key(id_file, self.form.passphrase.as_deref()).ok()?;
+
+                        Some((key, PathBuf::from(id_file)))
+                    }),
+            );
+
+        for (key, id_file) in keys {
+            if sign_in_with_key(&mut session, &user, key, &id_file).await? {
+                return Ok(session);
+            }
+        }
+
+        Err(permission_denied(&user, config))
+    }
+
+    #[cfg(unix)]
+    async fn agent(
+        &self,
+    ) -> Result<AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>, TunnelError> {
+        let socket = self
+            .agent_socket
+            .ok_or_else(|| TunnelError::Failed("SSH agent: SSH_AUTH_SOCK is not set".to_owned()))?;
+
+        AgentClient::connect_uds(socket)
+            .await
+            .map(AgentClient::dynamic)
+            .map_err(|error| TunnelError::Failed(format!("SSH agent: {error}")))
+    }
+
+    /// The agent of OpenSSH for Windows, or else Pageant.
+    #[cfg(windows)]
+    async fn agent(
+        &self,
+    ) -> Result<AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>, TunnelError> {
+        match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+            Ok(agent) => Ok(agent.dynamic()),
+            Err(_) => AgentClient::connect_pageant()
+                .await
+                .map(AgentClient::dynamic)
+                .map_err(|error| TunnelError::Failed(format!("SSH agent: {error}"))),
+        }
+    }
 }
 
-/// Try each key of the SSH agent in turn, as `ssh` does.
-async fn sign_in_with_agent(session: &mut Handle<Server>, user: &str) -> Result<bool, TunnelError> {
-    let mut agent = agent().await?;
-    let identities = agent.request_identities().await.map_err(TunnelError::failed)?;
-    let hash = session
-        .best_supported_rsa_hash()
-        .await
-        .map_err(TunnelError::failed)?
-        .flatten();
+/// A channel of the session to the next server, as the transport of its own session.
+async fn open_channel(
+    session: &Handle<Server>,
+    next: &russh_config::Config,
+) -> Result<Box<dyn Transport>, TunnelError> {
+    let channel = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        session.channel_open_direct_tcpip(next.host(), u32::from(next.port()), "127.0.0.1", 0),
+    )
+    .await
+    .map_err(|_| timed_out(next))?
+    .map_err(|error| TunnelError::Failed(format!("channel to {} port {}: {error}", next.host(), next.port())))?;
 
-    for identity in identities {
-        let keys::agent::AgentIdentity::PublicKey { key, .. } = identity else {
-            continue;
-        };
+    Ok(Box::new(channel.into_stream()))
+}
+
+fn timed_out(config: &russh_config::Config) -> TunnelError {
+    TunnelError::Failed(format!(
+        "ssh: connect to host {} port {}: Connection timed out",
+        config.host(),
+        config.port()
+    ))
+}
+
+fn permission_denied(user: &str, config: &russh_config::Config) -> TunnelError {
+    TunnelError::Failed(format!("{user}@{}: Permission denied.", config.host()))
+}
+
+/// Sign in with a key, and first with its certificate when `<key file>-cert.pub` lies beside it, as `ssh` does.
+async fn sign_in_with_key(
+    session: &mut Handle<Server>,
+    user: &str,
+    key: PrivateKey,
+    id_file: &Path,
+) -> Result<bool, TunnelError> {
+    let key = Arc::new(key);
+
+    if let Some(certificate) = certificate_of(id_file, key.public_key()) {
         let signed_in = session
-            .authenticate_publickey_with(user, key, hash, &mut agent)
+            .authenticate_openssh_cert(user, Arc::clone(&key), certificate)
             .await
             .map_err(TunnelError::failed)?;
 
@@ -357,27 +631,60 @@ async fn sign_in_with_agent(session: &mut Handle<Server>, user: &str) -> Result<
         }
     }
 
-    Ok(false)
-}
-
-#[cfg(unix)]
-async fn agent() -> Result<AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>, TunnelError> {
-    AgentClient::connect_env()
+    let hash = session
+        .best_supported_rsa_hash()
         .await
-        .map(AgentClient::dynamic)
-        .map_err(|error| TunnelError::Failed(format!("SSH agent: {error}")))
+        .map_err(TunnelError::failed)?
+        .flatten();
+
+    Ok(session
+        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, hash))
+        .await
+        .map_err(TunnelError::failed)?
+        .success())
 }
 
-/// The agent of OpenSSH for Windows, or else Pageant.
-#[cfg(windows)]
-async fn agent() -> Result<AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>, TunnelError> {
-    match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
-        Ok(agent) => Ok(agent.dynamic()),
-        Err(_) => AgentClient::connect_pageant()
-            .await
-            .map(AgentClient::dynamic)
-            .map_err(|error| TunnelError::Failed(format!("SSH agent: {error}"))),
+/// The certificate of the key, `<key file>-cert.pub`, when there is one and it certifies this very key.
+fn certificate_of(id_file: &Path, key: &PublicKey) -> Option<Certificate> {
+    let mut file = id_file.as_os_str().to_owned();
+
+    file.push("-cert.pub");
+
+    keys::load_openssh_certificate(PathBuf::from(file))
+        .ok()
+        .filter(|certificate| certificate.public_key() == key.key_data())
+}
+
+/// Try each key and certificate of the SSH agent in turn, as `ssh` does.
+async fn sign_in_with_agent(
+    session: &mut Handle<Server>,
+    user: &str,
+    agent: &mut AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>,
+) -> Result<bool, TunnelError> {
+    let identities = agent.request_identities().await.map_err(TunnelError::failed)?;
+    let hash = session
+        .best_supported_rsa_hash()
+        .await
+        .map_err(TunnelError::failed)?
+        .flatten();
+
+    for identity in identities {
+        let signed_in = match identity {
+            AgentIdentity::PublicKey { key, .. } => session.authenticate_publickey_with(user, key, hash, agent).await,
+            AgentIdentity::Certificate { certificate, .. } => {
+                session
+                    .authenticate_certificate_with(user, certificate, hash, agent)
+                    .await
+            }
+        }
+        .map_err(TunnelError::failed)?;
+
+        if signed_in.success() {
+            return Ok(true);
+        }
     }
+
+    Ok(false)
 }
 
 /// The SSH server, trusted when `~/.ssh/known_hosts` or opendb's own list holds its key, or when the user accepted
@@ -394,13 +701,22 @@ struct Server {
 enum ServerError {
     #[error(transparent)]
     Ssh(#[from] russh::Error),
-    #[error("unknown host key {0}")]
-    UnknownHostKey(String),
+    #[error("unknown host key {fingerprint} of {server}")]
+    UnknownHostKey { server: String, fingerprint: String },
     #[error("Host key verification failed: {0}")]
     HostKey(String),
 }
 
 impl Server {
+    /// The server as `ssh` names it: its host, followed by its port when it is not the usual one.
+    fn name(&self) -> String {
+        match self.port {
+            22 => self.host.clone(),
+            port if self.host.contains(':') => format!("[{}]:{port}", self.host),
+            port => format!("{}:{port}", self.host),
+        }
+    }
+
     fn knows(&self, key: &PublicKey) -> Result<bool, ServerError> {
         for list in self.known_hosts.iter().chain([&self.trusted_hosts]) {
             if !list.is_file() {
@@ -441,7 +757,10 @@ impl client::Handler for Server {
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
 
         if self.trusted_key.as_deref() != Some(fingerprint.as_str()) {
-            return Err(ServerError::UnknownHostKey(fingerprint));
+            return Err(ServerError::UnknownHostKey {
+                server: self.name(),
+                fingerprint,
+            });
         }
 
         keys::known_hosts::learn_known_hosts_path(&self.host, self.port, key, &self.trusted_hosts)

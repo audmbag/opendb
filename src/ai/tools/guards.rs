@@ -107,6 +107,10 @@ static DYNAMIC_SQL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the pattern is valid")
 });
 
+/// The tag opening a dollar-quoted body of PostgreSQL, such as `$$` or `$body$`.
+static DOLLAR_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$").expect("the pattern is valid"));
+
 static EXECUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bEXECUTE\b(\s+(?:FUNCTION|PROCEDURE)\b)?").expect("the pattern is valid"));
 
@@ -164,9 +168,10 @@ fn assert_reads(
     Ok(())
 }
 
-/// The statement the engine runs, its placeholders written as it reads them. MySQL and MariaDB read it twice when it
-/// holds a backslash: whether a backslash escapes a quote depends on the `sql_mode` of the server, and doubling every
-/// backslash gives the reading where it does not.
+/// The statement the engine runs, its placeholders written as it reads them. It is read twice when it holds a
+/// backslash, as whether a backslash escapes a quote depends on the server: on the `sql_mode` of MySQL and MariaDB,
+/// where doubling every backslash gives the reading where it does not, and on `standard_conforming_strings` for
+/// PostgreSQL, where writing each text value as `E'…'` gives the reading where it does.
 fn readings(query: &BoundQuery, driver: Driver) -> Result<Vec<Option<Statement>>, String> {
     match driver {
         Driver::Mysql | Driver::Mariadb => {
@@ -184,8 +189,17 @@ fn readings(query: &BoundQuery, driver: Driver) -> Result<Vec<Option<Statement>>
         }
         Driver::Pgsql => {
             let sql = query.sql_with(|position| format!("${position}"));
+            let mut readings = vec![single_statement(&PostgreSqlDialect {}, &sql, driver)?];
 
-            Ok(vec![single_statement(&PostgreSqlDialect {}, &sql, driver)?])
+            if sql.contains('\\') {
+                readings.push(single_statement(
+                    &PostgreSqlDialect {},
+                    &with_escape_strings(&sql),
+                    driver,
+                )?);
+            }
+
+            Ok(readings)
         }
         Driver::Sqlite => Ok(vec![single_statement(
             &SQLiteDialect {},
@@ -193,6 +207,107 @@ fn readings(query: &BoundQuery, driver: Driver) -> Result<Vec<Option<Statement>>
             driver,
         )?]),
     }
+}
+
+/// The SQL of PostgreSQL as a server whose `standard_conforming_strings` is off reads it: a backslash escapes in
+/// every text value. Each plain text value is written `E'…'`, whose backslashes escape for any server; comments,
+/// quoted identifiers and dollar-quoted bodies are left as they are.
+fn with_escape_strings(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
+    let mut read = String::with_capacity(sql.len() + 8);
+    let mut copied = 0;
+    let mut index = 0;
+
+    while let Some(&byte) = bytes.get(index) {
+        let next = bytes.get(index + 1).copied();
+
+        index = match byte {
+            b'-' if next == Some(b'-') => sql[index..].find('\n').map_or(bytes.len(), |end| index + end + 1),
+            b'/' if next == Some(b'*') => end_of_block_comment(bytes, index),
+            b'"' => end_of_quoted(bytes, index + 1, b'"', false),
+            b'$' if index == 0 || !is_word(bytes[index - 1]) => match DOLLAR_TAG.find(&sql[index..]) {
+                Some(tag) => sql[index + tag.end()..]
+                    .find(tag.as_str())
+                    .map_or(bytes.len(), |end| index + tag.end() + end + tag.len()),
+                None => index + 1,
+            },
+            b'\'' => {
+                let word_start = sql[..index]
+                    .bytes()
+                    .rposition(|byte| !is_word(byte))
+                    .map_or(0, |position| position + 1);
+                let word = &sql[word_start..index];
+                let unicode = word.is_empty() && sql[..index].to_ascii_lowercase().ends_with("u&");
+                let escapes = match word.to_ascii_lowercase().as_str() {
+                    _ if unicode => false,
+                    "b" | "x" => false,
+                    "e" => true,
+                    "n" => {
+                        read.push_str(&sql[copied..word_start]);
+                        read.push('E');
+                        copied = index;
+                        true
+                    }
+                    _ => {
+                        read.push_str(&sql[copied..index]);
+                        read.push_str(if word.is_empty() { "E" } else { " E" });
+                        copied = index;
+                        true
+                    }
+                };
+
+                end_of_quoted(bytes, index + 1, b'\'', escapes)
+            }
+            _ => index + 1,
+        };
+    }
+
+    read.push_str(&sql[copied..]);
+
+    read
+}
+
+/// The index after the quote that ends a value or identifier begun before `start`, a doubled quote being part of it.
+fn end_of_quoted(bytes: &[u8], start: usize, quote: u8, backslash_escapes: bool) -> usize {
+    let mut index = start;
+
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'\\' if backslash_escapes => index += 2,
+            _ if byte == quote && bytes.get(index + 1) == Some(&quote) => index += 2,
+            _ if byte == quote => return index + 1,
+            _ => index += 1,
+        }
+    }
+
+    bytes.len()
+}
+
+/// The index after a `/* … */` comment of PostgreSQL, which may hold others.
+fn end_of_block_comment(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0;
+    let mut index = start;
+
+    while index < bytes.len() {
+        match (bytes[index], bytes.get(index + 1)) {
+            (b'/', Some(b'*')) => {
+                depth += 1;
+                index += 2;
+            }
+            (b'*', Some(b'/')) => {
+                depth -= 1;
+                index += 2;
+
+                if depth == 0 {
+                    return index;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+
+    bytes.len()
 }
 
 fn single_statement(dialect: &dyn Dialect, sql: &str, driver: Driver) -> Result<Option<Statement>, String> {
@@ -824,6 +939,21 @@ mod tests {
         assert!(read_only(backslash, Driver::Pgsql).is_err_and(|error| error.contains("stacked")));
         assert!(read_only(backslash, Driver::Mysql).is_err_and(|error| error.contains("stacked")));
         assert!(read_only(r"SELECT * FROM users WHERE name LIKE 'a\_%'", Driver::Mysql).is_ok());
+    }
+
+    #[test]
+    fn a_backslash_of_postgresql_is_read_with_and_without_standard_conforming_strings() {
+        // Harmless when backslashes do not escape; with them, the comment becomes a call that writes.
+        let hidden_call = r"SELECT '\' --', nextval('s')";
+
+        assert!(read_only(hidden_call, Driver::Pgsql).is_err_and(|error| error.contains("nextval")));
+        assert!(read_only(r"SELECT * FROM users WHERE name ~ '^\d+$'", Driver::Pgsql).is_ok());
+        assert!(read_only(r"SELECT E'a\'b', 'c\\', $$d\'$$, U&'\0041'", Driver::Pgsql).is_ok());
+        assert_eq!(
+            with_escape_strings(r#"SELECT 'a\'', n'b', x'1F', "c\" /* 'd' /* 'e' */ */ $t$'f\$t$ -- 'g'"#),
+            r#"SELECT E'a\'', E'b', x'1F', "c\" /* 'd' /* 'e' */ */ $t$'f\$t$ -- 'g'"#
+        );
+        assert_eq!(with_escape_strings("SELECT'a\\'"), "SELECT E'a\\'");
     }
 
     #[test]

@@ -1,13 +1,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use app::config::ssh::Ssh;
 use app::models::User;
 use app::ssh::{SshAuth, SshSettings, TunnelError, Tunnels};
 use laravel::Application;
 use laravel::testing::prelude::*;
 use russh::Channel;
-use russh::keys::ssh_key::LineEnding;
+use russh::keys::ssh_key::certificate::{self, CertType};
 use russh::keys::ssh_key::private::Ed25519Keypair;
+use russh::keys::ssh_key::{Certificate, LineEnding};
 use russh::keys::{HashAlg, PrivateKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,7 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 const USER: &str = "opendb";
 const PASSWORD: &str = "secret";
 
-/// No server is known yet: the user's `known_hosts` does not exist, and opendb's own list is empty.
+/// No server is known yet: the user's `known_hosts` does not exist, and opendb's own list is empty. The user has no
+/// SSH agent, and an SSH configuration of their own, which a test writes.
 fn ssh_app() -> Application {
     let folder = std::env::temp_dir().join(format!("opendb-ssh-{}", laravel::str::ulid()));
 
@@ -29,7 +32,22 @@ fn ssh_app() -> Application {
             "OPENDB_SSH_TRUSTED_HOSTS",
             folder.join("known_hosts").to_string_lossy().into_owned(),
         )
+        .with_env(
+            "OPENDB_SSH_CONFIG",
+            folder.join("config").to_string_lossy().into_owned(),
+        )
+        .with_env("SSH_AUTH_SOCK", "")
         .create()
+}
+
+fn write_ssh_config(config: &str) {
+    let file = laravel::config()
+        .section::<Ssh>()
+        .config_file()
+        .expect("the tests set an SSH configuration");
+
+    std::fs::create_dir_all(file.parent().expect("the file is in a folder")).expect("the folder is writable");
+    std::fs::write(file, config).expect("the folder is writable");
 }
 
 fn key(seed: u8) -> PrivateKey {
@@ -42,15 +60,37 @@ fn fingerprint(key: &PrivateKey) -> String {
 
 /// The user's key, in a file of its own.
 fn id_file() -> PathBuf {
+    key_file(&key(2))
+}
+
+fn key_file(key: &PrivateKey) -> PathBuf {
     let path = std::env::temp_dir().join(format!("opendb-id-{}", laravel::str::ulid()));
 
     std::fs::write(
         &path,
-        key(2).to_openssh(LineEnding::LF).expect("the key encodes").as_bytes(),
+        key.to_openssh(LineEnding::LF).expect("the key encodes").as_bytes(),
     )
     .expect("the temporary folder is writable");
 
     path
+}
+
+/// The authority whose certificates the SSH server accepts.
+fn certificate_authority() -> PrivateKey {
+    key(6)
+}
+
+/// A certificate of the authority for the key, to sign in as `opendb`.
+fn certificate(key: &PrivateKey) -> Certificate {
+    let mut builder = certificate::Builder::new([7; 16], key.public_key().key_data().clone(), 0, u64::MAX)
+        .expect("the validity is valid");
+
+    builder
+        .cert_type(CertType::User)
+        .and_then(|builder| builder.key_id("opendb-test"))
+        .and_then(|builder| builder.valid_principal(USER))
+        .expect("the certificate is valid");
+    builder.sign(&certificate_authority()).expect("the authority signs")
 }
 
 /// A server that answers each line with the same line, as the database behind the SSH server.
@@ -70,12 +110,17 @@ async fn echo_server() -> u16 {
     port
 }
 
-/// An SSH server that lets in `opendb` with its password or its key, and forwards connections where it is asked.
+/// An SSH server that lets in `opendb` with its password, its key or a certificate of the authority, and forwards
+/// connections where it is asked.
 async fn ssh_server() -> u16 {
+    ssh_server_with_key(key(1)).await
+}
+
+async fn ssh_server_with_key(host_key: PrivateKey) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("a port is free");
     let port = listener.local_addr().expect("the port is bound").port();
     let config = Arc::new(server::Config {
-        keys: vec![key(1)],
+        keys: vec![host_key],
         auth_rejection_time: std::time::Duration::ZERO,
         ..Default::default()
     });
@@ -110,6 +155,18 @@ impl server::Handler for SshServer {
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         Ok(if user == USER && *key.public_key == *self::key(2).public_key() {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn auth_openssh_certificate(&mut self, user: &str, certificate: &Certificate) -> Result<Auth, Self::Error> {
+        let authority = certificate_authority().public_key().fingerprint(HashAlg::Sha256);
+        let valid = certificate.validate([&authority]).is_ok()
+            && certificate.valid_principals().iter().any(|principal| principal == user);
+
+        Ok(if user == USER && valid {
             Auth::Accept
         } else {
             Auth::reject()
@@ -172,7 +229,7 @@ async fn a_server_met_for_the_first_time_is_trusted_only_by_its_fingerprint(_app
 
     let refused = tunnels.forward(&ssh, "127.0.0.1", echo, None).await;
     assert!(
-        matches!(&refused, Err(TunnelError::UnknownHostKey { fingerprint }) if *fingerprint == self::fingerprint(&key(1))),
+        matches!(&refused, Err(TunnelError::UnknownHostKey { fingerprint, .. }) if *fingerprint == self::fingerprint(&key(1))),
         "{refused:?}"
     );
 
@@ -221,6 +278,109 @@ async fn the_tunnel_signs_in_with_a_key_file_and_is_reused(_app: Application) ->
 }
 
 #[laravel::test(app = ssh_app)]
+async fn the_tunnel_signs_in_with_the_certificate_beside_the_key(_app: Application) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    // The server knows only the authority: the key alone is refused.
+    let key = key(5);
+    let id_file = key_file(&key);
+    let ssh = SshSettings {
+        auth: SshAuth::Key,
+        id_file: Some(id_file.to_string_lossy().into_owned()),
+        password: None,
+        ..with_password(ssh_server().await, PASSWORD)
+    };
+    let echo = echo_server().await;
+    let trusted = fingerprint(&self::key(1));
+
+    let refused = tunnels.forward(&ssh, "127.0.0.1", echo, Some(&trusted)).await;
+    assert!(matches!(&refused, Err(TunnelError::Failed(message)) if message.contains("Permission denied")));
+
+    let mut certificate_file = id_file.into_os_string();
+    certificate_file.push("-cert.pub");
+    std::fs::write(&certificate_file, certificate(&key).to_openssh()?)?;
+
+    let port = tunnels
+        .forward(&ssh, "127.0.0.1", echo, Some(&trusted))
+        .await
+        .expect("the certificate signs in");
+    assert_eq!(echo_through(port).await, "ping");
+
+    Ok(())
+}
+
+#[laravel::test(app = ssh_app)]
+async fn a_proxy_jump_of_the_ssh_configuration_leads_to_the_server(_app: Application) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let jump = ssh_server_with_key(key(3)).await;
+    let server = ssh_server().await;
+
+    write_ssh_config(&format!(
+        "Host database-server\n  HostName 127.0.0.1\n  Port {server}\n  ProxyJump bastion\n\n\
+         Host bastion\n  HostName 127.0.0.1\n  Port {jump}\n  User {USER}\n  IdentityFile {}\n",
+        id_file().display()
+    ));
+
+    let ssh = SshSettings {
+        host: "database-server".to_owned(),
+        port: None,
+        ..with_password(0, PASSWORD)
+    };
+    let echo = echo_server().await;
+
+    // Each server met for the first time is trusted in turn, the jump host first.
+    let unknown_jump = tunnels.forward(&ssh, "127.0.0.1", echo, None).await;
+    assert!(
+        matches!(&unknown_jump, Err(TunnelError::UnknownHostKey { server, fingerprint })
+            if *server == format!("127.0.0.1:{jump}") && *fingerprint == self::fingerprint(&key(3))),
+        "{unknown_jump:?}"
+    );
+
+    let unknown_server = tunnels
+        .forward(&ssh, "127.0.0.1", echo, Some(&fingerprint(&key(3))))
+        .await;
+    assert!(
+        matches!(&unknown_server, Err(TunnelError::UnknownHostKey { server: name, fingerprint })
+            if *name == format!("127.0.0.1:{server}") && *fingerprint == self::fingerprint(&key(1))),
+        "{unknown_server:?}"
+    );
+
+    let port = tunnels
+        .forward(&ssh, "127.0.0.1", echo, Some(&fingerprint(&key(1))))
+        .await
+        .expect("both servers are trusted");
+    assert_eq!(echo_through(port).await, "ping");
+
+    Ok(())
+}
+
+#[laravel::test(app = ssh_app)]
+async fn a_jump_host_written_in_full_signs_in_with_the_key_of_the_form(_app: Application) -> laravel::Result<()> {
+    let tunnels = laravel::resolve::<Tunnels>().await?;
+    let jump = ssh_server().await;
+    let server = ssh_server().await;
+
+    write_ssh_config(&format!(
+        "Host database-server\n  HostName 127.0.0.1\n  ProxyJump ssh://{USER}@127.0.0.1:{jump}\n"
+    ));
+
+    let ssh = SshSettings {
+        host: "database-server".to_owned(),
+        auth: SshAuth::Key,
+        id_file: Some(id_file().to_string_lossy().into_owned()),
+        password: None,
+        ..with_password(server, PASSWORD)
+    };
+
+    let port = tunnels
+        .forward(&ssh, "127.0.0.1", echo_server().await, Some(&fingerprint(&key(1))))
+        .await
+        .expect("the key of the form opens both servers");
+    assert_eq!(echo_through(port).await, "ping");
+
+    Ok(())
+}
+
+#[laravel::test(app = ssh_app)]
 async fn a_refused_password_is_the_reason_of_the_failure(_app: Application) -> laravel::Result<()> {
     let tunnels = laravel::resolve::<Tunnels>().await?;
     let ssh = with_password(ssh_server().await, "wrong");
@@ -256,7 +416,8 @@ async fn the_connection_test_asks_to_trust_an_unknown_server(app: Application) -
         .await
         .assert_ok()
         .assert_json_path("success", false)
-        .assert_json_path("hostKey", fingerprint(&key(1)));
+        .assert_json_path("hostKey", fingerprint(&key(1)))
+        .assert_json_path("hostKeyServer", format!("127.0.0.1:{port}"));
 
     Ok(())
 }
