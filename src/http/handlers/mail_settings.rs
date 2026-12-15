@@ -69,12 +69,22 @@ pub async fn update(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<MailSettingInput>,
 ) -> laravel::Result<Json<Value>> {
+    let settings = save(&user, &input).await?;
+
+    Ok(Json(json!({
+        "data": settings.data(),
+        "message": "mail.messages.smtp_saved",
+    })))
+}
+
+/// Keep the server of the input for the user, an empty password keeping the saved one.
+pub async fn save(user: &User, input: &MailSettingInput) -> laravel::Result<MailSetting> {
     let saved = MailSetting::of(user.id).await?;
     let server = input.server(saved.as_ref());
     let from_address = input.from_address.trim().to_owned();
     let from_name = filled(&input.from_name);
 
-    let settings = match saved {
+    Ok(match saved {
         Some(mut settings) => {
             update!(settings {
                 host: server.host,
@@ -102,10 +112,5 @@ pub async fn update(
             })
             .await?
         }
-    };
-
-    Ok(Json(json!({
-        "data": settings.data(),
-        "message": "mail.messages.smtp_saved",
-    })))
+    })
 }

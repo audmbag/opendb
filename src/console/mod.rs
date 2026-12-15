@@ -3,9 +3,11 @@ mod form;
 mod help;
 mod inspire;
 mod mcp;
+mod menu;
 mod models;
 mod privileges;
 mod roles;
+mod settings;
 mod users;
 
 use laravel::schedule::{self, Schedule};

@@ -64,6 +64,16 @@ pub struct Connection {
 
 /// Connects the provider once its API lists its models with the key: the models already offered in the chat stay so.
 pub async fn connect(mut provider: Provider, Valid(input): Valid<Connection>) -> laravel::Result<Json<Value>> {
+    connect_provider(&mut provider, input).await?;
+
+    Ok(Json(
+        json!({ "message": message("settings.providers.messages.connected", &provider) }),
+    ))
+}
+
+/// Connect a provider of opendb with the key of the input, and the address of an Ollama, once its API lists its models;
+/// the console connects them through it too.
+pub async fn connect_provider(provider: &mut Provider, input: Connection) -> laravel::Result<()> {
     let Some(lab) = provider.lab() else {
         return Err(laravel::abort(404));
     };
@@ -83,18 +93,14 @@ pub async fn connect(mut provider: Provider, Valid(input): Valid<Connection>) ->
 
     let base_url = api_url.as_deref().unwrap_or(lab.default_url());
     let refused_field = if lab == Lab::Ollama { "api_url" } else { "api_key" };
-    let models = listed_models(&provider, lab, base_url, &api_key, refused_field).await?;
+    let models = listed_models(provider, lab, base_url, &api_key, refused_field).await?;
 
     update!(provider {
         api_key: Some(api_key),
         api_url,
         models: Some(JsonColumn(models)),
     })
-    .await?;
-
-    Ok(Json(
-        json!({ "message": message("settings.providers.messages.connected", &provider) }),
-    ))
+    .await
 }
 
 /// The models the API of the provider lists with the key, those already offered in the chat staying so. A refused key
@@ -247,6 +253,13 @@ pub async fn store(Valid(input): Valid<CustomProvider>) -> laravel::Result<Json<
 pub async fn disconnect(provider: Provider) -> laravel::Result<Json<Value>> {
     let reply = json!({ "message": message("settings.providers.messages.disconnected", &provider) });
 
+    disconnect_provider(provider).await?;
+
+    Ok(Json(reply))
+}
+
+/// Forget the key and the models of a provider of opendb, or remove a provider of the user.
+pub async fn disconnect_provider(provider: Provider) -> laravel::Result<()> {
     if provider.lab().is_none() {
         provider.delete().await?;
     } else {
@@ -259,7 +272,26 @@ pub async fn disconnect(provider: Provider) -> laravel::Result<Json<Value>> {
         .await?;
     }
 
-    Ok(Json(reply))
+    Ok(())
+}
+
+/// Offer exactly these models of the provider in the chat; an id it does not list is left out.
+pub async fn activate_models(provider: &mut Provider, ids: &[String]) -> laravel::Result<()> {
+    let models: Vec<AiModel> = provider
+        .listed_models()
+        .iter()
+        .cloned()
+        .map(|mut model| {
+            model.active = ids.contains(&model.id);
+
+            model
+        })
+        .collect();
+
+    update!(provider {
+        models: Some(JsonColumn(models))
+    })
+    .await
 }
 
 #[laravel::query]

@@ -5,6 +5,7 @@ use laravel::hash::Password;
 use laravel::http::Json;
 use laravel::model::update;
 use laravel::prelude::*;
+use laravel::validation::{Rule, Rules, Validate, ValidatesRequest};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -16,21 +17,19 @@ use crate::exports::{Compression, ExportFormat};
 use crate::models::User;
 
 /// The name the user signs in with and, when it changes, their password confirmed by the current one. The messages with
-/// parameters are a JSON `{key, params}` that the page translates, with `:max` and `:min` filled in by the rule.
+/// parameters are a JSON `{key, params}` that the page translates, with `:max` and `:min` filled in by the rule. The name
+/// must be unique among the other accounts and the current password right, which [`Account::rules_for`] adds.
 #[laravel::input]
-#[validate(authenticated)]
 pub struct Account {
     #[validate(
         required.message("validation.required"),
         max_length(50).message(r#"{"key":"validation.max.string","params":{"max":":max"}}"#),
-        unique(User::name, ignore = user).message("validation.unique"),
     )]
     pub name: String,
     #[validate(
         invalid = "validation.password_bytes",
         required_with(password)
             .message(r#"{"key":"validation.required_with","params":{"values":{"key":"attributes.new_password"}}}"#),
-        current_password.message("validation.current_password"),
     )]
     pub current_password: Option<Password>,
     #[validate(
@@ -39,6 +38,36 @@ pub struct Account {
         confirmed.message("validation.confirmed"),
     )]
     pub password: Option<Password>,
+}
+
+impl Account {
+    /// The rules of the account's form: those of its fields, a name no other account has, and the current password
+    /// checked by `current_password`, the rule of the request or the one of the console.
+    pub fn rules_for(user: &User, current_password: Rule) -> Rules {
+        Self::declared_rules()
+            .field(
+                "name",
+                [Rule::from(
+                    Rule::unique(User::name).ignore(user.id).message("validation.unique"),
+                )],
+            )
+            .field(
+                "current_password",
+                [current_password.message("validation.current_password")],
+            )
+    }
+}
+
+impl ValidatesRequest for Account {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        request.authenticated().await
+    }
+
+    async fn rules(&self, request: &Request, _rules: Rules) -> laravel::Result<Rules> {
+        let user: User = request.user().await?.ok_or_else(|| laravel::abort(401))?;
+
+        Ok(Self::rules_for(&user, Rule::current_password()))
+    }
 }
 
 /// How the agent behaves by default for the user. The limits are those of [`crate::ai::settings::STEPS`] and
@@ -71,6 +100,13 @@ pub async fn update_agent(
     Authenticated(mut user): Authenticated<User>,
     Valid(input): Valid<AgentInput>,
 ) -> laravel::Result<Json<Value>> {
+    save_agent(&mut user, input).await?;
+
+    Ok(Json(json!({ "message": "settings.messages.agent_saved" })))
+}
+
+/// Keep how the agent behaves by default for the user, the other settings kept as they are.
+pub async fn save_agent(user: &mut User, input: AgentInput) -> laravel::Result<()> {
     let agent = AgentSettings {
         access_mode: input.access_mode,
         effort: input.effort,
@@ -83,9 +119,7 @@ pub async fn update_agent(
     update!(user {
         settings: Some(settings)
     })
-    .await?;
-
-    Ok(Json(json!({ "message": "settings.messages.agent_saved" })))
+    .await
 }
 
 /// The format and the compression of the exports the agent writes when the user asks for neither.
@@ -103,6 +137,13 @@ pub async fn update_export(
     Authenticated(mut user): Authenticated<User>,
     Valid(input): Valid<ExportInput>,
 ) -> laravel::Result<Json<Value>> {
+    save_export(&mut user, input).await?;
+
+    Ok(Json(json!({ "message": "settings.messages.export_saved" })))
+}
+
+/// Keep the settings of the exports of the user, the other settings kept as they are.
+pub async fn save_export(user: &mut User, input: ExportInput) -> laravel::Result<()> {
     let export = ExportSettings {
         format: input.format,
         compression: input.compression,
@@ -112,23 +153,21 @@ pub async fn update_export(
     update!(user {
         settings: Some(settings)
     })
-    .await?;
-
-    Ok(Json(json!({ "message": "settings.messages.export_saved" })))
+    .await
 }
 
 /// What the user may need to know about the running application, such as where it keeps its data.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ApplicationInfo {
-    name: String,
-    version: &'static str,
-    environment: String,
-    rust_version: &'static str,
-    laravel_version: &'static str,
-    operating_system: String,
-    data_directory: String,
-    log_directory: String,
+pub struct ApplicationInfo {
+    pub name: String,
+    pub version: &'static str,
+    pub environment: String,
+    pub rust_version: &'static str,
+    pub laravel_version: &'static str,
+    pub operating_system: String,
+    pub data_directory: String,
+    pub log_directory: String,
 }
 
 /// Renames the user, and changes their password when they typed a new one. Changing it signs the user out of their
@@ -153,21 +192,24 @@ pub async fn update_account(
 
 /// The version of the application, of what it is built with, and the folders it writes to.
 pub async fn about() -> Json<Value> {
+    Json(json!({ "data": application_info() }))
+}
+
+/// What the about page and the console show of the running application.
+pub fn application_info() -> ApplicationInfo {
     let app = &laravel::config().app;
     let absolute = |path: std::path::PathBuf| std::path::absolute(&path).unwrap_or(path).display().to_string();
 
-    Json(json!({
-        "data": ApplicationInfo {
-            name: app.name.clone(),
-            version: env!("CARGO_PKG_VERSION"),
-            environment: app.env.to_string(),
-            rust_version: env!("RUSTC_VERSION"),
-            laravel_version: laravel::VERSION,
-            operating_system: operating_system(),
-            data_directory: absolute(app.storage_path("app")),
-            log_directory: absolute(app.storage_path("logs")),
-        },
-    }))
+    ApplicationInfo {
+        name: app.name.clone(),
+        version: env!("CARGO_PKG_VERSION"),
+        environment: app.env.to_string(),
+        rust_version: env!("RUSTC_VERSION"),
+        laravel_version: laravel::VERSION,
+        operating_system: operating_system(),
+        data_directory: absolute(app.storage_path("app")),
+        log_directory: absolute(app.storage_path("logs")),
+    }
 }
 
 /// The system the application runs on, as its users name it, with the architecture of the processor.
