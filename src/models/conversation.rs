@@ -1,3 +1,5 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use genai::chat::ChatMessage;
 use laravel::db::Json;
 use laravel::model::model;
@@ -156,6 +158,64 @@ impl MessagePart {
             _ => None,
         }
     }
+
+    /// The bytes of a joined file, when its URL holds them.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        STANDARD.decode(self.base64_content()?).ok()
+    }
+
+    /// The content of a joined file that is text, such as a CSV, a JSON or a SQL script: a model reads it better as
+    /// text, and some providers refuse or skip a file that is not an image.
+    pub fn text_content(&self) -> Option<String> {
+        let MessagePart::File {
+            media_type, filename, ..
+        } = self
+        else {
+            return None;
+        };
+        let extension = filename
+            .as_deref()
+            .and_then(|filename| filename.rsplit_once('.'))
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+
+        if !is_text_type(media_type)
+            && !extension.is_some_and(|extension| TEXT_EXTENSIONS.contains(&extension.as_str()))
+        {
+            return None;
+        }
+
+        String::from_utf8(self.bytes()?).ok()
+    }
+}
+
+/// The extensions of the text files a browser may give without a text type, like `application/octet-stream` or none.
+const TEXT_EXTENSIONS: [&str; 15] = [
+    "csv", "tsv", "txt", "md", "json", "jsonl", "ndjson", "sql", "xml", "yaml", "yml", "toml", "ini", "log", "env",
+];
+
+fn is_text_type(media_type: &str) -> bool {
+    let media_type = media_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+
+    media_type.starts_with("text/")
+        || media_type.ends_with("+json")
+        || media_type.ends_with("+xml")
+        || [
+            "application/json",
+            "application/xml",
+            "application/sql",
+            "application/x-sql",
+            "application/yaml",
+            "application/x-yaml",
+            "application/csv",
+            "application/x-ndjson",
+            "application/toml",
+        ]
+        .contains(&media_type.as_str())
 }
 
 /// The tokens an answer cost, when the provider tells them.

@@ -89,11 +89,33 @@ pub async fn connect(mut provider: Provider, Valid(input): Valid<Connection>) ->
 
     let base_url = api_url.as_deref().unwrap_or(lab.default_url());
     let refused_field = if lab == Lab::Ollama { "api_url" } else { "api_key" };
+    let models = listed_models(&provider, lab, base_url, &api_key, refused_field).await?;
 
-    let mut models = match catalog::models(Some(lab), base_url, &api_key).await {
+    update!(provider {
+        api_key: Some(api_key),
+        api_url,
+        models: Some(JsonColumn(models)),
+    })
+    .await?;
+
+    Ok(Json(
+        json!({ "message": message("settings.providers.messages.connected", &provider) }),
+    ))
+}
+
+/// The models the API of the provider lists with the key, those already offered in the chat staying so. A refused key
+/// is an error of `refused_field`.
+async fn listed_models(
+    provider: &Provider,
+    lab: Lab,
+    base_url: &str,
+    api_key: &str,
+    refused_field: &str,
+) -> laravel::Result<Vec<AiModel>> {
+    let mut models = match catalog::models(Some(lab), base_url, api_key).await {
         Ok(models) => models,
         Err(CatalogError::Refused) => {
-            invalid!(refused_field.to_owned() => message("settings.providers.messages.invalid_key", &provider).to_string())
+            invalid!(refused_field.to_owned() => message("settings.providers.messages.invalid_key", provider).to_string())
         }
         Err(CatalogError::Failed(cause)) => {
             let message = json!({
@@ -106,7 +128,7 @@ pub async fn connect(mut provider: Provider, Valid(input): Valid<Connection>) ->
     };
 
     if models.is_empty() {
-        invalid!(connection => message("settings.providers.messages.no_models", &provider).to_string());
+        invalid!(connection => message("settings.providers.messages.no_models", provider).to_string());
     }
 
     for model in &mut models {
@@ -116,16 +138,27 @@ pub async fn connect(mut provider: Provider, Valid(input): Valid<Connection>) ->
             .any(|known| known.id == model.id && known.active);
     }
 
+    Ok(models)
+}
+
+/// Lists again the models of a connected provider of opendb with its key, for those it added or removed since: the
+/// models offered in the chat stay so.
+pub async fn refresh(mut provider: Provider) -> laravel::Result<Json<Value>> {
+    let Some(lab) = provider.lab().filter(|_| provider.is_connected()) else {
+        return Err(laravel::abort(404));
+    };
+    let base_url = provider.api_url.clone().unwrap_or_else(|| lab.default_url().to_owned());
+    let models = listed_models(&provider, lab, &base_url, provider.secret_key(), "connection").await?;
+
     update!(provider {
-        api_key: Some(api_key),
-        api_url,
-        models: Some(JsonColumn(models)),
+        models: Some(JsonColumn(models))
     })
     .await?;
 
-    Ok(Json(
-        json!({ "message": message("settings.providers.messages.connected", &provider) }),
-    ))
+    Ok(Json(json!({
+        "message": message("settings.providers.messages.refreshed", &provider),
+        "models": provider.listed_models(),
+    })))
 }
 
 /// A model of a provider of the user, by its id and the name the settings show.

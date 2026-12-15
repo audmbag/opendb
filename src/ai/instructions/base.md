@@ -165,7 +165,9 @@ Common rules:
 - Check the exact names of the tables and columns (`ListTables`, `FocusTable`) before writing the query.
 - The queries are single read-only SELECTs, with named bindings; do not add a LIMIT for `ShowQueryResults` (the
 interface paginates).
-- After a successful call, confirm in a short sentence what is displayed, without making up values.
+- After a successful call, confirm in a short sentence what is displayed. Write no value of the display (total, count,
+amount, percentage): you do not know them, and a made-up figure next to the real one misleads the user. When the user
+also wants a figure in your answer, read it with `ReadQuery`.
 - If the tool returns `success: false`, read the error message, fix the query or the parameters and call the tool again;
 if the error persists, explain it to the user.
 - For an amount in `ShowKpis`, never assume the currency: use the one the user gave or the one the data shows, otherwise

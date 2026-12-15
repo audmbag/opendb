@@ -13,6 +13,10 @@ const useProvider = () => {
     const { get, processing } = useHttp<null, { data: Provider[] }>();
     const { delete: deleteRequest } = useHttp<null, { message: TranslatableMessage }>();
     const { post: toggleModelRequest, processing: toggleModelProcessing } = useHttp<null, { status: boolean }>();
+    const { post: refreshRequest, processing: refreshing } = useHttp<
+        null,
+        { message: TranslatableMessage; models: Provider['models'] }
+    >();
 
     const [disconnectingId, setDisconnectingId] = useState<string | undefined>();
 
@@ -103,8 +107,43 @@ const useProvider = () => {
         [setProviders],
     );
 
+    /**
+     * Lists again the models of a connected provider, for those it added or removed since it was connected.
+     */
+    const refreshModels = useCallback(
+        (provider: Provider, onRefreshed?: (models: Provider['models']) => void) => {
+            void refreshRequest(`/providers/${encodeURIComponent(provider.id)}/refresh`, {
+                onSuccess: ({ message, models }) => {
+                    setProviders(
+                        useProviderStore
+                            .getState()
+                            .providers.map((known) => (known.id === provider.id ? { ...known, models } : known)),
+                    );
+                    onRefreshed?.(models);
+                    toast.success(translateMessage(trans, message));
+                },
+                onError: (errors) => {
+                    const error = Object.values(errors)[0];
+
+                    toast.error(trans('settings.models.refresh_failed'), {
+                        description: error ? translateMessage(trans, error) : undefined,
+                    });
+                },
+                onNetworkError: () => {
+                    toast.error(trans('settings.models.refresh_failed'), {
+                        description: trans('common.check_connection'),
+                    });
+                },
+            }).catch(() => null);
+        },
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [setProviders],
+    );
+
     return {
         loadData,
+        refreshModels,
+        refreshing,
         disconnect,
         disconnectingId,
         processing,

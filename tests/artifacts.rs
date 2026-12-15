@@ -77,6 +77,20 @@ async fn call(tools: &mut Toolbox, tool: &str, arguments: Value) -> laravel::Res
     Ok(serde_json::from_str(&tools.call(tool, &arguments).await)?)
 }
 
+/// The output of a display without the note telling the agent it does not see the values, which every success holds.
+fn without_note(mut output: Value) -> Value {
+    let note = output.as_object_mut().and_then(|fields| fields.remove("note"));
+
+    assert!(
+        note.as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|note| note.contains("ReadQuery")),
+        "the display should tell the agent it does not see the values: {output}"
+    );
+
+    output
+}
+
 /// A conversation of the user in the project, holding the calls the agent made, each one answered.
 async fn conversation_with_calls(
     user: &User,
@@ -127,7 +141,7 @@ async fn the_artifact_tools_tell_the_agent_what_is_shown_without_the_values(_app
     .await?;
     // A query without rows still names its columns.
     assert_eq!(
-        results,
+        without_note(results),
         json!({ "success": true, "title": "Orders", "columns": ["id", "total"], "totalRows": 0 })
     );
 
@@ -165,16 +179,18 @@ async fn the_artifact_tools_tell_the_agent_what_is_shown_without_the_values(_app
     assert!(kpis["error"].as_str().unwrap().contains("give its currency"));
 
     assert_eq!(
-        call(&mut tools, "ProfileTable", json!({ "tableName": "orders" })).await?,
+        without_note(call(&mut tools, "ProfileTable", json!({ "tableName": "orders" })).await?),
         json!({ "success": true, "table": "orders" })
     );
     assert_eq!(
-        call(
-            &mut tools,
-            "ShowRecord",
-            json!({ "tableName": "orders", "key": { "id": 2 } })
-        )
-        .await?,
+        without_note(
+            call(
+                &mut tools,
+                "ShowRecord",
+                json!({ "tableName": "orders", "key": { "id": 2 } })
+            )
+            .await?
+        ),
         json!({ "success": true, "table": "orders", "key": { "id": 2 } })
     );
 

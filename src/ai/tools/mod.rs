@@ -44,6 +44,10 @@ use crate::tables::{Browser, Schemas};
 
 const NO_DATABASE: &str = "The project has no database to connect to.";
 const NO_WORKING_FOLDER: &str = "The project has no working folder.";
+/// Told with every display the agent does not read: a model tends to comment the figures it believes shown.
+const UNSEEN_VALUES: &str = "The values are displayed to the user, not to you: write none in your answer that this \
+                             output does not give (no total, amount or percentage). If your answer needs one, read it \
+                             with ReadQuery first.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentTool {
@@ -875,11 +879,11 @@ impl Toolbox {
             Some(AgentTool::FocusTable) => self.focus_table(&arguments).await,
             Some(AgentTool::ListTables) => self.list_tables().await,
             Some(AgentTool::ShowSchemaDiagram) => self.show_schema_diagram(&arguments).await,
-            Some(AgentTool::ShowQueryResults) => Ok(artifact_output(self.show_query_results(&arguments).await)),
-            Some(AgentTool::ShowKpis) => Ok(artifact_output(self.show_kpis(&arguments).await)),
-            Some(AgentTool::ShowChart) => Ok(artifact_output(self.show_chart(&arguments).await)),
-            Some(AgentTool::ProfileTable) => Ok(artifact_output(self.profile_table(&arguments).await)),
-            Some(AgentTool::ShowRecord) => Ok(artifact_output(self.show_record(&arguments).await)),
+            Some(AgentTool::ShowQueryResults) => Ok(displayed(self.show_query_results(&arguments).await)),
+            Some(AgentTool::ShowKpis) => Ok(displayed(self.show_kpis(&arguments).await)),
+            Some(AgentTool::ShowChart) => Ok(displayed(self.show_chart(&arguments).await)),
+            Some(AgentTool::ProfileTable) => Ok(displayed(self.profile_table(&arguments).await)),
+            Some(AgentTool::ShowRecord) => Ok(displayed(self.show_record(&arguments).await)),
             Some(AgentTool::ExplainQuery) => Ok(self.explain_query(&arguments).await),
             Some(AgentTool::ExportDatabase) => Ok(artifact_output(self.export_database(&arguments).await)),
             Some(AgentTool::SendMail) => self.send_mail(call_id, &arguments).await,
@@ -1750,6 +1754,18 @@ fn parsed(arguments: &Value) -> Value {
 
 /// What a tool displaying an artifact answers: what the page needs to show it, or the reason it can't, as JSON the
 /// model reads too.
+/// The output of a display whose values the agent does not receive, reminding it so.
+fn displayed(output: Result<Value, ArtifactError>) -> String {
+    artifact_output(output.map(|output| match output {
+        Value::Object(mut fields) => {
+            fields.insert("note".to_owned(), Value::String(UNSEEN_VALUES.to_owned()));
+
+            Value::Object(fields)
+        }
+        other => other,
+    }))
+}
+
 fn artifact_output(output: Result<Value, ArtifactError>) -> String {
     match output {
         Ok(Value::Object(mut fields)) => {

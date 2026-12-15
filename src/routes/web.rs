@@ -62,6 +62,7 @@ pub fn routes(route: &mut Router) {
                 route.post("/", providers::store);
                 route.patch("/{provider}", providers::connect);
                 route.delete("/{provider}", providers::disconnect);
+                route.post("/{provider}/refresh", providers::refresh);
                 route.post("/toggle-model/{provider}", providers::toggle_model);
             });
 
@@ -152,6 +153,7 @@ pub fn routes(route: &mut Router) {
                     .middleware(Timeout::none())
                     .middleware(LimitBody::megabytes(48));
                 route.post("/cancel", conversations::cancel);
+                route.get("/files/{message}/{index}", conversations::file);
                 route.get("/tool-calls/{tool_call}/record", tool_forms::record_form);
                 route.post("/tool-calls/{tool_call}/record", tool_forms::submit_record);
                 route.get("/tool-calls/{tool_call}/mail/attachments", tool_forms::mail_attachments);

@@ -1,11 +1,12 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { BrainIcon, SearchIcon, XIcon } from 'lucide-react';
+import { BrainIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '@/components/empty-state';
 import Button from '@/components/form/button';
 import Input from '@/components/form/input';
 import ModelItem from '@/components/settings/model-item';
+import { useProvider } from '@/hooks/use-provider';
 import type { Provider } from '@/types/models/provider';
 
 /**
@@ -18,6 +19,7 @@ export default function ProviderModels({ provider }: { provider: Provider }) {
     const deferredInputValue = useDeferredValue(inputValue);
 
     const [models, setModels] = useState(provider.models);
+    const { refreshModels, refreshing } = useProvider();
 
     const filteredTricks = useMemo(() => {
         if (!deferredInputValue) {
@@ -70,6 +72,16 @@ export default function ProviderModels({ provider }: { provider: Provider }) {
                     icon={SearchIcon}
                 />
                 {!!inputValue && <Button variant={'secondary'} icon={XIcon} onClick={() => onInputValueChange('')} />}
+                {!provider.custom_openai_compatible && (
+                    <Button
+                        variant="secondary"
+                        icon={RefreshCwIcon}
+                        tooltip={t('settings.models.refresh')}
+                        aria-label={t('settings.models.refresh')}
+                        processing={refreshing}
+                        onClick={() => refreshModels(provider, setModels)}
+                    />
+                )}
             </div>
             <div ref={parentRef} className="flex flex-1 flex-col overflow-x-hidden overflow-y-auto p-2">
                 <div

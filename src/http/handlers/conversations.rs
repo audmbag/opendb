@@ -4,7 +4,7 @@
 use laravel::auth::Authenticated;
 use laravel::container::Inject;
 use laravel::db::Json as JsonColumn;
-use laravel::http::{Json, NoContent, Streamed};
+use laravel::http::{Download, Json, NoContent, Streamed};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -145,8 +145,23 @@ pub async fn page(
 
 /// A message as the chat of the page reads it, an answer followed by the provider and the model that wrote it, and by
 /// whether the user stopped it.
+///
+/// A joined file is given by its address, not by its bytes, which would weigh on every visit of the page.
 fn ui_message(message: &ConversationMessage) -> Value {
-    let mut parts: Vec<Value> = message.parts.iter().map(|part| json!(part)).collect();
+    let mut parts: Vec<Value> = message
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| match part {
+            MessagePart::File { .. } => {
+                let mut part = json!(part);
+
+                part["url"] = json!(file_url(message, index));
+                part
+            }
+            part => json!(part),
+        })
+        .collect();
 
     if message.role == Role::Assistant
         && let (Some(provider), Some(model)) = (&message.provider, &message.model)
@@ -165,6 +180,50 @@ fn ui_message(message: &ConversationMessage) -> Value {
         "role": message.role,
         "parts": parts,
     })
+}
+
+/// The address of a file joined to a message, `index` being its place among the parts of the message.
+fn file_url(message: &ConversationMessage, index: usize) -> String {
+    format!("{FILES_PREFIX}{}/files/{}/{index}", message.conversation_id, message.id)
+}
+
+/// What the address of a joined file starts with: the page sends it back with the message, and only `data:` URLs are
+/// new files.
+const FILES_PREFIX: &str = "/conversations/";
+
+#[derive(Deserialize)]
+pub struct JoinedFile {
+    message: u64,
+    index: usize,
+}
+
+/// A file joined to a message of the conversation, downloaded or shown by the page.
+pub async fn file(
+    conversation: Conversation,
+    Authenticated(user): Authenticated<User>,
+    Params(joined): Params<JoinedFile>,
+) -> laravel::Result<Download> {
+    if !conversation.belongs_to(&user) {
+        return Err(laravel::abort(404));
+    }
+
+    let message = ConversationMessage::query()
+        .filter(ConversationMessage::conversation_id.eq(conversation.id))
+        .filter(ConversationMessage::id.eq(joined.message))
+        .first()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let Some(
+        part @ MessagePart::File {
+            media_type, filename, ..
+        },
+    ) = message.parts.get(joined.index)
+    else {
+        return Err(laravel::abort(404));
+    };
+    let bytes = part.bytes().ok_or_else(|| laravel::abort(404))?;
+
+    Ok(Download::new(filename.clone().unwrap_or_else(|| "file".to_owned()), bytes).content_type(media_type.clone()))
 }
 
 /// The conversation, read again by the page while its title is being written.
@@ -450,8 +509,18 @@ pub(crate) fn text_of(parts: &[Value]) -> String {
 pub(crate) fn files_of(parts: &[Value]) -> laravel::Result<Vec<MessagePart>> {
     let Ok(files) = parts
         .iter()
-        .filter(|part| part["type"] == "file")
-        .map(|part| serde_json::from_value::<MessagePart>(part.clone()))
+        // A file the page sends back by its address is already saved with its message.
+        .filter(|part| part["type"] == "file" && !part["url"].as_str().is_some_and(|url| url.starts_with(FILES_PREFIX)))
+        .map(|part| {
+            let mut part = part.clone();
+
+            // A browser gives no type to a file it does not know, like a CSV on some systems.
+            if part["mediaType"].as_str().is_none_or(str::is_empty) {
+                part["mediaType"] = json!("application/octet-stream");
+            }
+
+            serde_json::from_value::<MessagePart>(part)
+        })
         .collect::<Result<Vec<_>, _>>()
     else {
         invalid!(messages => "validation.file");

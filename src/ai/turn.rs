@@ -660,7 +660,8 @@ fn chat_messages(entry: Entry) -> Vec<ChatMessage> {
     }
 }
 
-/// A file joined to a message, as the provider receives it: a provider that cannot read its type skips or refuses it.
+/// A file joined to a message, as the provider receives it: a text file in the text of the message, any other in its
+/// bytes, which a provider that cannot read its type skips or refuses.
 fn file_content(part: &MessagePart) -> Option<ContentPart> {
     let MessagePart::File {
         media_type, filename, ..
@@ -668,6 +669,15 @@ fn file_content(part: &MessagePart) -> Option<ContentPart> {
     else {
         return None;
     };
+
+    if let Some(text) = part.text_content() {
+        let name = filename.as_deref().unwrap_or("file").replace('"', "'");
+        let media_type = media_type.replace('"', "'");
+
+        return Some(ContentPart::from_text(format!(
+            "<file name=\"{name}\" type=\"{media_type}\">\n{text}\n</file>"
+        )));
+    }
 
     Some(ContentPart::from_binary_base64(
         media_type.clone(),

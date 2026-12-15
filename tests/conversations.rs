@@ -355,13 +355,97 @@ async fn the_files_joined_to_a_message_are_kept_and_read_by_the_model(app: Appli
     assert_eq!(sent[0], json!({ "type": "text", "text": "Que montre ce schéma ?" }));
     assert_eq!(sent[1]["image_url"]["url"], PIXEL);
 
+    // The page gets the address of the file, not its bytes, and sends it back without the file being joined again.
+    let file_url = format!("/conversations/{}/files/{}/1", conversation.id, messages[0].id);
+
     app.get(format!("/{}/chat/{}", project.id, conversation.id))
         .acting_as(&user)
         .await
         .assert_inertia()
         .equals("initialMessages.0.parts.1.type", "file")
         .equals("initialMessages.0.parts.1.mediaType", "image/png")
-        .equals("initialMessages.0.parts.1.filename", "pixel-0.png");
+        .equals("initialMessages.0.parts.1.filename", "pixel-0.png")
+        .equals("initialMessages.0.parts.1.url", file_url.as_str());
+
+    app.get(&file_url)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+
+    let page_message = json!({
+        "id": "page-message",
+        "role": "user",
+        "parts": [
+            { "type": "text", "text": "Et la suite ?" },
+            { "type": "file", "mediaType": "image/png", "filename": "pixel-0.png", "url": file_url },
+        ],
+    });
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({ "messages": [page_message], "provider": "fake", "model": MODEL }))
+        .await
+        .assert_ok();
+
+    assert_eq!(conversation.messages().await?[4].parts.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_joined_text_file_is_read_by_the_model_as_text(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        text: vec!["Deux mois."],
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().root().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+    // "mois,total\njanv,12\nfévr,15\n", as a browser that gives no type to a CSV sends it.
+    let csv = json!({
+        "type": "file",
+        "mediaType": "",
+        "filename": "ventes.csv",
+        "url": "data:application/octet-stream;base64,bW9pcyx0b3RhbApqYW52LDEyCmbDqXZyLDE1Cg==",
+    });
+
+    app.post(format!("/conversations/{}/chat", conversation.id))
+        .acting_as(&user)
+        .json(json!({
+            "messages": [{ "id": "page-message", "role": "user", "parts": [{ "type": "text", "text": "Résume ce fichier." }, csv] }],
+            "provider": "fake",
+            "model": MODEL,
+        }))
+        .await
+        .assert_ok();
+
+    // The text of the file follows the one of the message, which the provider receives as one text.
+    assert_eq!(
+        fake.streamed_requests()[0]["messages"][1]["content"],
+        "Résume ce fichier.\n\n<file name=\"ventes.csv\" type=\"application/octet-stream\">\nmois,total\njanv,12\nfévr,15\n\n</file>"
+    );
+
+    let message = &conversation.messages().await?[0];
+    let downloaded = app
+        .get(format!("/conversations/{}/files/{}/1", conversation.id, message.id))
+        .acting_as(&user)
+        .await;
+    downloaded
+        .assert_ok()
+        .assert_header_contains("content-disposition", "ventes.csv");
+    assert_eq!(downloaded.text(), "mois,total\njanv,12\nfévr,15\n");
+
+    let other = User::factory().root().create().await?;
+    app.get(format!("/conversations/{}/files/{}/1", conversation.id, message.id))
+        .acting_as(&other)
+        .await
+        .assert_not_found();
+    app.get(format!("/conversations/{}/files/{}/0", conversation.id, message.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
 
     Ok(())
 }

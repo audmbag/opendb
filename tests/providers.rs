@@ -203,3 +203,83 @@ async fn a_provider_of_the_user_is_added_then_removed_once_disconnected(app: App
 
     Ok(())
 }
+
+#[laravel::test]
+async fn ollama_tells_the_context_and_whether_each_model_reads_images(app: Application) -> laravel::Result<()> {
+    let user = User::factory().root().create().await?;
+    let _http = client::fake()
+        .with(
+            "localhost:11434/api/tags",
+            json!({ "models": [{ "name": "qwen3.5:4b", "model": "qwen3.5:4b" }, { "name": "llama4", "model": "llama4" }] }),
+        )
+        .with("localhost:11434/api/show", |request: &client::Request| {
+            match request.json::<serde_json::Value>().is_ok_and(|body| body["model"] == "qwen3.5:4b") {
+                true => json!({
+                    "capabilities": ["completion", "vision", "tools"],
+                    "model_info": { "qwen35.context_length": 262144 },
+                }),
+                false => json!({ "capabilities": ["completion"] }),
+            }
+        });
+
+    app.patch("/providers/ollama")
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_ok();
+
+    let provider = Provider::query().find_or_fail("ollama".to_string()).await?;
+
+    assert_eq!(provider.listed_models()[0].id, "llama4");
+    assert_eq!(provider.listed_models()[0].modalities, ["text"]);
+    assert_eq!(provider.listed_models()[0].context_window, None);
+    assert_eq!(provider.listed_models()[1].modalities, ["text", "image"]);
+    assert_eq!(provider.listed_models()[1].context_window, Some(262_144));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_models_of_a_provider_are_listed_again_with_its_key(app: Application) -> laravel::Result<()> {
+    let user = User::factory().root().create().await?;
+    let models = |ids: &[&str]| json!({ "data": ids.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() });
+    let first = client::fake().with("api.openai.com/v1/models", models(&["gpt-5", "gpt-5-mini"]));
+
+    app.patch("/providers/openai")
+        .acting_as(&user)
+        .json(json!({ "api_key": "sk-key" }))
+        .await
+        .assert_ok();
+    app.post("/providers/toggle-model/openai?modelId=gpt-5")
+        .acting_as(&user)
+        .await
+        .assert_ok();
+    drop(first);
+
+    let http = client::fake().with("api.openai.com/v1/models", models(&["gpt-5", "gpt-5.5"]));
+
+    app.post("/providers/openai/refresh")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("message.key", "settings.providers.messages.refreshed")
+        .assert_json_path("models.1.id", "gpt-5.5");
+
+    http.assert_sent(|request| request.header("authorization") == Some("Bearer sk-key"));
+
+    let provider = Provider::query().find_or_fail("openai".to_string()).await?;
+    let listed: Vec<(&str, bool)> = provider
+        .listed_models()
+        .iter()
+        .map(|model| (model.id.as_str(), model.active))
+        .collect();
+
+    assert_eq!(listed, [("gpt-5", true), ("gpt-5.5", false)]);
+
+    app.post("/providers/anthropic/refresh")
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}

@@ -3,7 +3,7 @@
 
 use laravel::http::client::{self, Error, PendingRequest, Response};
 use laravel::prelude::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::models::{AiModel, Lab};
 
@@ -159,21 +159,61 @@ async fn gemini(api: PendingRequest, api_key: &str) -> Result<Vec<AiModel>, Cata
     }
 }
 
-/// The models pulled on an Ollama, local or remote.
+/// The models pulled on an Ollama, local or remote, with the size of their context and whether they read images, asked
+/// of each one at once.
 async fn ollama(api: PendingRequest, api_key: &str) -> Result<Vec<AiModel>, CatalogError> {
     let api = if api_key.is_empty() { api } else { api.token(api_key) };
     let tags: Value = api.get("/api/tags").await?.json()?;
+    let mut details = Vec::new();
 
-    Ok(tags["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let id = item["model"].as_str().or(item["name"].as_str())?;
+    for item in tags["models"].as_array().into_iter().flatten() {
+        let Some(id) = item["model"].as_str().or(item["name"].as_str()) else {
+            continue;
+        };
+        let label = item["name"].as_str().map(str::to_string);
+        let show = api.post("/api/show").json(json!({ "model": id }));
+        let id = id.to_string();
 
-            Some(model(id, item["name"].as_str(), None, Vec::new()))
-        })
-        .collect())
+        details.push(laravel::task::spawn(async move {
+            // A model whose details cannot be read is still listed, with what it reads unknown.
+            let show: Value = match show.await {
+                Ok(response) => response.json().unwrap_or_default(),
+                Err(_) => Value::Null,
+            };
+
+            ollama_model(&id, label.as_deref(), &show)
+        }));
+    }
+
+    let mut models = Vec::new();
+
+    for model in details {
+        models.push(model.await.map_err(|error| CatalogError::Failed(error.to_string()))?);
+    }
+
+    Ok(models)
+}
+
+/// A model of Ollama from what `/api/show` tells of it: its capabilities, and the context length of its architecture.
+fn ollama_model(id: &str, label: Option<&str>, show: &Value) -> AiModel {
+    let capabilities = strings(&show["capabilities"]);
+    let modalities = match capabilities.is_empty() {
+        true => Vec::new(),
+        false if capabilities.iter().any(|capability| capability == "vision") => vec!["text", "image"],
+        false => vec!["text"],
+    };
+    let context_window = show["model_info"].as_object().and_then(|info| {
+        info.iter()
+            .find(|(key, _)| key.ends_with(".context_length"))
+            .and_then(|(_, length)| length.as_u64())
+    });
+
+    model(
+        id,
+        label,
+        context_window,
+        modalities.into_iter().map(str::to_string).collect(),
+    )
 }
 
 /// The OpenAI API, also spoken by DeepSeek, xAI, Groq, Mistral and the providers of the user.

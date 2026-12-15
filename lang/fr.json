@@ -2964,5 +2964,8 @@
     "validation.url": "Le :attribute doit être une URL valide.",
     "validation.uuid": "Le :attribute doit être un UUID valide.",
     "tables.filters.title": "Filtres",
-    "settings.providers.messages.no_models": "Le fournisseur :provider ne propose aucun modèle : installez-en un, puis reconnectez-le."
+    "settings.providers.messages.no_models": "Le fournisseur :provider ne propose aucun modèle : installez-en un, puis reconnectez-le.",
+    "settings.providers.messages.refreshed": "La liste des modèles de :provider a été actualisée.",
+    "settings.models.refresh": "Actualiser la liste",
+    "settings.models.refresh_failed": "Impossible d'actualiser la liste des modèles"
 }
