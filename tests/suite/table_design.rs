@@ -1,5 +1,3 @@
-mod support;
-
 use std::path::PathBuf;
 
 use app::cloning::connection::Database;
@@ -13,7 +11,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-use support::fake_model::{FakeModel, MODEL, Script};
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 
 /// The shop of the tests of opendb, as Laravel writes it on SQLite: three customers, and their three orders.
 struct Shop {

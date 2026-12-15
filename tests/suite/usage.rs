@@ -1,5 +1,3 @@
-mod support;
-
 use app::models::{AiFeature, Conversation, DriverConfig, Project, UsageRecord, User};
 use app::privileges::{self, Grantee, Privilege};
 use laravel::model::create;
@@ -7,7 +5,7 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use support::fake_model::{FakeModel, MODEL, Script};
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 
 /// A call to a model, recorded at `at`.
 struct Call {

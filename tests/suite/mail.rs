@@ -1,5 +1,3 @@
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +13,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-use support::fake_model::{FakeModel, MODEL, Script};
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 
 /// An SMTP server answering every command, keeping the data of each mail it receives.
 struct FakeSmtp {

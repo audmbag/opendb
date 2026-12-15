@@ -1,14 +1,12 @@
-mod support;
-
 use std::path::PathBuf;
 
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 use app::cloning::connection::Database;
 use app::models::{ConnectionSettings, Driver, DriverConfig, Project, ProjectPolicy, User};
 use app::ssh::Tunnels;
 use laravel::http::client::Attachment;
 use laravel::model::create;
 use laravel::testing::prelude::*;
-use support::fake_model::{FakeModel, MODEL, Script};
 
 /// A project whose folder is new, on a SQLite shop of three customers, with its address.
 struct Shop {

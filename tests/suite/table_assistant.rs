@@ -1,5 +1,3 @@
-mod support;
-
 use app::cloning::connection::Database;
 use app::models::{ConnectionSettings, Driver, DriverConfig, Project, Provider, User};
 use app::ssh::Tunnels;
@@ -7,7 +5,7 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-use support::fake_model::{FakeModel, MODEL, Script};
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 
 /// A SQLite shop of customers and their orders, with a table hidden from the agent.
 struct Shop {

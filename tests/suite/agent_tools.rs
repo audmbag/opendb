@@ -1,5 +1,3 @@
-mod support;
-
 use std::path::PathBuf;
 
 use app::ai::instructions::AccessMode;
@@ -17,7 +15,7 @@ use laravel::model::create;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-use support::fake_model::{FakeModel, MODEL, Script};
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 
 /// A SQLite shop: three customers, and five orders, each of a customer.
 async fn shop_database() -> laravel::Result<PathBuf> {

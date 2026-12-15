@@ -41,11 +41,13 @@ async fn append(line: String) -> std::io::Result<()> {
         tokio::fs::create_dir_all(directory).await?;
     }
 
-    tokio::fs::OpenOptions::new()
+    let mut journal = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .await?
-        .write_all(line.as_bytes())
-        .await
+        .await?;
+
+    journal.write_all(line.as_bytes()).await?;
+    // A tokio file hands the bytes to a thread of its own: without a flush, the answer may leave before they are written.
+    journal.flush().await
 }

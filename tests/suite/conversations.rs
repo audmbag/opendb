@@ -1,5 +1,3 @@
-mod support;
-
 use app::models::{
     AiModel, Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, Role, ToolPart,
     ToolState, User,
@@ -9,7 +7,7 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-use support::fake_model::{FakeModel, MODEL, Script};
+use crate::support::fake_model::{FakeModel, MODEL, Script};
 
 /// A project with its connection, and a conversation of the user there.
 async fn conversation_of(user: &User) -> laravel::Result<(Project, Conversation)> {
