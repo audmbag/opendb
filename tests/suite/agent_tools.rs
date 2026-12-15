@@ -417,6 +417,7 @@ fn items_statements(driver: Driver) -> [&'static str; 2] {
 }
 
 #[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
 async fn a_read_query_reads_the_types_of_every_engine(_app: Application) -> laravel::Result<()> {
     let tunnels = laravel::resolve::<Tunnels>().await?;
 
@@ -768,6 +769,7 @@ async fn the_agent_writes_only_in_the_read_write_mode(_app: Application) -> lara
 }
 
 #[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
 async fn the_rows_a_write_would_change_are_counted_only_when_they_can_be_rolled_back(
     _app: Application,
 ) -> laravel::Result<()> {
@@ -1102,6 +1104,7 @@ fn tickets_statements(driver: Driver) -> Vec<&'static str> {
 }
 
 #[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
 async fn a_record_is_written_in_every_engine(_app: Application) -> laravel::Result<()> {
     let tunnels = laravel::resolve::<Tunnels>().await?;
     let schemas = laravel::resolve::<Schemas>().await?;

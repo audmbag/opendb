@@ -727,7 +727,7 @@ async fn clone_ledger_and_check(source: Driver, target: Driver, anonymised: bool
 
         // The index on an expression is translated, unless the target indexes no expression or, for MySQL, has no
         // partial index.
-        let older = older_mysql().await?;
+        let older = (source == Driver::Mysql || target == Driver::Mysql) && older_mysql().await?;
         let indexed = match source {
             Driver::Mysql => !older,
             Driver::Mariadb => false,
