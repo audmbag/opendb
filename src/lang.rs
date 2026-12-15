@@ -58,6 +58,154 @@ impl Locale {
 
         message
     }
+
+    /// The form of the message for the count, like `trans_choice` of Laravel: its forms are separated by `|`, and one
+    /// may name the counts it is for, as `{0}`, `[2,*]` or `[1,4]`; otherwise the first is the singular. `:count` is
+    /// replaced by the count.
+    pub fn choice(self, key: &str, count: u64, replacements: &[(&str, &str)]) -> String {
+        let forms = self.message(key, &[]);
+        let forms: Vec<&str> = forms.split('|').collect();
+        let explicit = forms.iter().find_map(|form| {
+            let (counts, text) = Self::counted_form(form)?;
+
+            counts.contains(&count).then_some(text)
+        });
+        let form = explicit.unwrap_or_else(|| {
+            let plain: Vec<&str> = forms
+                .iter()
+                .map(|form| Self::counted_form(form).map_or(*form, |(_, text)| text))
+                .collect();
+            let singular = match self {
+                Self::French => count <= 1,
+                Self::English => count == 1,
+            };
+
+            if singular || plain.len() == 1 {
+                plain[0]
+            } else {
+                plain[1]
+            }
+        });
+        let count = count.to_string();
+        let mut message = form.trim().replace(":count", &count);
+
+        for (name, value) in replacements {
+            message = message.replace(&format!(":{name}"), value);
+        }
+
+        message
+    }
+
+    /// The counts a form like `{0} none` or `[2,*] many` is for, and its text.
+    fn counted_form(form: &str) -> Option<(std::ops::RangeInclusive<u64>, &str)> {
+        let form = form.trim_start();
+        let (open, close) = match form.chars().next()? {
+            '{' => ('{', '}'),
+            '[' => ('[', ']'),
+            _ => return None,
+        };
+        let end = form.find(close)?;
+        let inside = &form[open.len_utf8()..end];
+        let text = &form[end + close.len_utf8()..];
+        let bound = |value: &str, unbounded: u64| match value.trim() {
+            "*" => Some(unbounded),
+            number => number.parse::<u64>().ok(),
+        };
+        let counts = match inside.split_once(',') {
+            Some((from, to)) => bound(from, 0)?..=bound(to, u64::MAX)?,
+            None => {
+                let count = bound(inside, 0)?;
+
+                count..=count
+            }
+        };
+
+        Some((counts, text))
+    }
+
+    /// A message of the server in this language: a `{key, params}` translated, its parameters translated too when they
+    /// are messages, or a text as it was written, like `translateMessage` of the pages.
+    pub fn translate(self, message: &serde_json::Value) -> String {
+        match message {
+            serde_json::Value::String(text) if text.starts_with('{') => match serde_json::from_str(text) {
+                Ok(parsed @ serde_json::Value::Object(_)) => self.translate(&parsed),
+                _ => text.clone(),
+            },
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .map(|part| self.translate(part))
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            serde_json::Value::Object(object) => {
+                let Some(key) = object.get("key").and_then(serde_json::Value::as_str) else {
+                    return String::new();
+                };
+                let params: Vec<(String, String)> = object
+                    .get("params")
+                    .and_then(serde_json::Value::as_object)
+                    .map(|params| {
+                        params
+                            .iter()
+                            .map(|(name, value)| {
+                                let value = match value {
+                                    serde_json::Value::String(text) => text.clone(),
+                                    serde_json::Value::Object(_) => self.translate(value),
+                                    other => other.to_string(),
+                                };
+
+                                (name.clone(), value)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let params: Vec<(&str, &str)> = params
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect();
+
+                self.message(key, &params)
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// A validation message, which the server gives as the key of its translation or as a JSON `{key, params}`, with
+    /// the field named by the key the form gives, or else by `validation.attributes`, or else by its own name, like
+    /// `translateError` of the pages.
+    pub fn validation_message(self, field: &str, message: &str, attribute_key: Option<&str>) -> String {
+        let attribute_key = attribute_key.map_or_else(|| format!("validation.attributes.{field}"), str::to_owned);
+        let translated = self.message(&attribute_key, &[]);
+        let attribute = if translated == attribute_key {
+            field.to_owned()
+        } else {
+            translated
+        };
+
+        match serde_json::from_str::<serde_json::Value>(message) {
+            Ok(serde_json::Value::Object(mut object))
+                if object.get("key").is_some_and(serde_json::Value::is_string) =>
+            {
+                let params = object
+                    .entry("params")
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+
+                if !params.is_object() {
+                    *params = serde_json::Value::Object(serde_json::Map::new());
+                }
+
+                if let Some(params) = params.as_object_mut() {
+                    params
+                        .entry("attribute")
+                        .or_insert_with(|| serde_json::Value::String(attribute.clone()));
+                }
+
+                self.translate(&serde_json::Value::Object(object))
+            }
+            _ => self.message(message, &[("attribute", &attribute)]),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -78,5 +226,40 @@ mod tests {
             "Le jeton « Zed » est révoqué."
         );
         assert_eq!(Locale::French.message("missing.key", &[]), "missing.key");
+    }
+
+    #[test]
+    fn the_form_is_chosen_by_the_count() {
+        let question = |count| Locale::French.choice("users.questions.delete_role", count, &[("name", "Lecteurs")]);
+
+        assert_eq!(question(0), "Supprimer le rôle « Lecteurs » ?");
+        assert!(question(1).ends_with("Son utilisateur perdra ses privilèges."));
+        assert!(question(3).ends_with("Ses 3 utilisateurs perdront ses privilèges."));
+    }
+
+    #[test]
+    fn a_validation_message_names_its_field() {
+        assert_eq!(
+            Locale::French.validation_message("name", "validation.required", Some("attributes.username")),
+            "Le champ nom d'utilisateur est obligatoire."
+        );
+        assert_eq!(
+            Locale::French.validation_message(
+                "name",
+                r#"{"key":"validation.max.string","params":{"max":"50"}}"#,
+                Some("attributes.username"),
+            ),
+            "Le texte de nom d'utilisateur ne peut contenir plus de 50 caractères."
+        );
+        assert_eq!(
+            Locale::French.translate(&serde_json::json!({
+                "key": "privileges.errors.invalid_level",
+                "params": { "privilege": "CLONE", "level": { "key": "privileges.levels.table" } },
+            })),
+            format!(
+                "Le privilège CLONE ne peut pas être accordé au niveau « {} ».",
+                Locale::French.message("privileges.levels.table", &[])
+            )
+        );
     }
 }

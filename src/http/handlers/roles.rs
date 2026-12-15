@@ -1,17 +1,13 @@
 //! The roles of opendb, named sets of privileges given to users like the roles of MySQL 8, managed with the CREATE
 //! USER privilege.
 
-use std::collections::HashMap;
-
 use laravel::auth::Authenticated;
-use laravel::db::{self, col};
 use laravel::http::{Created, Json};
-use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::time::Timestamp;
-use serde::Serialize;
+use laravel::validation::{Rule, Rules, Validate, ValidatesRequest};
 use serde_json::{Value, json};
 
+use crate::accounts;
 use crate::models::{AccessRole, RolePolicy, User};
 
 /// A role created, like CREATE ROLE in MySQL.
@@ -28,67 +24,48 @@ pub struct NewRole {
     pub description: Option<String>,
 }
 
-/// A role renamed or described again.
+/// A role renamed or described again. Its name must be unique among the other roles, which
+/// [`ChangedRole::rules_for`] adds.
 #[laravel::input]
-#[validate(authenticated)]
 pub struct ChangedRole {
     #[validate(
         required.message("validation.required"),
         max_length(60).message(r#"{"key":"validation.max.string","params":{"max":":max"}}"#),
-        unique(AccessRole::name, ignore = route("access_role")).message("validation.unique"),
     )]
     pub name: String,
     #[validate(max_length(255).message(r#"{"key":"validation.max.string","params":{"max":":max"}}"#))]
     pub description: Option<String>,
 }
 
-/// A role as the list of the roles shows it, with the number of its users.
-#[derive(Serialize)]
-struct RoleSummary {
-    id: u64,
-    name: String,
-    description: Option<String>,
-    created_at: Timestamp,
-    updated_at: Timestamp,
-    users_count: u64,
+impl ChangedRole {
+    /// The rules of the role's form: those of its fields, and a name no other role has. The console checks its answers
+    /// with them too.
+    pub fn rules_for(role: &AccessRole) -> Rules {
+        Self::declared_rules().field(
+            "name",
+            [Rule::from(
+                Rule::unique(AccessRole::name)
+                    .ignore(role.id)
+                    .message("validation.unique"),
+            )],
+        )
+    }
 }
 
-impl RoleSummary {
-    fn of(role: AccessRole, users_count: u64) -> Self {
-        RoleSummary {
-            id: role.id,
-            name: role.name,
-            description: role.description,
-            created_at: role.created_at,
-            updated_at: role.updated_at,
-            users_count,
-        }
+impl ValidatesRequest for ChangedRole {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        request.authenticated().await
+    }
+
+    async fn rules(&self, request: &Request, _rules: Rules) -> laravel::Result<Rules> {
+        Ok(Self::rules_for(&request.model::<AccessRole>("access_role").await?))
     }
 }
 
 pub async fn index(Authenticated(actor): Authenticated<User>) -> laravel::Result<Json<Value>> {
     actor.authorize(RolePolicy::manage, ()).await?;
 
-    let holders: Vec<u64> = db::table("role_user").pluck::<u64>("role_id").await?;
-    let mut counts: HashMap<u64, u64> = HashMap::new();
-
-    for role in holders {
-        *counts.entry(role).or_default() += 1;
-    }
-
-    let roles: Vec<RoleSummary> = AccessRole::query()
-        .order_by(AccessRole::name)
-        .get()
-        .await?
-        .into_iter()
-        .map(|role| {
-            let count = counts.get(&role.id).copied().unwrap_or_default();
-
-            RoleSummary::of(role, count)
-        })
-        .collect();
-
-    Ok(Json(json!({ "data": roles })))
+    Ok(Json(json!({ "data": accounts::roles().await? })))
 }
 
 pub async fn store(
@@ -98,40 +75,26 @@ pub async fn store(
     actor.authorize(RolePolicy::manage, ()).await?;
 
     let NewRole { name, description } = input;
-    let role = create!(AccessRole {
-        name: name.clone(),
-        description: description.filter(|text| !text.is_empty()),
-    })
-    .await?;
+    let role = accounts::create_role(&name, description).await?;
 
     Ok(Created(json!({
-        "data": RoleSummary::of(role, 0),
+        "data": role,
         "message": { "key": "users.messages.role_created", "params": { "name": name } },
     })))
 }
 
 pub async fn update(
-    mut access_role: AccessRole,
+    access_role: AccessRole,
     Authenticated(actor): Authenticated<User>,
     Valid(input): Valid<ChangedRole>,
 ) -> laravel::Result<Json<Value>> {
     actor.authorize(RolePolicy::manage, ()).await?;
 
     let ChangedRole { name, description } = input;
-
-    update!(access_role {
-        name: name.clone(),
-        description: description.filter(|text| !text.is_empty()),
-    })
-    .await?;
-
-    let users_count = db::table("role_user")
-        .filter(col("role_id").eq(access_role.id))
-        .count()
-        .await?;
+    let role = accounts::update_role(access_role, &name, description).await?;
 
     Ok(Json(json!({
-        "data": RoleSummary::of(access_role, users_count),
+        "data": role,
         "message": { "key": "users.messages.role_updated", "params": { "name": name } },
     })))
 }
@@ -145,7 +108,7 @@ pub async fn destroy(
 
     let name = access_role.name.clone();
 
-    db::transaction(async |_| access_role.remove().await).await?;
+    laravel::db::transaction(async |_| access_role.remove().await).await?;
 
     Ok(Json(json!({
         "message": { "key": "users.messages.role_deleted", "params": { "name": name } },

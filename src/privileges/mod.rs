@@ -99,6 +99,16 @@ impl Privilege {
     }
 
     /// The keyword of the privilege in a GRANT statement, like `SEND MAIL`.
+    /// The privilege a user types, like `send-mail`, `SEND MAIL` or `send_mail`.
+    pub fn from_keyword(keyword: &str) -> Option<Privilege> {
+        let words: Vec<&str> = keyword
+            .split(|character: char| character.is_whitespace() || character == '-' || character == '_')
+            .filter(|word| !word.is_empty())
+            .collect();
+
+        Privilege::named(&words.join("_").to_lowercase())
+    }
+
     pub fn keyword(self) -> String {
         self.value().replace('_', " ").to_uppercase()
     }
@@ -199,6 +209,12 @@ mod tests {
         assert_eq!(Privilege::SendMail.keyword(), "SEND MAIL");
         assert_eq!(Privilege::named("manage_project"), Some(Privilege::ManageProject));
         assert_eq!(Privilege::named("drop table"), None);
+        assert_eq!(Privilege::from_keyword(" send-mail "), Some(Privilege::SendMail));
+        assert_eq!(
+            Privilege::from_keyword("MANAGE PROJECT"),
+            Some(Privilege::ManageProject)
+        );
+        assert_eq!(Privilege::from_keyword("drop table"), None);
     }
 
     #[test]

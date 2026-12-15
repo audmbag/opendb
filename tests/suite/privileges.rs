@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use app::cloning::connection::Database;
+use app::lang::Locale;
 use app::models::{AccessRole, ConnectionSettings, Conversation, Driver, DriverConfig, Project, User};
 use app::privileges::{self, Grantee, Privilege, PrivilegeSet};
 use app::ssh::Tunnels;
@@ -636,6 +637,246 @@ async fn a_conversation_is_refused_once_the_user_holds_nothing_on_its_project(ap
         .acting_as(&shop.alice)
         .await
         .assert_forbidden();
+
+    Ok(())
+}
+
+/// The question of the login of the commands, which every command of the accounts asks first.
+fn login_question() -> String {
+    Locale::of_system().message("login.password", &[])
+}
+
+#[laravel::test]
+async fn the_users_are_managed_from_the_terminal_with_the_rules_of_the_page(app: Application) -> laravel::Result<()> {
+    let admin = admin().await?;
+    let locale = Locale::of_system();
+    let password = locale.message("users.fields.password", &[]);
+    let confirmation = locale.message("users.fields.password_confirmation", &[]);
+    let analyst = locale.message("privileges.roles.analyst.name", &[]);
+
+    app.command_args(["user:create", "bob", "--role", &analyst, "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .expects_password(&password, "un-secret-solide")
+        .expects_password(&confirmation, "un-secret-solide")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&locale.message("users.messages.created", &[("name", "bob")]));
+
+    let bob = User::query().filter(User::name.eq("bob")).first_or_fail().await?;
+
+    assert!(PrivilegeSet::of(&bob).await?.allows(Privilege::Export, None, None));
+
+    // The name is unique and the confirmation must match, as on the page, with its messages.
+    app.command_args(["user:create", "bob", "--role", &analyst, "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .expects_password(&password, "un-secret-solide")
+        .expects_password(&confirmation, "autre-chose")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(&locale.validation_message(
+            "name",
+            "validation.unique",
+            Some("attributes.username"),
+        ))
+        .assert_error_output_contains(&locale.validation_message(
+            "password",
+            "validation.confirmed",
+            Some("attributes.password"),
+        ));
+
+    // An unknown role is refused, and keeping its own name is no conflict.
+    app.command_args(["user:update", "bob", "--role", "ghost", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(&locale.message("users.errors.unknown_role", &[("name", "ghost")]));
+    app.command_args(["user:update", "bob", "--rename", "bob", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+    app.command_args(["user:update", "bob", "--rename", "robert", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+    app.command_args(["user:list", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful()
+        .assert_output_contains("robert")
+        .assert_output_contains(&analyst);
+
+    // Nobody deletes the root, nor manages the accounts without CREATE USER.
+    let root = the_root().await?;
+
+    app.command_args(["user:delete", &root.name, "--force", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(&locale.message("users.errors.root_deleted", &[]));
+    app.command_args(["user:list", "--name", "robert"])
+        .expects_password(login_question(), "un-secret-solide")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(&locale.message("users.errors.denied", &[]));
+
+    app.command_args(["user:delete", "robert", "--force", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+    assert!(User::find(bob.id).await?.is_none());
+    assert_eq!(admin.name, "admin");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_roles_are_managed_from_the_terminal(app: Application) -> laravel::Result<()> {
+    admin().await?;
+    let alice = create!(User::factory() { name: "alice" }).await?;
+    let locale = Locale::of_system();
+
+    app.command_args([
+        "role:create",
+        "auditor",
+        "--description",
+        "Reads everything",
+        "--name",
+        "admin",
+    ])
+    .expects_password(login_question(), "password")
+    .await
+    .assert_successful();
+    app.command_args(["role:update", "auditor", "--rename", "controller", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+
+    let role = AccessRole::query()
+        .filter(AccessRole::name.eq("controller"))
+        .first_or_fail()
+        .await?;
+
+    assert_eq!(role.description.as_deref(), Some("Reads everything"));
+
+    app.command_args(["role:assign", "controller", "alice", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+    assert_eq!(role.user_ids().await?, vec![alice.id]);
+
+    // The question names how many users lose the role.
+    app.command_args(["role:delete", "controller", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .expects_confirmation(
+            locale.choice("users.questions.delete_role", 1, &[("name", "controller")]),
+            false,
+        )
+        .await
+        .assert_successful();
+    app.command_args(["role:assign", "controller", "alice", "--revoke", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+    assert!(role.user_ids().await?.is_empty());
+
+    app.command_args(["role:delete", "controller", "--force", "--name", "admin"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful();
+    assert!(AccessRole::find(role.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn privileges_are_granted_from_the_terminal_on_the_levels_they_allow(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open().await?;
+    let locale = Locale::of_system();
+    let owner = shop.owner.name.clone();
+    let project = shop.project.name.clone();
+
+    app.command_args([
+        "privilege:grant",
+        "alice",
+        "--privilege",
+        "select,insert",
+        "--project",
+        &project,
+        "--table",
+        "orders",
+        "--name",
+        &owner,
+    ])
+    .expects_password(login_question(), "password")
+    .await
+    .assert_successful()
+    .assert_output_contains("GRANT SELECT, INSERT ON");
+
+    assert!(
+        PrivilegeSet::of(&shop.alice)
+            .await?
+            .allows(Privilege::Insert, Some(&shop.project.key()), Some("orders"))
+    );
+
+    // A privilege of the administration is refused on a project, with the message of the page.
+    app.command_args([
+        "privilege:grant",
+        "alice",
+        "--privilege",
+        "clone",
+        "--project",
+        &project,
+        "--table",
+        "orders",
+        "--name",
+        &owner,
+    ])
+    .expects_password(login_question(), "password")
+    .await
+    .assert_failed()
+    .assert_error_output_contains(&locale.translate(&serde_json::json!({
+        "key": "privileges.errors.invalid_level",
+        "params": { "privilege": "CLONE", "level": { "key": "privileges.levels.table" } },
+    })));
+    app.command_args([
+        "privilege:grant",
+        "alice",
+        "--privilege",
+        "drop-everything",
+        "--name",
+        &owner,
+    ])
+    .expects_password(login_question(), "password")
+    .await
+    .assert_failed();
+
+    app.command_args([
+        "privilege:revoke",
+        "alice",
+        "--privilege",
+        "all",
+        "--project",
+        &project,
+        "--table",
+        "orders",
+        "--name",
+        &owner,
+    ])
+    .expects_password(login_question(), "password")
+    .await
+    .assert_successful()
+    .assert_output_contains("GRANT USAGE ON *.*");
+
+    // Alice reads her own privileges, but not those of the others.
+    app.command_args(["privilege:show", "--name", "alice"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_successful()
+        .assert_output_contains("TO 'alice'");
+    app.command_args(["privilege:show", &owner, "--name", "alice"])
+        .expects_password(login_question(), "password")
+        .await
+        .assert_failed();
 
     Ok(())
 }

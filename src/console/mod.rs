@@ -1,6 +1,10 @@
 mod account;
+mod form;
 mod inspire;
 mod mcp;
+mod privileges;
+mod roles;
+mod users;
 
 use laravel::schedule::{self, Schedule};
 

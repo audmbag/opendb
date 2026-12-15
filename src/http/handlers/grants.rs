@@ -147,7 +147,18 @@ pub async fn destroy(
 
 /// Grant the privileges, or revoke them (only the grant option when it is sent), then give what the grantee now holds.
 async fn change(actor: User, input: GrantInput, grants: bool) -> laravel::Result<Json<Value>> {
-    let actor_privileges = PrivilegeSet::of(&actor).await?;
+    let (grantee, project) = apply(&actor, &input, grants).await?;
+
+    Ok(Json(json!({
+        "data": privileges_of(&actor, &grantee, project.as_ref()).await?,
+        "message": { "key": if grants { "users.messages.granted" } else { "users.messages.revoked" } },
+    })))
+}
+
+/// Grant the privileges of a valid input, or revoke them, once the actor's own privileges allow it, and give the
+/// grantee and the project. The console grants and revokes through it too.
+pub async fn apply(actor: &User, input: &GrantInput, grants: bool) -> laravel::Result<(Grantee, Option<Project>)> {
+    let actor_privileges = PrivilegeSet::of(actor).await?;
     let project_id = input.project_id.clone().filter(|id| !id.is_empty());
     let table = input.table.clone().filter(|table| !table.is_empty());
 
@@ -155,7 +166,7 @@ async fn change(actor: User, input: GrantInput, grants: bool) -> laravel::Result
         return Err(laravel::abort_with(403, crate::models::UNAUTHORIZED));
     }
 
-    let (grantee, privileges, project) = checked(&input, project_id.as_deref(), table.as_deref()).await?;
+    let (grantee, privileges, project) = checked(input, project_id.as_deref(), table.as_deref()).await?;
 
     let changed = if grants {
         privileges::grant(
@@ -180,19 +191,14 @@ async fn change(actor: User, input: GrantInput, grants: bool) -> laravel::Result
     };
 
     match changed {
-        Ok(()) => {}
-        Err(GrantError::Database(error)) => return Err(error),
+        Ok(()) => Ok((grantee, project)),
+        Err(GrantError::Database(error)) => Err(error),
         Err(refused) => {
             let message = refused.message().map(|message| message.to_string()).unwrap_or_default();
 
             invalid!(privileges => message);
         }
     }
-
-    Ok(Json(json!({
-        "data": privileges_of(&actor, &grantee, project.as_ref()).await?,
-        "message": { "key": if grants { "users.messages.granted" } else { "users.messages.revoked" } },
-    })))
 }
 
 /// The grantee, the privileges and the project of a valid request, or the errors of its fields.
