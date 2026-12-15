@@ -23,6 +23,7 @@ import type {
     QueryResultsToolUIPart,
     RecordKey,
     RecordToolUIPart,
+    ShemaDiagramToolUIPart,
 } from '@/types/agent';
 
 export type ConversationArtifact = {
@@ -42,6 +43,19 @@ type Translator = ReturnType<typeof useLaravelReactI18n>;
  */
 const summarize = (part: CustomOutputToolUIPart, { t, tChoice }: Translator): ArtifactSummary => {
     switch (part.type) {
+        case AgentTools.ShowSchemaDiagram: {
+            const { focusedTable, displayedTablesCount } = (part as ShemaDiagramToolUIPart).output;
+
+            return {
+                title: focusedTable ? t('ai.artifacts.schema_of', { table: focusedTable }) : t('flow.database_schema'),
+                description:
+                    displayedTablesCount === undefined
+                        ? undefined
+                        : tChoice('tables.counts.tables', displayedTablesCount, {
+                              count: formatNumber(displayedTablesCount),
+                          }),
+            };
+        }
         case AgentTools.ShowQueryResults: {
             const { title, totalRows } = (part as QueryResultsToolUIPart).output;
 

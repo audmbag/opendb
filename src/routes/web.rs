@@ -9,8 +9,8 @@ use crate::http::handlers::{
     roles, session, settings, sql_editor, table_assistant, table_design, tables, tool_forms, usage, users,
 };
 use crate::http::middleware::{
-    can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project, can_view_project,
-    writable_project,
+    active_project, can_clone_project, can_manage_project, can_manage_providers, can_view_conversation_project,
+    can_view_project, writable_project,
 };
 
 pub fn routes(route: &mut Router) {
@@ -170,7 +170,8 @@ pub fn routes(route: &mut Router) {
                 });
             });
 
-        route.prefix("/{project}").middleware(can_view_project).group(|route| {
+        let open_project = (active_project, can_view_project);
+        route.prefix("/{project}").middleware(open_project).group(|route| {
             route.get("/", project_home::show);
             route.get("/conversations", conversations::index);
             route.get("/conversations/search", conversation_search::index);

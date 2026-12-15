@@ -5,7 +5,17 @@ use laravel::http::{Next, middleware};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::models::{Conversation, Project, ProjectPolicy, ProviderPolicy, User};
+use crate::models::{Conversation, Project, ProjectPolicy, ProjectStatus, ProviderPolicy, User};
+
+/// A draft has no pages until the last step of its creation: its routes answer as if it did not exist.
+#[middleware]
+pub async fn active_project(project: Project, request: Request, next: Next) -> laravel::Result<Response> {
+    if project.status == ProjectStatus::Draft {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(next.run(request).await)
+}
 
 /// The pages of a project open to who holds a privilege on it or on one of its tables.
 #[middleware]

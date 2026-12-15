@@ -1,6 +1,6 @@
-use app::models::{Driver, DriverConfig, Project, User};
+use app::models::{Driver, DriverConfig, Project, ProjectStatus, User};
 use app::privileges::{self, Grantee, Privilege};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::process;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -94,6 +94,33 @@ async fn a_draft_or_an_unknown_project_has_no_page(app: Application) -> laravel:
         .await
         .assert_not_found();
     app.get(format!("/{}", laravel::str::ulid()))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_draft_whose_connection_is_saved_answers_none_of_its_routes(app: Application) -> laravel::Result<()> {
+    let user = User::factory().root().create().await?;
+    let config = DriverConfig::factory().create().await?;
+    let mut draft = Project::find_or_fail(config.project_id).await?;
+    update!(draft {
+        status: ProjectStatus::Draft
+    })
+    .await?;
+
+    app.get(format!("/{}/schema/database", draft.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.get(format!("/{}/tables/orders/rows", draft.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.post(format!("/{}/database/query", draft.id))
+        .json(json!({ "query": "select 1" }))
         .acting_as(&user)
         .await
         .assert_not_found();

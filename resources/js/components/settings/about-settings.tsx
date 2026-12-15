@@ -21,7 +21,7 @@ const Path = ({ value }: { value: string }) => (
 );
 
 /**
- * The running application, and where it keeps its data. Emptying the cache comes with the cache of the schemas.
+ * The running application, and where it keeps its data.
  */
 export default function AboutSettings() {
     const { t } = useLaravelReactI18n();

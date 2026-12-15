@@ -29,7 +29,7 @@ use crate::models::{
 /// The encryption of a server that has none, among the choices of the encryptions.
 const NO_ENCRYPTION: &str = "none";
 
-/// Change the global settings: agent, exports, account, AI providers, mail and cache.
+/// Change the global settings: agent, exports, account, AI providers and mail, and show the application.
 #[command("settings")]
 pub async fn settings(
     /// The username to log in with; the password is always asked.

@@ -102,13 +102,8 @@ pub async fn show(project: Project, Authenticated(user): Authenticated<User>) ->
 }
 
 /// The project as its pages show it, with its saved connection: its address and its SSH tunnel only for who manages
-/// the project. A
-/// draft has no page until its connection is saved.
+/// the project.
 pub async fn project_page(project: Project, user: &User) -> laravel::Result<(ProjectPage, Option<DriverConfig>)> {
-    if project.status == ProjectStatus::Draft {
-        return Err(laravel::abort(404));
-    }
-
     let config = DriverConfig::query()
         .filter(DriverConfig::project_id.eq(project.id))
         .first()
