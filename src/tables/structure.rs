@@ -243,7 +243,7 @@ fn default_text(column: &ColumnSchema) -> Option<String> {
 fn index(index: &IndexSchema) -> Index {
     Index {
         name: index.name.clone(),
-        columns: index.columns.clone(),
+        columns: index.columns.iter().chain(&index.expressions).cloned().collect(),
         unique: index.unique,
     }
 }

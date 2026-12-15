@@ -89,7 +89,7 @@ fn schema_table(table: &TableSchema) -> SchemaTable {
         .iter()
         .map(|index| SchemaIndex {
             name: index.name.clone(),
-            columns: index.columns.clone(),
+            columns: index.columns.iter().chain(&index.expressions).cloned().collect(),
             unique: index.unique,
         })
         .collect();
@@ -153,8 +153,10 @@ pub fn focus(tables: &[SchemaTable], root: &str, depth: usize) -> Option<Vec<Sch
         return None;
     }
 
-    let mut neighbours: HashMap<&str, HashSet<&str>> =
-        tables.iter().map(|table| (table.name.as_str(), HashSet::new())).collect();
+    let mut neighbours: HashMap<&str, HashSet<&str>> = tables
+        .iter()
+        .map(|table| (table.name.as_str(), HashSet::new()))
+        .collect();
 
     for table in tables {
         for key in &table.foreign_keys {

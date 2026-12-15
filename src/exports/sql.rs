@@ -130,6 +130,7 @@ fn same_family(family: Family) -> Dialects {
         source: family,
         target: family,
         target_is_mariadb: true,
+        target_takes_text_defaults: true,
     }
 }
 
@@ -211,7 +212,8 @@ fn postgres_definition(table: &TableSchema, index_names: &mut HashSet<String>) -
     let mut after_rows: Vec<String> = dialects
         .create_indexes(table, index_names)
         .iter()
-        .map(|index| if_not_exists(index))
+        .filter_map(|index| index.as_deref().ok())
+        .map(if_not_exists)
         .collect();
 
     after_rows.extend(

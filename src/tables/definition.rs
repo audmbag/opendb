@@ -49,6 +49,7 @@ fn postgres(table: &TableSchema) -> String {
         source: Family::Postgres,
         target: Family::Postgres,
         target_is_mariadb: false,
+        target_takes_text_defaults: true,
     };
     let extras = TableExtras {
         generated: table
@@ -64,7 +65,11 @@ fn postgres(table: &TableSchema) -> String {
     };
     let foreign_keys: Vec<_> = table.foreign_keys.iter().collect();
     let create = indent(&dialects.create_table(table, &foreign_keys, &extras));
-    let indexes = dialects.create_indexes(table, &mut HashSet::new());
+    // The table is written for its own engine, which takes all its indexes.
+    let indexes = dialects
+        .create_indexes(table, &mut HashSet::new())
+        .into_iter()
+        .filter_map(Result::ok);
 
     std::iter::once(create)
         .chain(indexes)

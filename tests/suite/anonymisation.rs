@@ -428,17 +428,20 @@ async fn the_remapped_keys_are_renewed_and_the_foreign_keys_follow_them(app: App
     Ok(())
 }
 
-/// A league of 60 players, each with a unique nickname and a unique number within their team.
+/// A league of 60 players, each with a unique nickname, badge and alias whatever its case, and a unique number
+/// within their team.
 async fn league() -> laravel::Result<ConnectionSettings> {
     let settings = sqlite("league");
     let mut database = open(&settings, true).await?;
 
     for statement in [
         "create table players (id integer primary key, nickname varchar(4) not null unique, \
-         team varchar(10) not null, number integer not null, unique (team, number))",
-        "insert into players (id, nickname, team, number) \
+         team varchar(10) not null, number integer not null, badge integer not null unique, alias varchar(10), \
+         unique (team, number))",
+        "create unique index players_alias_unique on players (lower(alias))",
+        "insert into players (id, nickname, team, number, badge, alias) \
          with recursive n(i) as (select 1 union all select i + 1 from n where i < 60) \
-         select i, 'p' || i, 'team' || (i % 2), i from n",
+         select i, 'p' || i, 'team' || (i % 2), i, i, 'Alias' || i from n",
     ] {
         database.execute(statement).await?;
     }
@@ -469,6 +472,8 @@ async fn the_fake_values_of_a_unique_index_stay_distinct(app: Application) -> la
                         "nickname": { "strategy": "fake", "fakerMethod": "bothify", "fakerArguments": ["?"] },
                         // 40 numbers for the 30 players of each team.
                         "number": { "strategy": "fake", "fakerMethod": "numberBetween", "fakerArguments": [1, 40] },
+                        // The index compares `lower(alias)`.
+                        "alias": { "strategy": "fake", "fakerMethod": "bothify", "fakerArguments": ["?"] },
                     },
                 },
             },
@@ -477,7 +482,11 @@ async fn the_fake_values_of_a_unique_index_stay_distinct(app: Application) -> la
         .assert_ok()
         .assert_json_path("status", "success");
 
-    let players = rows(&target, "select nickname, team, cast(number as text) from players").await?;
+    let players = rows(
+        &target,
+        "select nickname, team, cast(number as text), alias from players",
+    )
+    .await?;
     let nicknames: std::collections::HashSet<String> = players
         .iter()
         .map(|row| row[0].clone().unwrap().to_lowercase())
@@ -487,8 +496,14 @@ async fn the_fake_values_of_a_unique_index_stay_distinct(app: Application) -> la
         .map(|row| (row[1].clone().unwrap(), row[2].clone().unwrap()))
         .collect();
 
+    let aliases: std::collections::HashSet<String> = players
+        .iter()
+        .map(|row| row[3].clone().unwrap().to_lowercase())
+        .collect();
+
     assert_eq!(players.len(), 60);
     assert_eq!(nicknames.len(), 60);
+    assert_eq!(aliases.len(), 60);
     assert!(nicknames.iter().all(|nickname| nickname.chars().count() <= 4));
     assert_eq!(numbers.len(), 60);
     assert!(
@@ -542,6 +557,49 @@ async fn a_unique_index_that_runs_out_of_fake_values_fails_its_table(app: Applic
 
     let _ = std::fs::remove_file(&source.database);
     let _ = std::fs::remove_file(&target.database);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_unique_column_whose_transformation_gives_too_few_values_stops_the_cloning_before_it_starts(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().root().create().await?;
+    let source = league().await?;
+    let target = sqlite("league_narrow");
+    let config = project_on(&source).await?;
+
+    let response = app
+        .post(format!("/projects/{}/save-with-cloning", config.project_id))
+        .acting_as(&user)
+        .header("accept", "application/json")
+        .json(json!({
+            "cloningId": "league-narrow",
+            "cloningDriverConfig": { "driver_id": "sqlite", "database": target.database, "create_database_if_not_exists": true },
+            "anonymisation": {
+                "automatic": true,
+                "locale": "en",
+                "tables": {
+                    // 50 badges can't go to 60 players.
+                    "players": { "badge": { "strategy": "fake", "fakerMethod": "numberBetween", "fakerArguments": [1, 50] } },
+                },
+            },
+        }))
+        .await;
+    let field = "anonymisation.tables.players.badge";
+
+    response.assert_unprocessable().assert_invalid(&[field]);
+
+    let body: Value = serde_json::from_str(&response.text())?;
+    let error: Value = serde_json::from_str(body["errors"][field][0].as_str().unwrap_or_default())?;
+
+    assert_eq!(error["key"], "requests.cloning.anonymisation.domain");
+    assert_eq!(error["params"]["values"], "50");
+    assert_eq!(error["params"]["rows"], 60);
+    assert!(!std::path::Path::new(&target.database).exists());
+
+    let _ = std::fs::remove_file(&source.database);
 
     Ok(())
 }

@@ -32,9 +32,9 @@ pub struct Spanned {
 }
 
 /// The operators of several characters, the longest first.
-const SYMBOLS: [&str; 30] = [
-    "!~~", "~~*", "::", "||", "<=", ">=", "<>", "!=", "==", "~~", "<<", ">>", "(", ")", "[", "]", ",", ".", ";", "+",
-    "-", "*", "/", "%", "=", "<", ">", "!", "~", "&",
+const SYMBOLS: [&str; 31] = [
+    "!~~", "~~*", "::", ":=", "||", "<=", ">=", "<>", "!=", "==", "~~", "<<", ">>", "(", ")", "[", "]", ",", ".", ";",
+    "+", "-", "*", "/", "%", "=", "<", ">", "!", "~", "&",
 ];
 
 /// The words the translation keeps as they are: every other word is a name, quoted for the target.
@@ -85,7 +85,7 @@ const KEYWORDS: [&str; 41] = [
 /// The words of a type that follow its first one, such as `character varying` or `timestamp without time zone`.
 const TYPE_WORDS: [&str; 6] = ["varying", "precision", "with", "without", "time", "zone"];
 
-fn is_keyword(word: &str) -> bool {
+pub fn is_keyword(word: &str) -> bool {
     let lower = word.to_lowercase();
 
     KEYWORDS.contains(&lower.as_str()) || lower == "current_timestamp"
@@ -256,6 +256,34 @@ fn number_length(rest: &str) -> usize {
     length
 }
 
+/// The names an expression reads, such as the columns of `lower(email)`: neither the functions it calls, nor the
+/// types it casts to, nor the qualifiers of other names, nor a collation.
+pub fn names(sql: &str, family: Family) -> Result<Vec<String>, NotPortable> {
+    let tokens = tokenize(sql, family)?;
+    let mut names = Vec::new();
+
+    for (index, spanned) in tokens.iter().enumerate() {
+        let name = match &spanned.token {
+            Token::Word(word) if !is_keyword(word) && !word.eq_ignore_ascii_case("collate") => word,
+            Token::Quoted(name) => name,
+            _ => continue,
+        };
+        let previous = index.checked_sub(1).map(|previous| &tokens[previous].token);
+        let next = tokens.get(index + 1).map(|next| &next.token);
+        let typed = match previous {
+            Some(Token::Symbol("::")) => true,
+            Some(Token::Word(word)) => ["as", "collate"].contains(&word.to_lowercase().as_str()),
+            _ => false,
+        };
+
+        if !typed && !matches!(next, Some(Token::Symbol("(" | "."))) {
+            names.push(name.clone());
+        }
+    }
+
+    Ok(names)
+}
+
 /// The index of the token that closes the parenthesis or bracket opened at `open`.
 pub fn closing(tokens: &[Spanned], open: usize) -> Option<usize> {
     let mut depth = 0_usize;
@@ -335,11 +363,22 @@ fn parse(tokens: Vec<Token>) -> Result<Vec<Node>, NotPortable> {
 pub struct Translator {
     pub source: Family,
     pub target: Family,
+    /// In the body of a trigger, `new` and `old` name the rows it runs for, which no engine quotes.
+    rows: bool,
 }
 
 impl Translator {
     pub fn new(source: Family, target: Family) -> Self {
-        Self { source, target }
+        Self {
+            source,
+            target,
+            rows: false,
+        }
+    }
+
+    /// The translation of the expressions of a trigger.
+    pub fn in_trigger(self) -> Self {
+        Self { rows: true, ..self }
     }
 
     /// The expression as the target writes it. One engine's expression is kept as it is in another of its family.
@@ -383,6 +422,13 @@ impl Translator {
                     index += 1;
                 }
                 Node::Call { name, arguments } => output.push(self.call(&name, arguments)?),
+                Node::Token(Token::Word(word) | Token::Quoted(word))
+                    if self.rows
+                        && ["new", "old"].contains(&word.to_lowercase().as_str())
+                        && input.get(index) == Some(&Node::Token(Token::Symbol("."))) =>
+                {
+                    output.push(Node::Token(Token::Word(word.to_lowercase())));
+                }
                 Node::Token(Token::Word(word)) => output.push(match is_keyword(&word) {
                     true => Node::Token(Token::Word(word.to_lowercase())),
                     false => Node::Token(Token::Quoted(word)),
@@ -839,6 +885,22 @@ mod tests {
         assert_eq!(
             translate(Family::Sqlite, Family::Mysql, "length(name) > 2"),
             Ok("char_length(`name`) > 2".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_expression_names_its_columns_only() {
+        assert_eq!(
+            names("lower((email)::text)", Family::Postgres),
+            Ok(vec!["email".to_owned()])
+        );
+        assert_eq!(
+            names("(t.\"Nick\" || 'x'::text) collate \"C\"", Family::Postgres),
+            Ok(vec!["Nick".to_owned()])
+        );
+        assert_eq!(
+            names("cast(`code` as char(10))", Family::Mysql),
+            Ok(vec!["code".to_owned()])
         );
     }
 

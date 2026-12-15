@@ -5,6 +5,7 @@ use fake::Fake as _;
 use fake::locales::{EN, FR_FR};
 use fake::rand::RngExt;
 use fake::rand::rngs::StdRng;
+use laravel::str::Str;
 use laravel::time::{Timestamp, ToSpan, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -642,6 +643,27 @@ impl Fake {
         })
     }
 
+    /// How many distinct values it gives, when they are few enough to count. A text isn't counted: one that repeats a
+    /// value of a unique index takes a number instead.
+    pub fn distinct_values(&self) -> Option<u128> {
+        use FakerMethod::*;
+
+        match (self.method, &self.arguments) {
+            (NumberBetween, Arguments::Range { min, max }) => {
+                u128::try_from(i128::from(*max) - i128::from(*min) + 1).ok()
+            }
+            (RandomNumber, Arguments::Digits(digits)) => 10_u128.checked_pow(*digits),
+            (RandomFloat | Latitude | Longitude, Arguments::Float { decimals, min, max }) => {
+                let steps = ((max - min) * 10_f64.powi(*decimals)).floor();
+
+                (steps.is_finite() && steps < 1e30).then(|| steps as u128 + 1)
+            }
+            (Boolean, _) => Some(2),
+            (Year, Arguments::Year(max)) => u128::try_from(i32::from(*max) - i32::from(1970.min(*max)) + 1).ok(),
+            _ => None,
+        }
+    }
+
     /// A new value.
     pub fn generate(&self, generator: &mut Generator) -> Value {
         use FakerMethod::*;
@@ -684,17 +706,17 @@ impl Fake {
             (Text, Arguments::MaxChars(chars)) => Value::Text(text(rng, *chars)),
             (Name, Arguments::Gender(gender)) => {
                 let first = first_name(rng, locale, *gender);
-                let last: String = match locale {
-                    Locale::Fr => fake::faker::name::raw::LastName(FR_FR).fake_with_rng(rng),
-                    Locale::En => fake::faker::name::raw::LastName(EN).fake_with_rng(rng),
-                };
 
-                Value::Text(format!("{first} {last}"))
+                Value::Text(format!("{first} {}", last_name(rng, locale)))
             }
             (FirstName, Arguments::Gender(gender)) => Value::Text(first_name(rng, locale, *gender)),
-            (LastName, _) => localized!(fake::faker::name::raw::LastName),
-            (SafeEmail, _) => localized!(fake::faker::internet::raw::SafeEmail),
-            (UserName, _) => localized!(fake::faker::internet::raw::Username),
+            (LastName, _) => Value::Text(last_name(rng, locale)),
+            (SafeEmail, _) => {
+                let user = user_name(rng, locale);
+
+                Value::Text(format!("{user}@example.{}", pick(rng, &["com", "net", "org"])))
+            }
+            (UserName, _) => Value::Text(user_name(rng, locale)),
             (PhoneNumber, _) => localized!(fake::faker::phone_number::raw::PhoneNumber),
             (E164PhoneNumber, _) => Value::Text(match locale {
                 Locale::Fr => format!("+33{}{}", rng.random_range(1..=9), digits(rng, 8)),
@@ -723,12 +745,14 @@ impl Fake {
             }
             (Postcode, _) if locale == Locale::Fr => Value::Text(pick(rng, data::FRENCH_TOWNS).1.to_owned()),
             (Postcode, _) => localized!(fake::faker::address::raw::PostCode),
+            (BuildingNumber, _) if locale == Locale::Fr => Value::Text(rng.random_range(1..=180).to_string()),
             (BuildingNumber, _) => localized!(fake::faker::address::raw::BuildingNumber),
             (State, _) if locale == Locale::Fr => Value::Text(pick(rng, data::FRENCH_REGIONS).to_owned()),
             (State, _) => localized!(fake::faker::address::raw::StateName),
-            (Timezone, _) => localized!(fake::faker::address::raw::TimeZone),
+            // fake knows only Paris in French: a time zone is the same name in every language.
+            (Timezone, _) => Value::Text(fake::faker::address::raw::TimeZone(EN).fake_with_rng(rng)),
             (Company, _) if locale == Locale::Fr => {
-                let name: String = fake::faker::name::raw::LastName(FR_FR).fake_with_rng(rng);
+                let name = last_name(rng, Locale::Fr);
 
                 Value::Text(format!("{name} {}", pick(rng, data::FRENCH_COMPANY_FORMS)))
             }
@@ -925,6 +949,32 @@ fn first_name(rng: &mut StdRng, locale: Locale, gender: Option<Gender>) -> Strin
     pick(rng, names).to_owned()
 }
 
+fn last_name(rng: &mut StdRng, locale: Locale) -> String {
+    match locale {
+        Locale::Fr => fake::faker::name::raw::LastName(FR_FR).fake_with_rng(rng),
+        Locale::En => fake::faker::name::raw::LastName(EN).fake_with_rng(rng),
+    }
+}
+
+/// A user name as Faker makes one, from a first and a last name, in lowercase letters without accents: an email
+/// can't hold `hélène`.
+fn user_name(rng: &mut StdRng, locale: Locale) -> String {
+    let first = first_name(rng, locale, None);
+    let last = last_name(rng, locale);
+    let name = match rng.random_range(0..4) {
+        0 => format!("{last}.{first}"),
+        1 => format!("{first}.{last}"),
+        2 => format!("{first}{}", rng.random_range(10..100)),
+        _ => format!("{}{last}", char::from(b'a' + rng.random_range(0..26u8))),
+    };
+
+    name.ascii()
+        .to_lowercase()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '.')
+        .collect()
+}
+
 fn street_address(rng: &mut StdRng, locale: Locale) -> String {
     let (number, street): (String, String) = match locale {
         Locale::Fr => (
@@ -1118,6 +1168,33 @@ mod tests {
                     .iter()
                     .any(|town| town.0 == city && town.1 == postcode),
                 "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_name_and_an_email_are_plain_ascii() {
+        let plain = |text: &str| {
+            text.chars().all(|character| {
+                character.is_ascii_lowercase() || character.is_ascii_digit() || ".@".contains(character)
+            })
+        };
+
+        for locale in [Locale::Fr, Locale::En] {
+            assert!(
+                values(FakerMethod::UserName, Arguments::None, locale)
+                    .iter()
+                    .all(|name| plain(name))
+            );
+            assert!(
+                values(FakerMethod::SafeEmail, Arguments::None, locale)
+                    .iter()
+                    .all(|email| {
+                        plain(email)
+                            && email
+                                .split_once('@')
+                                .is_some_and(|(user, domain)| !user.is_empty() && domain.starts_with("example."))
+                    })
             );
         }
     }

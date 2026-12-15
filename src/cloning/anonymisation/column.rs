@@ -64,10 +64,13 @@ impl<'a> ColumnInfo<'a> {
                 .iter()
                 .any(|key| key.columns.iter().any(|column| column == name))
                 || remapping::reference(schema, &table.name, name).is_some(),
-            unique: table
-                .indexes
-                .iter()
-                .any(|index| index.unique && index.columns.len() == 1 && index.columns[0] == name),
+            unique: table.indexes.iter().any(|index| {
+                index.unique
+                    && index
+                        .compared_columns
+                        .as_deref()
+                        .is_some_and(|columns| columns == [name])
+            }),
         }
     }
 

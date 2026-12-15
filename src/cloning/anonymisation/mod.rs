@@ -19,6 +19,7 @@ use serde_json::{Value as Json, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 
+use crate::cloning::CloningError;
 use crate::cloning::connection::Database;
 use crate::cloning::copy::Value;
 use crate::cloning::schema::DatabaseSchema;
@@ -139,6 +140,11 @@ pub enum Reason {
     MaskChar,
     /// The column can't take as many distinct values as its unique index needs, such as a narrow range of numbers.
     Unique,
+    /// Seen before the cloning: the transformation gives fewer distinct values than the source has rows.
+    Domain {
+        values: u128,
+        rows: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -177,6 +183,7 @@ impl AnonymisationError {
             Reason::StaticValue => ("static_value", json!({})),
             Reason::MaskChar => ("mask_char", json!({})),
             Reason::Unique => ("unique", json!({})),
+            Reason::Domain { values, rows } => ("domain", json!({ "values": values.to_string(), "rows": rows })),
         };
         let mut params = json!({ "table": self.table, "column": self.column.clone().unwrap_or_default() });
 
@@ -262,6 +269,15 @@ impl Rule {
     /// in a unique index. A fake value, a mask and a fixed value may repeat.
     fn keeps_distinct(&self) -> bool {
         matches!(self, Rule::Null | Rule::Hash(_))
+    }
+
+    /// How many distinct values it gives, when they are few enough to count.
+    fn distinct_values(&self) -> Option<u128> {
+        match self {
+            Rule::Static(_) => Some(1),
+            Rule::Fake { fake, .. } => fake.distinct_values(),
+            _ => None,
+        }
     }
 
     /// The value of the copy. A null stays null: there is nothing to hide, and no data to invent.
@@ -541,12 +557,19 @@ impl Anonymiser {
                     .is_some_and(|column| ColumnInfo::of(schema, table, column).category() == Category::Decimal)
             };
 
-            for index in table.indexes.iter().filter(|index| index.unique) {
-                if index.columns.iter().any(repeats) {
+            // An index on an expression, such as `lower(email)`, compares the columns it is computed from.
+            let compared = table
+                .indexes
+                .iter()
+                .filter(|index| index.unique)
+                .filter_map(|index| index.compared_columns.as_ref());
+
+            for columns in compared {
+                if columns.iter().any(repeats) {
                     unique_indexes
                         .entry(table_name.clone())
                         .or_default()
-                        .push(index.columns.iter().map(|name| (name.clone(), decimal(name))).collect());
+                        .push(columns.iter().map(|name| (name.clone(), decimal(name))).collect());
                 }
             }
         }
@@ -576,6 +599,44 @@ impl Anonymiser {
 
             if let Some(map) = map {
                 self.keys.insert((table.clone(), column.clone()), map);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Refuse, before the target is touched, a unique index whose transformed columns give fewer distinct values than
+    /// the source has rows to fill it, such as numbers between 1 and 10 for 30 rows.
+    pub async fn check_distinct_values(&self, source: &mut Database, excluded: &[String]) -> Result<(), CloningError> {
+        for (table, indexes) in self
+            .unique_indexes
+            .iter()
+            .filter(|(table, _)| !excluded.contains(table))
+        {
+            let Some(rules) = self.tables.get(table) else {
+                continue;
+            };
+
+            for columns in indexes {
+                // A column kept as it is, or a value too varied to count, leaves the index free of a limit.
+                let values = columns.iter().try_fold(1_u128, |values, (name, _)| {
+                    let (_, rule) = rules.iter().find(|(column, _)| column == name)?;
+
+                    values.checked_mul(rule.distinct_values()?)
+                });
+                let Some(values) = values else {
+                    continue;
+                };
+                let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+                let rows = source.count_filled_rows(table, &names).await?;
+
+                if u128::from(rows) > values {
+                    return Err(CloningError::Anonymisation(AnonymisationError {
+                        table: table.clone(),
+                        column: Some(names.join(", ")),
+                        reason: Reason::Domain { values, rows },
+                    }));
+                }
             }
         }
 

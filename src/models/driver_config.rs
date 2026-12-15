@@ -1,8 +1,12 @@
 use laravel::config::database::ConnectionConfig;
 use laravel::crypt::Encrypted;
-use laravel::db::sqlx::mysql::MySqlConnectOptions;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+use laravel::db::sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode};
 use laravel::db::sqlx::postgres::PgConnectOptions;
 use laravel::db::sqlx::sqlite::SqliteConnectOptions;
+use laravel::db::sqlx::{self, ConnectOptions as _, Connection as _};
 use laravel::db::{self, AnyConnection, DatabaseManager};
 use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model, update};
 use laravel::prelude::*;
@@ -357,6 +361,20 @@ impl ConnectionSettings {
         tunnels: &Tunnels,
     ) -> Result<AnyConnection, ConnectionError> {
         let forwarded = self.forward(tunnels).await?;
+        let target = self.through(forwarded);
+
+        // The connections of the pool take the TLS the server was found to work with.
+        if matches!(target.driver, Driver::Mysql | Driver::Mariadb) && !target.knows_tls() {
+            let timeout = std::time::Duration::from_secs(CONNECTION_TIMEOUT.unsigned_abs());
+
+            match tokio::time::timeout(timeout, target.connect_mysql(target.mysql_options())).await {
+                Ok(Ok(connection)) => {
+                    let _ = connection.close().await;
+                }
+                Ok(Err(_)) => {}
+                Err(_) => return Err(ConnectionError::Failed("Connection timed out".to_owned())),
+            }
+        }
 
         database
             .connect(self.connection_config(forwarded))
@@ -411,9 +429,63 @@ impl ConnectionSettings {
             options = options.port(port);
         }
 
+        let without_tls = MYSQL_TLS
+            .lock()
+            .is_ok_and(|known| known.get(&self.server_key()) == Some(&false));
+
+        if without_tls {
+            options = options.ssl_mode(MySqlSslMode::Disabled);
+        }
+
         options
     }
+
+    /// A connection to a MySQL or MariaDB server. When its TLS fails, as MySQL 5.7's does with the TLS of opendb, it is
+    /// reached without TLS, as MySQL's preferred mode does, and remembered so.
+    pub async fn connect_mysql(&self, options: MySqlConnectOptions) -> Result<MySqlConnection, sqlx::Error> {
+        let error = match options.connect().await {
+            Ok(connection) => {
+                self.remember_tls(true);
+                return Ok(connection);
+            }
+            // A refused password or a missing database aren't the TLS's doing.
+            Err(error @ sqlx::Error::Database(_)) => return Err(error),
+            Err(error) => error,
+        };
+
+        match options.ssl_mode(MySqlSslMode::Disabled).connect().await {
+            Ok(connection) => {
+                self.remember_tls(false);
+                Ok(connection)
+            }
+            Err(_) => Err(error),
+        }
+    }
+
+    /// Whether the TLS of the server works, once a connection told it.
+    fn remember_tls(&self, works: bool) {
+        if let Ok(mut known) = MYSQL_TLS.lock() {
+            known.insert(self.server_key(), works);
+        }
+    }
+
+    fn knows_tls(&self) -> bool {
+        MYSQL_TLS
+            .lock()
+            .is_ok_and(|known| known.contains_key(&self.server_key()))
+    }
+
+    fn server_key(&self) -> String {
+        format!(
+            "{}:{}",
+            self.normalized_host(),
+            self.port().unwrap_or(self.default_port())
+        )
+    }
 }
+
+/// Whether the TLS of each MySQL or MariaDB server works, by host and port, once a connection told it.
+static MYSQL_TLS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Mutex::default);
 
 /// The reason the database gave, such as a refused password, rather than the pool's « couldn't acquire a connection »
 /// that wraps it.

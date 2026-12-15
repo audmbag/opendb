@@ -9,9 +9,22 @@ use sea_query::{
 };
 
 use crate::cloning::connection::quote;
+use crate::cloning::expression::Translator;
 use crate::cloning::schema::{
-    ColumnDefault, ColumnSchema, Family, ForeignKeySchema, Kind, TableSchema, TypeDefinition, UserType,
+    ColumnDefault, ColumnSchema, Family, ForeignKeySchema, IndexPart, IndexSchema, Kind, TableSchema, TypeDefinition,
+    UserType,
 };
+
+/// Why an index of the source isn't recreated in the target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndexSkipped {
+    /// One of its expressions, or its condition, has no safe translation.
+    NotPortable,
+    /// The target indexes no expression: MariaDB, and MySQL before 8.0.13.
+    Expressions,
+    /// The target has no partial index: MySQL.
+    Partial,
+}
 
 /// What a table of the target holds beyond its columns and keys, written in the target's SQL.
 #[derive(Clone, Debug, Default)]
@@ -29,11 +42,18 @@ pub struct Dialects {
     pub target: Family,
     /// MariaDB takes the types of its own a MySQL target hasn't.
     pub target_is_mariadb: bool,
+    /// MySQL before 8.0.13 takes no default on a text, a blob or a json, and indexes no expression.
+    pub target_takes_text_defaults: bool,
 }
 
 impl Dialects {
     pub fn same_family(self) -> bool {
         self.source == self.target
+    }
+
+    /// Whether the target indexes an expression: MySQL since 8.0.13, never MariaDB.
+    fn target_indexes_expressions(self) -> bool {
+        self.target != Family::Mysql || (!self.target_is_mariadb && self.target_takes_text_defaults)
     }
 
     fn build(self, statement: &impl Buildable) -> String {
@@ -144,11 +164,37 @@ impl Dialects {
             ColumnDefault::Expression(_) => return None,
         };
 
-        // MySQL takes a default on text, blob or json only as an expression.
-        Some(match self.target == Family::Mysql && mysql_blob {
-            true => Expr::cust(sql),
-            false => Expr::custom_keyword(sql),
-        })
+        // MySQL takes a default on text, blob or json only as an expression, and before 8.0.13 not at all.
+        match (
+            self.target == Family::Mysql && mysql_blob,
+            self.target_takes_text_defaults,
+        ) {
+            (true, true) => Some(Expr::cust(sql)),
+            (true, false) => None,
+            (false, _) => Some(Expr::custom_keyword(sql)),
+        }
+    }
+
+    /// The columns whose default the target can't hold, which their table is made without: a text, a blob or a json
+    /// of MySQL before 8.0.13.
+    pub fn refused_defaults(self, table: &TableSchema) -> Vec<&str> {
+        let keyed = keyed_columns(table);
+        let accepting = Dialects {
+            target_takes_text_defaults: true,
+            ..self
+        };
+
+        table
+            .stored_columns()
+            .filter(|column| {
+                let target_type = self.column_type(column, keyed.contains(&column.name));
+
+                !column.auto_increment
+                    && accepting.default_expression(column, &target_type).is_some()
+                    && self.default_expression(column, &target_type).is_none()
+            })
+            .map(|column| column.name.as_str())
+            .collect()
     }
 
     fn column_def(
@@ -280,13 +326,20 @@ impl Dialects {
     }
 
     /// The indexes of the table that the target can make, their names unique in the target where it needs that.
-    pub fn create_indexes(self, table: &TableSchema, used_names: &mut HashSet<String>) -> Vec<String> {
+    /// The statements that recreate the indexes of the table, and the name of each one left out with the reason.
+    pub fn create_indexes(
+        self,
+        table: &TableSchema,
+        used_names: &mut HashSet<String>,
+    ) -> Vec<Result<String, (String, IndexSkipped)>> {
         table
             .indexes
             .iter()
             .filter_map(|index| {
-                if let Some(definition) = &index.definition {
-                    return self.same_family().then(|| definition.clone());
+                if self.same_family()
+                    && let Some(definition) = &index.definition
+                {
+                    return Some(Ok(definition.clone()));
                 }
 
                 let columns: Vec<_> = index.columns.iter().filter_map(|name| table.column(name)).collect();
@@ -298,17 +351,19 @@ impl Dialects {
                     return None;
                 }
 
-                let mut name = index.name.clone();
-
-                // PostgreSQL and SQLite name indexes once for the whole database, MySQL once per table.
-                if self.target != Family::Mysql && !used_names.insert(name.clone()) {
-                    name = format!("{}_{}", table.name, index.name);
-                    used_names.insert(name.clone());
+                // An expression and a condition are written in each engine's own SQL.
+                if !index.expressions.is_empty() || index.predicate.is_some() {
+                    return Some(
+                        self.written_index(table, index, used_names)
+                            .map_err(|skipped| (index.name.clone(), skipped)),
+                    );
                 }
 
                 let mut statement = Index::create();
 
-                statement.name(name).table(table.name.clone());
+                statement
+                    .name(self.index_name(table, index, used_names))
+                    .table(table.name.clone());
 
                 for column in &index.columns {
                     statement.col(column.clone());
@@ -318,9 +373,64 @@ impl Dialects {
                     statement.unique();
                 }
 
-                Some(self.build(&statement))
+                Some(Ok(self.build(&statement)))
             })
             .collect()
+    }
+
+    /// An index on expressions or with a condition, translated for the target.
+    fn written_index(
+        self,
+        table: &TableSchema,
+        index: &IndexSchema,
+        used_names: &mut HashSet<String>,
+    ) -> Result<String, IndexSkipped> {
+        if !index.expressions.is_empty() && !self.target_indexes_expressions() {
+            return Err(IndexSkipped::Expressions);
+        }
+
+        if index.predicate.is_some() && self.target == Family::Mysql {
+            return Err(IndexSkipped::Partial);
+        }
+
+        let translator = Translator::new(self.source, self.target);
+        let parts = index
+            .parts
+            .iter()
+            .map(|part| match part {
+                IndexPart::Column(column) => Ok(quote(self.target, column)),
+                IndexPart::Expression(sql) => translator.translate(sql).map(|sql| format!("({sql})")),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| IndexSkipped::NotPortable)?;
+        let condition = match &index.predicate {
+            Some(predicate) => format!(
+                " where {}",
+                translator.translate(predicate).map_err(|_| IndexSkipped::NotPortable)?
+            ),
+            None => String::new(),
+        };
+
+        Ok(format!(
+            "create {}index {} on {} ({}){condition}",
+            if index.unique { "unique " } else { "" },
+            quote(self.target, &self.index_name(table, index, used_names)),
+            quote(self.target, &table.name),
+            parts.join(", ")
+        ))
+    }
+
+    /// PostgreSQL and SQLite name indexes once for the whole database, MySQL once per table.
+    fn index_name(self, table: &TableSchema, index: &IndexSchema, used_names: &mut HashSet<String>) -> String {
+        if self.target == Family::Mysql || used_names.insert(index.name.clone()) {
+            return index.name.clone();
+        }
+
+        let name = format!("{}_{}", table.name, index.name);
+
+        used_names.insert(name.clone());
+
+        name
     }
 
     fn foreign_key(self, table: &str, key: &ForeignKeySchema) -> sea_query::ForeignKeyCreateStatement {
@@ -585,7 +695,11 @@ mod tests {
             indexes: vec![IndexSchema {
                 name: "users_email_unique".into(),
                 columns: vec!["email".into()],
+                expressions: Vec::new(),
+                compared_columns: Some(vec!["email".into()]),
                 unique: true,
+                parts: vec![IndexPart::Column("email".into())],
+                predicate: None,
                 definition: None,
             }],
             foreign_keys: Vec::new(),
@@ -594,11 +708,76 @@ mod tests {
     }
 
     #[test]
+    fn an_index_on_an_expression_is_translated_for_each_engine() {
+        let mut table = users();
+
+        table.indexes = vec![IndexSchema {
+            name: "users_email_lower".into(),
+            columns: vec!["id".into()],
+            expressions: vec!["lower(email::text)".into()],
+            compared_columns: Some(vec!["id".into(), "email".into()]),
+            unique: true,
+            parts: vec![
+                IndexPart::Column("id".into()),
+                IndexPart::Expression("lower(email::text)".into()),
+            ],
+            predicate: Some("bio::text <> 'none'::text".into()),
+            definition: Some("CREATE UNIQUE INDEX users_email_lower ON public.users …".into()),
+        }];
+
+        let dialects = |target, target_is_mariadb, target_takes_text_defaults| Dialects {
+            source: Family::Postgres,
+            target,
+            target_is_mariadb,
+            target_takes_text_defaults,
+        };
+        let indexes = |dialects: Dialects, table: &TableSchema| dialects.create_indexes(table, &mut HashSet::new());
+        let skipped = |reason| vec![Err(("users_email_lower".to_owned(), reason))];
+
+        assert_eq!(
+            indexes(dialects(Family::Sqlite, false, true), &table),
+            [Ok(
+                "create unique index \"users_email_lower\" on \"users\" (\"id\", (lower(\"email\"))) where \"bio\" <> 'none'"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            indexes(dialects(Family::Mysql, false, true), &table),
+            skipped(IndexSkipped::Partial)
+        );
+
+        table.indexes[0].predicate = None;
+
+        assert_eq!(
+            indexes(dialects(Family::Mysql, false, true), &table),
+            [Ok(
+                "create unique index `users_email_lower` on `users` (`id`, (lower(`email`)))".to_owned()
+            )]
+        );
+        assert_eq!(
+            indexes(dialects(Family::Mysql, true, true), &table),
+            skipped(IndexSkipped::Expressions)
+        );
+        assert_eq!(
+            indexes(dialects(Family::Mysql, false, false), &table),
+            skipped(IndexSkipped::Expressions)
+        );
+
+        table.indexes[0].parts[1] = IndexPart::Expression("email::text ~ '^a'".into());
+
+        assert_eq!(
+            indexes(dialects(Family::Sqlite, false, true), &table),
+            skipped(IndexSkipped::NotPortable)
+        );
+    }
+
+    #[test]
     fn a_postgres_table_is_written_for_mysql() {
         let dialects = Dialects {
             source: Family::Postgres,
             target: Family::Mysql,
             target_is_mariadb: false,
+            target_takes_text_defaults: true,
         };
 
         assert_eq!(
@@ -609,7 +788,9 @@ mod tests {
         );
         assert_eq!(
             dialects.create_indexes(&users(), &mut HashSet::new()),
-            ["CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`)"]
+            [Ok(
+                "CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`)".to_owned()
+            )]
         );
     }
 
@@ -619,6 +800,7 @@ mod tests {
             source: Family::Postgres,
             target: Family::Sqlite,
             target_is_mariadb: false,
+            target_takes_text_defaults: true,
         };
         let key = ForeignKeySchema {
             name: "posts_user_id_fkey".into(),
@@ -656,6 +838,7 @@ mod tests {
             source: Family::Mysql,
             target: Family::Sqlite,
             target_is_mariadb: false,
+            target_takes_text_defaults: true,
         };
         let table = TableSchema {
             name: "orders".into(),
@@ -698,6 +881,7 @@ mod tests {
             source: Family::Mysql,
             target: Family::Postgres,
             target_is_mariadb: false,
+            target_takes_text_defaults: true,
         };
         let table = TableSchema {
             name: "tags".into(),

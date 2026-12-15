@@ -139,11 +139,28 @@ pub struct TriggerSchema {
 #[derive(Clone, Debug)]
 pub struct IndexSchema {
     pub name: String,
+    /// The columns it holds as they are.
     pub columns: Vec<String>,
+    /// The expressions it holds, such as `lower(email)`, in the source's own SQL.
+    pub expressions: Vec<String>,
+    /// The stored columns whose values it compares: its columns, those its expressions read, and those its generated
+    /// columns are computed from. None when one of its expressions can't be read.
+    pub compared_columns: Option<Vec<String>>,
     pub unique: bool,
+    /// Its columns and expressions in their order, which recreate it in another family.
+    pub parts: Vec<IndexPart>,
+    /// The condition of a partial index, in the source's own SQL.
+    pub predicate: Option<String>,
     /// The statement that recreates the index in the same family, for those whose columns don't say it all, such as
     /// an index on an expression or a partial one.
     pub definition: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexPart {
+    Column(String),
+    /// An expression in the source's own SQL; empty while it is still to be read.
+    Expression(String),
 }
 
 #[derive(Clone, Debug)]
@@ -230,11 +247,52 @@ impl DatabaseSchema {
     /// Read the tables of the database, with their columns, keys and indexes.
     pub async fn read(database: &mut Database) -> Result<Self, sqlx::Error> {
         match database {
-            Database::Mysql { connection, mariadb } => read_mysql(connection, *mariadb).await,
+            Database::Mysql {
+                connection, mariadb, ..
+            } => read_mysql(connection, *mariadb).await,
             Database::Postgres(connection) => read_postgres(connection).await,
             Database::Sqlite(connection) => read_sqlite(connection).await,
         }
     }
+}
+
+/// The stored columns whose values an index compares, in the order it names them; none when one of the expressions it
+/// depends on can't be read.
+fn compared_columns(table: &TableSchema, index: &IndexSchema, family: Family) -> Option<Vec<String>> {
+    let mut names: Vec<String> = index.columns.clone();
+
+    for expression in &index.expressions {
+        names.extend(expression::names(expression, family).ok()?);
+    }
+
+    let mut compared: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut position = 0;
+
+    while let Some(name) = names.get(position).cloned() {
+        position += 1;
+
+        // An unquoted name is folded by the engine: an expression may name a column otherwise than it is spelled.
+        let Some(column) = table.column(&name).or_else(|| {
+            table
+                .columns
+                .iter()
+                .find(|column| column.name.eq_ignore_ascii_case(&name))
+        }) else {
+            continue;
+        };
+
+        if !seen.insert(column.name.clone()) {
+            continue;
+        }
+
+        match &column.generated {
+            Some(generated) => names.extend(expression::names(&generated.expression, family).ok()?),
+            None => compared.push(column.name.clone()),
+        }
+    }
+
+    Some(compared)
 }
 
 /// The tables in name order, each built once its rows are read.
@@ -250,11 +308,23 @@ impl Tables {
         self.0.get_mut(name)
     }
 
-    fn into_schema(self, types: Vec<UserType>) -> DatabaseSchema {
+    fn into_schema(self, types: Vec<UserType>, family: Family) -> DatabaseSchema {
         let mut tables: Vec<TableSchema> = self.0.into_values().collect();
 
         for column in tables.iter_mut().flat_map(|table| table.columns.iter_mut()) {
             column.default = column.default.take().map(|default| fit_default(default, &column.kind));
+        }
+
+        for table in &mut tables {
+            let compared: Vec<Option<Vec<String>>> = table
+                .indexes
+                .iter()
+                .map(|index| compared_columns(table, index, family))
+                .collect();
+
+            for (index, compared) in table.indexes.iter_mut().zip(compared) {
+                index.compared_columns = compared;
+            }
         }
 
         DatabaseSchema {
@@ -320,7 +390,7 @@ async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Re
     .fetch_all(&mut *connection)
     .await?;
 
-    let mut functional = Vec::new();
+    let mut functional = HashSet::new();
 
     for row in indexes {
         let table: String = row.try_get(0)?;
@@ -329,31 +399,49 @@ async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Re
         let Some(schema) = tables.existing(&table) else {
             continue;
         };
-        let Some(column) = column else {
-            functional.push((table, name));
-            continue;
-        };
 
-        if name == "PRIMARY" {
-            schema.primary_key.push(column);
+        if let (Some(column), "PRIMARY") = (&column, name.as_str()) {
+            schema.primary_key.push(column.clone());
             continue;
         }
 
+        if column.is_none() {
+            functional.insert((table.clone(), name.clone()));
+        }
+
+        let part = match &column {
+            Some(column) => IndexPart::Column(column.clone()),
+            None => IndexPart::Expression(String::new()),
+        };
+
         match schema.indexes.iter_mut().find(|index| index.name == name) {
-            Some(index) => index.columns.push(column),
+            Some(index) => {
+                index.columns.extend(column);
+                index.parts.push(part);
+            }
             None => schema.indexes.push(IndexSchema {
                 name,
-                columns: vec![column],
+                columns: column.into_iter().collect(),
+                expressions: Vec::new(),
+                compared_columns: None,
                 unique: row.try_get::<i64, _>(2)? == 0,
+                parts: vec![part],
+                predicate: None,
                 definition: None,
             }),
         }
     }
 
-    // An index on an expression is left out: its columns alone would make another index.
+    if !functional.is_empty() {
+        read_mysql_index_expressions(connection, &mut tables, &functional).await;
+    }
+
+    // An index on an expression that couldn't be read is left out: its columns alone would make another index.
     for (table, name) in functional {
         if let Some(schema) = tables.existing(&table) {
-            schema.indexes.retain(|index| index.name != name);
+            schema
+                .indexes
+                .retain(|index| index.name != name || !index.expressions.is_empty());
         }
     }
 
@@ -442,12 +530,61 @@ async fn read_mysql(connection: &mut sqlx::MySqlConnection, mariadb: bool) -> Re
     })
     .collect::<Result<_, sqlx::Error>>()?;
 
-    let mut schema = tables.into_schema(Vec::new());
+    let mut schema = tables.into_schema(Vec::new(), Family::Mysql);
 
     schema.views = views;
     schema.triggers = triggers;
 
     Ok(schema)
+}
+
+/// The expressions of the indexes that hold some, which MySQL lists since 8.0.13.
+async fn read_mysql_index_expressions(
+    connection: &mut sqlx::MySqlConnection,
+    tables: &mut Tables,
+    functional: &HashSet<(String, String)>,
+) {
+    let Ok(rows) = sqlx::query(
+        "select cast(table_name as char), cast(index_name as char), cast(expression as char) \
+         from information_schema.statistics where table_schema = database() and expression is not null \
+         order by table_name, index_name, seq_in_index",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    else {
+        return;
+    };
+
+    for row in rows {
+        let (Ok(table), Ok(name), Ok(Some(expression))) = (
+            row.try_get::<String, _>(0),
+            row.try_get::<String, _>(1),
+            row.try_get::<Option<String>, _>(2),
+        ) else {
+            continue;
+        };
+
+        if !functional.contains(&(table.clone(), name.clone())) {
+            continue;
+        }
+
+        if let Some(index) = tables
+            .existing(&table)
+            .and_then(|schema| schema.indexes.iter_mut().find(|index| index.name == name))
+        {
+            let expression = mysql_expression(expression, false);
+
+            if let Some(IndexPart::Expression(unread)) = index
+                .parts
+                .iter_mut()
+                .find(|part| matches!(part, IndexPart::Expression(sql) if sql.is_empty()))
+            {
+                *unread = expression.clone();
+            }
+
+            index.expressions.push(expression);
+        }
+    }
 }
 
 /// The check constraints of the tables. MariaDB holds a json column in a text one, checked by `json_valid`: that
@@ -592,7 +729,12 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
         "select c.relname::text, i.relname::text, ix.indisunique, ix.indisprimary, \
          ix.indexprs is not null or ix.indpred is not null, pg_get_indexdef(ix.indexrelid), \
          array(select a.attname::text from unnest(ix.indkey) with ordinality k(attnum, position) \
-         join pg_attribute a on a.attrelid = c.oid and a.attnum = k.attnum order by k.position) \
+         join pg_attribute a on a.attrelid = c.oid and a.attnum = k.attnum order by k.position), \
+         array(select pg_get_indexdef(ix.indexrelid, k + 1, true) from generate_subscripts(ix.indkey::int2[], 1) k \
+         where ix.indkey[k] = 0 order by k), \
+         array(select ix.indkey[k] = 0 from generate_subscripts(ix.indkey::int2[], 1) k \
+         where k < ix.indnkeyatts order by k), \
+         pg_get_expr(ix.indpred, ix.indrelid, true) \
          from pg_index ix join pg_class i on i.oid = ix.indexrelid join pg_class c on c.oid = ix.indrelid \
          join pg_namespace n on n.oid = c.relnamespace \
          where n.nspname = any(current_schemas(false)) order by c.relname, i.relname",
@@ -613,11 +755,25 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
         }
 
         let partial_or_expression: bool = row.try_get(4)?;
+        let expressions: Vec<String> = row.try_get(7)?;
+        let (mut names, mut sqls) = (columns.iter(), expressions.iter());
+        let parts = row
+            .try_get::<Vec<bool>, _>(8)?
+            .into_iter()
+            .filter_map(|expression| match expression {
+                true => sqls.next().map(|sql| IndexPart::Expression(sql.clone())),
+                false => names.next().map(|name| IndexPart::Column(name.clone())),
+            })
+            .collect();
 
         schema.indexes.push(IndexSchema {
             name: row.try_get(1)?,
             columns,
+            expressions,
+            compared_columns: None,
             unique: row.try_get(2)?,
+            parts,
+            predicate: row.try_get(9)?,
             definition: partial_or_expression.then(|| row.try_get(5)).transpose()?,
         });
     }
@@ -771,7 +927,7 @@ async fn read_postgres(connection: &mut sqlx::PgConnection) -> Result<DatabaseSc
     })
     .collect::<Result<_, sqlx::Error>>()?;
 
-    let mut schema = tables.into_schema(types);
+    let mut schema = tables.into_schema(types, Family::Postgres);
 
     schema.views = views;
     schema.triggers = triggers;
@@ -879,17 +1035,44 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
             false => None,
         };
 
+        let part = match &column {
+            Some(column) => IndexPart::Column(column.clone()),
+            None => IndexPart::Expression(String::new()),
+        };
+
         match schema.indexes.iter_mut().find(|index| index.name == name) {
             Some(index) => {
                 index.columns.extend(column);
+                index.parts.push(part);
                 index.definition = index.definition.take().or(definition);
             }
             None => schema.indexes.push(IndexSchema {
                 name,
                 columns: column.into_iter().collect(),
+                expressions: Vec::new(),
+                compared_columns: None,
                 unique: row.try_get::<i64, _>(2)? == 1,
+                parts: vec![part],
+                predicate: None,
                 definition,
             }),
+        }
+    }
+
+    for table in tables.0.values_mut() {
+        for index in &mut table.indexes {
+            if let Some(definition) = &index.definition {
+                index.expressions = sqlite_index_expressions(definition);
+                index.predicate = sqlite_index_predicate(definition);
+
+                let mut expressions = index.expressions.iter();
+
+                for part in &mut index.parts {
+                    if let IndexPart::Expression(unread) = part {
+                        *unread = expressions.next().cloned().unwrap_or_default();
+                    }
+                }
+            }
         }
     }
 
@@ -972,12 +1155,88 @@ async fn read_sqlite(connection: &mut sqlx::SqliteConnection) -> Result<Database
         }
     }
 
-    let mut schema = tables.into_schema(Vec::new());
+    let mut schema = tables.into_schema(Vec::new(), Family::Sqlite);
 
     schema.views = views;
     schema.triggers = triggers;
 
     Ok(schema)
+}
+
+/// The expressions a SQLite index holds, read from its statement: the items of its list that aren't a name alone.
+/// The condition of a partial index of SQLite, after the list of what it indexes.
+fn sqlite_index_predicate(sql: &str) -> Option<String> {
+    let tokens = expression::tokenize(sql, Family::Sqlite).ok()?;
+    let open = tokens
+        .iter()
+        .position(|spanned| matches!(&spanned.token, Token::Symbol("(")))?;
+    let close = expression::closing(&tokens, open)?;
+
+    match tokens.get(close + 1..)? {
+        [where_, first, ..] if matches!(&where_.token, Token::Word(word) if word.eq_ignore_ascii_case("where")) => {
+            Some(sql[first.start..].trim().trim_end_matches(';').trim_end().to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn sqlite_index_expressions(sql: &str) -> Vec<String> {
+    let Ok(tokens) = expression::tokenize(sql, Family::Sqlite) else {
+        return Vec::new();
+    };
+    let Some(open) = tokens
+        .iter()
+        .position(|spanned| matches!(&spanned.token, Token::Symbol("(")))
+    else {
+        return Vec::new();
+    };
+    let Some(close) = expression::closing(&tokens, open) else {
+        return Vec::new();
+    };
+    let mut expressions = Vec::new();
+    let mut start = open + 1;
+    let mut index = open + 1;
+
+    while index <= close {
+        match &tokens[index].token {
+            Token::Symbol("(") => index = expression::closing(&tokens, index).unwrap_or(close),
+            Token::Symbol("," | ")") => {
+                let mut item = &tokens[start..index];
+
+                // Its collation and its order don't change which values it compares.
+                if let Some(collate) = item.iter().position(
+                    |spanned| matches!(&spanned.token, Token::Word(word) if word.eq_ignore_ascii_case("collate")),
+                ) {
+                    item = &item[..collate];
+                }
+
+                if let [rest @ .., last] = item
+                    && matches!(&last.token, Token::Word(word) if ["asc", "desc"].contains(&word.to_lowercase().as_str()))
+                {
+                    item = rest;
+                }
+
+                if let ([first, ..], [.., last]) = (item, item)
+                    && !matches!(
+                        item,
+                        [Spanned {
+                            token: Token::Word(_) | Token::Quoted(_),
+                            ..
+                        }]
+                    )
+                {
+                    expressions.push(sql[first.start..last.end].to_owned());
+                }
+
+                start = index + 1;
+            }
+            _ => {}
+        }
+
+        index += 1;
+    }
+
+    expressions
 }
 
 /// The expressions of the generated columns and the checks of a SQLite table, which only its statement holds.

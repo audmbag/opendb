@@ -17,6 +17,8 @@ pub enum Database {
         connection: sqlx::MySqlConnection,
         /// MariaDB writes its defaults as SQL, where MySQL writes their values.
         mariadb: bool,
+        /// The version of the server, such as 8.0.36.
+        version: [u32; 3],
     },
     Postgres(sqlx::PgConnection),
     Sqlite(sqlx::SqliteConnection),
@@ -30,14 +32,19 @@ impl Database {
         let database = tokio::time::timeout(CONNECT_TIMEOUT, async {
             Ok::<_, sqlx::Error>(match settings.driver {
                 Driver::Mysql | Driver::Mariadb => {
-                    let mut connection = settings.mysql_options().connect().await?;
+                    let mut connection = settings.connect_mysql(settings.mysql_options()).await?;
                     let version: String = sqlx::query_scalar("select version()")
                         .fetch_one(&mut connection)
                         .await?;
 
+                    let mut numbers = version
+                        .split(|character: char| !character.is_ascii_digit())
+                        .map(|number| number.parse().unwrap_or(0));
+
                     Self::Mysql {
                         connection,
                         mariadb: version.to_lowercase().contains("mariadb"),
+                        version: std::array::from_fn(|_| numbers.next().unwrap_or(0)),
                     }
                 }
                 Driver::Pgsql => Self::Postgres(settings.postgres_options().connect().await?),
@@ -65,6 +72,39 @@ impl Database {
             Self::Mysql { .. } => Driver::Mysql,
             Self::Postgres(_) => Driver::Pgsql,
             Self::Sqlite(_) => Driver::Sqlite,
+        }
+    }
+
+    /// The version of a MySQL or MariaDB server.
+    pub fn mysql_version(&self) -> Option<[u32; 3]> {
+        match self {
+            Self::Mysql { version, .. } => Some(*version),
+            _ => None,
+        }
+    }
+
+    /// Whether the database takes a default on a text, a blob or a json column: MySQL since 8.0.13, MariaDB since
+    /// 10.2.
+    pub fn takes_text_defaults(&self) -> bool {
+        match self {
+            Self::Mysql {
+                mariadb: false,
+                version,
+                ..
+            } => *version >= [8, 0, 13],
+            _ => true,
+        }
+    }
+
+    /// Whether the database enforces its check constraints: MySQL reads them without enforcing them before 8.0.16.
+    pub fn enforces_checks(&self) -> bool {
+        match self {
+            Self::Mysql {
+                mariadb: false,
+                version,
+                ..
+            } => *version >= [8, 0, 16],
+            _ => true,
         }
     }
 
@@ -114,6 +154,42 @@ impl Database {
         (0..columns.len())
             .map(|index| Ok(row.try_get::<Option<i64>, _>(index)? == Some(1)))
             .collect()
+    }
+
+    /// The length of the longest text of each column, in characters; none for an empty column.
+    pub async fn longest_texts(&mut self, table: &str, columns: &[&str]) -> Result<Vec<Option<i64>>, sqlx::Error> {
+        if columns.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let family = self.family();
+        let lengths: Vec<String> = columns
+            .iter()
+            .map(|column| {
+                let column = quote(family, column);
+
+                match family {
+                    Family::Mysql => format!("cast(max(char_length({column})) as signed)"),
+                    Family::Postgres => format!("max(char_length({column}::text))::bigint"),
+                    Family::Sqlite => format!("max(length({column}))"),
+                }
+            })
+            .collect();
+        let sql = sqlx::AssertSqlSafe(format!("select {} from {}", lengths.join(", "), quote(family, table)));
+
+        macro_rules! lengths {
+            ($connection:expr) => {{
+                let row = sqlx::query(sql).fetch_one($connection).await?;
+
+                (0..columns.len()).map(|index| row.try_get(index)).collect()
+            }};
+        }
+
+        match self {
+            Self::Mysql { connection, .. } => lengths!(connection),
+            Self::Postgres(connection) => lengths!(connection),
+            Self::Sqlite(connection) => lengths!(connection),
+        }
     }
 
     /// Whether a PostgreSQL numeric column holds a number of more than 15 digits, which SQLite would round.
@@ -167,6 +243,27 @@ impl Database {
                 .ok()
                 .or_else(|| largest.parse::<u64>().ok().map(|_| i64::MAX))
         }))
+    }
+
+    /// How many rows of the table have a value in each of the columns.
+    pub async fn count_filled_rows(&mut self, table: &str, columns: &[&str]) -> Result<u64, sqlx::Error> {
+        let family = self.family();
+        let filled: Vec<String> = columns
+            .iter()
+            .map(|column| format!("{} is not null", quote(family, column)))
+            .collect();
+        let sql = sqlx::AssertSqlSafe(format!(
+            "select count(*) from {} where {}",
+            quote(family, table),
+            filled.join(" and ")
+        ));
+        let count: i64 = match self {
+            Self::Mysql { connection, .. } => sqlx::query_scalar(sql).fetch_one(connection).await?,
+            Self::Postgres(connection) => sqlx::query_scalar(sql).fetch_one(connection).await?,
+            Self::Sqlite(connection) => sqlx::query_scalar(sql).fetch_one(connection).await?,
+        };
+
+        Ok(count.unsigned_abs())
     }
 
     pub async fn close(self) {
@@ -227,7 +324,7 @@ impl Server {
         tokio::time::timeout(CONNECT_TIMEOUT, async {
             Ok::<_, sqlx::Error>(match settings.driver {
                 Driver::Pgsql => Self::Postgres(settings.postgres_options().database("postgres").connect().await?),
-                _ => Self::Mysql(settings.mysql_options().database("").connect().await?),
+                _ => Self::Mysql(settings.connect_mysql(settings.mysql_options().database("")).await?),
             })
         })
         .await
@@ -256,8 +353,12 @@ impl Server {
         }
 
         match self {
+            // MySQL 5.7 and MariaDB before 11.6 would make it in latin1, which can't hold every text of the copy.
             Self::Mysql(connection) => {
-                let sql = sqlx::AssertSqlSafe(format!("create database {}", quote(Family::Mysql, name)));
+                let sql = sqlx::AssertSqlSafe(format!(
+                    "create database {} character set utf8mb4",
+                    quote(Family::Mysql, name)
+                ));
 
                 sqlx::raw_sql(sql).execute(connection).await.map(|_| ())
             }

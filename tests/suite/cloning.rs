@@ -10,10 +10,12 @@ use laravel::model::create;
 use laravel::testing::prelude::*;
 
 /// The servers of the cloning tests, started apart: `docker run` of MySQL 8 on 53306, MariaDB on 53307 and
-/// PostgreSQL 16 on 55432, their password `secret`.
+/// PostgreSQL 16 on 55432, their password `secret`. `ODBR_MYSQL_PORT` points to another MySQL server, such as a
+/// MySQL 5.7 on 53308.
 fn server(driver: Driver, database: &str) -> ConnectionSettings {
+    let mysql_port = std::env::var("ODBR_MYSQL_PORT").unwrap_or_else(|_| "53306".to_owned());
     let (port, username) = match driver {
-        Driver::Mysql => ("53306", "root"),
+        Driver::Mysql => (mysql_port.as_str(), "root"),
         Driver::Mariadb => ("53307", "root"),
         Driver::Pgsql => ("55432", "postgres"),
         Driver::Sqlite => {
@@ -43,6 +45,17 @@ fn server(driver: Driver, database: &str) -> ConnectionSettings {
         ssh: None,
         trusted_host_key: None,
     }
+}
+
+/// Whether the MySQL server of the tests is older than 8.0.13, such as a MySQL 5.7: it has no SRID on a column, no
+/// index on an expression and no default on a text.
+async fn older_mysql() -> laravel::Result<bool> {
+    let database = open(&server(Driver::Mysql, "information_schema"), false).await?;
+    let older = !database.takes_text_defaults();
+
+    database.close().await;
+
+    Ok(older)
 }
 
 fn unique_name(prefix: &str) -> String {
@@ -335,8 +348,17 @@ async fn clone_and_check(source: Driver, target: Driver) -> laravel::Result<()> 
     let checked = async {
         let report = report.map_err(|error| laravel::Error::msg(error.to_string()))?;
         let pair = format!("{source:?} → {target:?}");
+        // MySQL before 8.0.13 takes no default on a text: the copy goes on without it.
+        let only_text_defaults_skipped = report.status == CloningStatus::Warning
+            && report
+                .warnings
+                .iter()
+                .all(|warning| warning.contains("cloning.warnings.default_skipped"));
 
-        assert_eq!(report.status, CloningStatus::Success, "{pair}: {report:#?}");
+        assert!(
+            report.status == CloningStatus::Success || only_text_defaults_skipped,
+            "{pair}: {report:#?}"
+        );
         assert_eq!(report.total_rows, 3 + 2500 + 2 + 3, "{pair}");
         assert!(
             report
@@ -523,7 +545,9 @@ async fn each_engine_remaps_its_keys_into_each_engine(_app: Application) -> lara
 }
 
 /// A ledger of each engine, with what each engine writes in its own SQL: generated columns, checks, an enum, a view
-/// and a trigger. The share of an order divides two numbers, which each engine computes in its own way.
+/// and triggers. The share of an order divides two numbers, which each engine computes in its own way. The kind of an
+/// audit row is given before it is written in MySQL and PostgreSQL, and updated after it in SQLite, which can't give
+/// it before.
 fn ledger_statements(driver: Driver) -> Vec<String> {
     let mut statements: Vec<String> = match driver {
         Driver::Mysql | Driver::Mariadb => vec![
@@ -538,9 +562,14 @@ fn ledger_statements(driver: Driver) -> Vec<String> {
              constraint orders_quantity_check check (quantity > 0), \
              constraint orders_customer_id_foreign foreign key (customer_id) references customers (id))"
                 .into(),
-            "create table audit (id int auto_increment primary key, order_id int not null)".into(),
+            "create table audit (id int auto_increment primary key, order_id int not null, kind varchar(10) null)"
+                .into(),
             "create trigger orders_audit after insert on orders for each row \
              insert into audit (order_id) values (new.id)"
+                .into(),
+            "create trigger audit_kind before insert on audit for each row set new.kind = 'order'".into(),
+            "create trigger orders_price before insert on orders for each row \
+             if new.price > 1000 then signal sqlstate '45000' set message_text = 'price too high'; end if"
                 .into(),
         ],
         Driver::Pgsql => vec![
@@ -556,11 +585,21 @@ fn ledger_statements(driver: Driver) -> Vec<String> {
              share numeric(10,4) generated always as (price / quantity) stored, \
              constraint orders_quantity_check check (quantity > 0))"
                 .into(),
-            "create table audit (id serial primary key, order_id int not null)".into(),
+            "create table audit (id serial primary key, order_id int not null, kind varchar(10) null)".into(),
             "create function orders_audit() returns trigger language plpgsql as $$ \
              begin insert into audit (order_id) values (new.id); return new; end $$"
                 .into(),
             "create trigger orders_audit after insert on orders for each row execute function orders_audit()".into(),
+            "create function audit_kind() returns trigger language plpgsql as $$ \
+             begin new.kind := 'order'; return new; end $$"
+                .into(),
+            "create trigger audit_kind before insert on audit for each row execute function audit_kind()".into(),
+            "create function orders_price() returns trigger language plpgsql as $$ \
+             begin raise exception 'price too high'; end $$"
+                .into(),
+            "create trigger orders_price before insert on orders for each row when (new.price > 1000) \
+             execute function orders_price()"
+                .into(),
         ],
         Driver::Sqlite => vec![
             "create table customers (id integer primary key autoincrement, first_name varchar(50) not null, \
@@ -576,9 +615,17 @@ fn ledger_statements(driver: Driver) -> Vec<String> {
              constraint orders_quantity_check check (quantity > 0), \
              foreign key (customer_id) references customers (id))"
                 .into(),
-            "create table audit (id integer primary key autoincrement, order_id integer not null)".into(),
+            "create table audit (id integer primary key autoincrement, order_id integer not null, \
+             kind varchar(10) null)"
+                .into(),
             "create trigger orders_audit after insert on orders begin \
              insert into audit (order_id) values (new.id); end"
+                .into(),
+            "create trigger audit_kind after insert on audit begin \
+             update audit set kind = 'order' where id = new.id; end"
+                .into(),
+            "create trigger orders_price before insert on orders begin \
+             select raise(abort, 'price too high') where new.price > 1000; end"
                 .into(),
         ],
     };
@@ -602,6 +649,22 @@ async fn ledger(driver: Driver) -> laravel::Result<ConnectionSettings> {
 
     for statement in ledger_statements(driver) {
         database.execute(&statement).await?;
+    }
+
+    // An index on an expression, partial in PostgreSQL. MariaDB and MySQL before 8.0.13 have none.
+    let index = match driver {
+        Driver::Mysql if !older_mysql().await? => {
+            Some("create index customers_last_lower on customers ((lower(last_name)))")
+        }
+        Driver::Pgsql => {
+            Some("create index customers_last_lower on customers (lower(last_name)) where first_name <> ''")
+        }
+        Driver::Sqlite => Some("create index customers_last_lower on customers (lower(last_name))"),
+        _ => None,
+    };
+
+    if let Some(index) = index {
+        database.execute(index).await?;
     }
 
     database.close().await;
@@ -661,6 +724,40 @@ async fn clone_ledger_and_check(source: Driver, target: Driver, anonymised: bool
         );
 
         let mut clone = open(&target_settings, false).await?;
+
+        // The index on an expression is translated, unless the target indexes no expression or, for MySQL, has no
+        // partial index.
+        let older = older_mysql().await?;
+        let indexed = match source {
+            Driver::Mysql => !older,
+            Driver::Mariadb => false,
+            Driver::Pgsql | Driver::Sqlite => true,
+        };
+        let takes_it = match target {
+            Driver::Mysql => !older && source != Driver::Pgsql,
+            Driver::Mariadb => false,
+            Driver::Pgsql | Driver::Sqlite => true,
+        };
+        let schema = DatabaseSchema::read(&mut clone).await?;
+        let recreated = schema.table("customers").is_some_and(|table| {
+            table
+                .indexes
+                .iter()
+                .any(|index| index.name.ends_with("customers_last_lower") && !index.expressions.is_empty())
+        });
+
+        assert_eq!(
+            recreated,
+            indexed && takes_it,
+            "{pair}: {:?}",
+            schema.table("customers")
+        );
+        assert_eq!(
+            has_warning("index_skipped"),
+            indexed && !takes_it,
+            "{pair}: {:?}",
+            report.warnings
+        );
 
         // The trigger ran in the source only: the cloning doesn't run it on the copied rows.
         assert_eq!(count(&mut clone, "audit").await?, 3, "{pair}");
@@ -742,25 +839,74 @@ async fn clone_ledger_and_check(source: Driver, target: Driver, anonymised: bool
             "{pair}"
         );
 
-        for refused in [
-            "insert into customers (first_name, last_name) values ('', 'Nobody')",
-            "insert into customers (first_name, last_name, status) values ('Bob', 'Smith', 'lost')",
-            "insert into orders (customer_id, quantity, price) values (1, 0, 1.00)",
+        // MySQL 5.7 reads checks without enforcing them: its own tables have none, and a copy into it loses them. Its
+        // enum is a type of its own, which the copy of its family keeps.
+        let source_database = open(&source_settings, false).await?;
+        let source_checks = source_database.enforces_checks();
+
+        source_database.close().await;
+
+        let checks_kept = source_checks && clone.enforces_checks();
+        let enum_kept = clone.enforces_checks() || Family::of(source) == Family::Mysql;
+
+        for (refused, kept) in [
+            (
+                "insert into customers (first_name, last_name) values ('', 'Nobody')",
+                checks_kept,
+            ),
+            (
+                "insert into customers (first_name, last_name, status) values ('Bob', 'Smith', 'lost')",
+                enum_kept,
+            ),
+            (
+                "insert into orders (customer_id, quantity, price) values (1, -1, 1.00)",
+                checks_kept,
+            ),
         ] {
-            assert!(clone.execute(refused).await.is_err(), "{pair}: {refused}");
+            assert_eq!(clone.execute(refused).await.is_err(), kept, "{pair}: {refused}");
         }
+
+        assert_eq!(
+            has_warning("checks_ignored"),
+            source_checks && !clone.enforces_checks(),
+            "{pair}: {:?}",
+            report.warnings
+        );
+
+        // An order MySQL 5.7 took above is audited as well.
+        let audited = count(&mut clone, "audit").await?;
 
         clone
             .execute("insert into orders (customer_id, quantity, price) values (2, 1, 5.00)")
             .await?;
 
-        match same_family {
-            true => assert_eq!(count(&mut clone, "audit").await?, 4, "{pair}"),
-            false => {
-                assert_eq!(count(&mut clone, "audit").await?, 3, "{pair}");
-                assert!(has_warning("trigger_skipped"), "{pair}: {:?}", report.warnings);
-            }
-        }
+        // The triggers run in the target, translated when it is of another family. SQLite can't give a value to the
+        // new row, and MySQL can't update the table of its trigger.
+        let kind_given = match (Family::of(source), family) {
+            (Family::Sqlite, Family::Mysql) => false,
+            (source, Family::Sqlite) => source == Family::Sqlite,
+            _ => true,
+        };
+
+        assert_eq!(count(&mut clone, "audit").await?, audited + 1, "{pair}");
+        assert_eq!(
+            texts(&mut clone, "select kind from audit order by id desc").await?[0],
+            [kind_given.then(|| "order".to_owned())],
+            "{pair}"
+        );
+        assert_eq!(
+            has_warning("trigger_skipped"),
+            !kind_given,
+            "{pair}: {:?}",
+            report.warnings
+        );
+        assert!(
+            clone
+                .execute("insert into orders (customer_id, quantity, price) values (1, 1, 5000.00)")
+                .await
+                .is_err(),
+            "{pair}"
+        );
 
         clone.close().await;
 
@@ -836,6 +982,75 @@ async fn clone_into(source: &ConnectionSettings, target: Driver) -> laravel::Res
 }
 
 #[laravel::test]
+#[ignore = "needs the MySQL, MariaDB and PostgreSQL servers described above `server`"]
+async fn a_unique_index_on_an_expression_compares_the_columns_it_reads(_app: Application) -> laravel::Result<()> {
+    // MariaDB and MySQL before 8.0.13 index an expression through a generated column.
+    let through_a_column: &[&str] = &[
+        "create table members (id int primary key, tenant int, email varchar(255), \
+         email_key varchar(255) as (lower(email)) virtual, unique key members_email_unique (tenant, email_key))",
+    ];
+    let cases: [(Driver, &[&str]); 4] = [
+        (
+            Driver::Mysql,
+            match older_mysql().await? {
+                true => through_a_column,
+                false => &[
+                    "create table members (id int primary key, tenant int, email varchar(255))",
+                    "create unique index members_email_unique on members (tenant, (lower(email)))",
+                ],
+            },
+        ),
+        (Driver::Mariadb, through_a_column),
+        (
+            Driver::Pgsql,
+            &[
+                "create table members (id int primary key, tenant int, email varchar(255))",
+                "create unique index members_email_unique on members (tenant, lower((email)::text)) \
+                 where tenant is not null",
+            ],
+        ),
+        (
+            Driver::Sqlite,
+            &[
+                "create table members (id integer primary key, tenant int, email varchar(255))",
+                "create unique index members_email_unique on members (tenant, lower(email) collate nocase desc)",
+            ],
+        ),
+    ];
+
+    for (driver, statements) in cases {
+        let settings = database_of(driver, "members", statements).await?;
+        let read = async {
+            let mut database = open(&settings, false).await?;
+            let schema = DatabaseSchema::read(&mut database).await?;
+
+            database.close().await;
+
+            let index = schema
+                .table("members")
+                .and_then(|table| table.indexes.iter().find(|index| index.name == "members_email_unique"))
+                .cloned()
+                .ok_or_else(|| laravel::Error::msg("no index"))?;
+
+            assert!(index.unique, "{driver:?}");
+            assert_eq!(
+                index.compared_columns,
+                Some(vec!["tenant".to_owned(), "email".to_owned()]),
+                "{driver:?}: {index:?}"
+            );
+
+            Ok::<_, laravel::Error>(())
+        }
+        .await;
+
+        drop_database(&settings).await;
+        read?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_sqlite_clone_keeps_the_type_of_each_value_whatever_its_column_declares(
     _app: Application,
 ) -> laravel::Result<()> {
@@ -877,7 +1092,7 @@ async fn a_sqlite_clone_keeps_the_type_of_each_value_whatever_its_column_declare
 /// text elsewhere.
 async fn clone_shapes_and_check(source: Driver, target: Driver) -> laravel::Result<()> {
     let (spot, srid) = match source {
-        Driver::Mysql => ("point srid 4326", 4326),
+        Driver::Mysql if !older_mysql().await? => ("point srid 4326", 4326),
         _ => ("point", 0),
     };
     let wide = "1".repeat(64);

@@ -8,6 +8,7 @@ pub mod ddl;
 pub mod expression;
 pub mod progress;
 pub mod schema;
+pub mod trigger;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -19,10 +20,13 @@ use serde_json::{Value as Json, json};
 use crate::cloning::anonymisation::{AnonymisationError, AnonymisationRequest, Anonymiser};
 use crate::cloning::connection::{Database, quote};
 use crate::cloning::copy::CopyError;
-use crate::cloning::ddl::{Dialects, TableExtras, literal};
-use crate::cloning::expression::Translator;
+use crate::cloning::ddl::{Dialects, IndexSkipped, TableExtras, literal};
+use crate::cloning::expression::{NotPortable, Translator};
 use crate::cloning::progress::{CloningProgress, Phase};
-use crate::cloning::schema::{DatabaseSchema, Family, ForeignKeySchema, Kind, TableSchema, TriggerSchema, ViewSchema};
+use crate::cloning::schema::{
+    ColumnDefault, DatabaseSchema, Family, ForeignKeySchema, Kind, TableSchema, TriggerSchema, ViewSchema,
+};
+use crate::cloning::trigger::Translated;
 use crate::models::{ConnectionError, ConnectionSettings, Driver};
 use crate::ssh::Tunnels;
 
@@ -171,11 +175,16 @@ pub async fn clone_database(
         }
     };
 
-    if let Some(anonymiser) = anonymiser.as_mut()
-        && let Err(error) = anonymiser.read_keys(&mut source).await
-    {
-        source.close().await;
-        return Err(error.into());
+    if let Some(anonymiser) = anonymiser.as_mut() {
+        let checked = match anonymiser.read_keys(&mut source).await {
+            Ok(()) => anonymiser.check_distinct_values(&mut source, &request.excluded).await,
+            Err(error) => Err(error.into()),
+        };
+
+        if let Err(error) = checked {
+            source.close().await;
+            return Err(error);
+        }
     }
     let opened = async {
         if request.create_database {
@@ -227,6 +236,8 @@ struct Cloning<'a> {
     target: &'a mut Database,
     progress: &'a CloningProgress,
     dialects: Dialects,
+    /// Whether the target is the source's engine, in a version that knows what the source's statements write.
+    same_engine: bool,
     anonymiser: Option<Anonymiser>,
     reports: Vec<TableReport>,
     warnings: Vec<String>,
@@ -247,7 +258,17 @@ impl<'a> Cloning<'a> {
             source: source.family(),
             target: target.family(),
             target_is_mariadb: target.driver() == Driver::Mariadb,
+            target_takes_text_defaults: target.takes_text_defaults(),
         };
+        // A table is made by the source's own statements in the same engine, unless the target is an older MySQL,
+        // which may not know what they write, such as a collation of MySQL 8. PostgreSQL's are rebuilt from the
+        // schema.
+        let same_engine = request.source.driver == request.target.driver
+            && dialects.source != Family::Postgres
+            && match (source.mysql_version(), target.mysql_version()) {
+                (Some(source), Some(target)) => target[..2] >= source[..2],
+                _ => true,
+            };
 
         Self {
             request,
@@ -255,6 +276,7 @@ impl<'a> Cloning<'a> {
             target,
             progress,
             dialects,
+            same_engine,
             anonymiser,
             reports: Vec::new(),
             warnings: Vec::new(),
@@ -432,6 +454,51 @@ impl<'a> Cloning<'a> {
             _ => {}
         }
 
+        self.fit_text_defaults(schema).await
+    }
+
+    /// MySQL before 8.0.13 takes no default on a text: a text column of another engine whose texts and default fit in
+    /// 255 characters becomes a `varchar(255)`, which keeps its default.
+    async fn fit_text_defaults(&mut self, schema: &mut DatabaseSchema) -> Result<(), CloningError> {
+        if self.dialects.target != Family::Mysql
+            || self.dialects.target_takes_text_defaults
+            || self.dialects.same_family()
+        {
+            return Ok(());
+        }
+
+        let request = self.request;
+
+        for table in schema
+            .tables
+            .iter_mut()
+            .filter(|table| !request.excluded.contains(&table.name))
+        {
+            let candidates: Vec<usize> = table
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, column)| {
+                    matches!(
+                        column.kind,
+                        Kind::Char(None) | Kind::Varchar(None) | Kind::Text | Kind::Other
+                    ) && matches!(&column.default, Some(ColumnDefault::Text(text)) if text.chars().count() <= 255)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let names: Vec<&str> = candidates
+                .iter()
+                .map(|index| table.columns[*index].name.as_str())
+                .collect();
+            let lengths = self.source.longest_texts(&table.name, &names).await?;
+
+            for (index, longest) in candidates.into_iter().zip(lengths) {
+                if longest.unwrap_or(0) <= 255 {
+                    table.columns[index].kind = Kind::Varchar(Some(255));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -476,8 +543,7 @@ impl<'a> Cloning<'a> {
     ) -> Result<HashSet<String>, CloningError> {
         let target_schema = DatabaseSchema::read(self.target).await?;
         let dialects = self.dialects;
-        let same_engine =
-            self.request.source.driver == self.request.target.driver && dialects.source != Family::Postgres;
+        let same_engine = self.same_engine;
         let mut created = HashSet::new();
         let mut used_index_names: HashSet<String> = target_schema
             .tables
@@ -534,8 +600,18 @@ impl<'a> Cloning<'a> {
                     let made = self.create_table(table, &foreign_keys, extras).await;
 
                     if made.is_ok() {
+                        for column in dialects.refused_defaults(table) {
+                            self.warn(
+                                "default_skipped",
+                                json!({ "table": table.name, "column": column, "engine": self.request.target.driver.name() }),
+                            );
+                        }
+
                         for index in dialects.create_indexes(table, &mut used_index_names) {
-                            self.statement(&index).await;
+                            match index {
+                                Ok(sql) => self.statement(&sql).await,
+                                Err((name, skipped)) => self.warn_index_skipped(&table.name, &name, skipped),
+                            }
                         }
                     }
 
@@ -738,6 +814,20 @@ impl<'a> Cloning<'a> {
         }
     }
 
+    fn warn_index_skipped(&mut self, table: &str, name: &str, skipped: IndexSkipped) {
+        let key = match skipped {
+            IndexSkipped::NotPortable => "cloning.warnings.not_portable",
+            IndexSkipped::Expressions => "cloning.warnings.index_expressions",
+            IndexSkipped::Partial => "cloning.warnings.partial_index",
+        };
+        let reason = json!({ "key": key, "params": { "engine": self.request.target.driver.name() } });
+
+        self.warn(
+            "index_skipped",
+            json!({ "table": table, "name": name, "reason": reason }),
+        );
+    }
+
     async fn statement(&mut self, sql: &str) {
         if let Err(error) = self.target.execute(sql).await {
             self.warnings.push(format!("{}: {}", message(&error), sql));
@@ -802,8 +892,7 @@ impl<'a> Cloning<'a> {
     /// the tables copied by their own statements have them already.
     async fn add_foreign_keys(&mut self, cloned: &[&TableSchema], created: &HashSet<String>, target: &DatabaseSchema) {
         let dialects = self.dialects;
-        let same_engine =
-            self.request.source.driver == self.request.target.driver && dialects.source != Family::Postgres;
+        let same_engine = self.same_engine;
 
         if dialects.target == Family::Sqlite || same_engine {
             return;
@@ -831,6 +920,25 @@ impl Cloning<'_> {
     async fn add_checks(&mut self, created: &HashSet<String>) {
         for (table, name, expression) in std::mem::take(&mut self.checks) {
             if !created.contains(&table) {
+                continue;
+            }
+
+            // MySQL before 8.0.16 would take the check without a word, and never enforce it. MariaDB's check of a json
+            // column is MySQL's json type, which checks its values itself.
+            if !self.target.enforces_checks() {
+                if schema::json_valid_column(&expression).is_some() {
+                    continue;
+                }
+
+                let reason = json!({
+                    "key": "cloning.warnings.checks_ignored",
+                    "params": { "engine": self.request.target.driver.name() },
+                });
+
+                self.warn(
+                    "check_skipped",
+                    json!({ "table": table, "name": name, "reason": reason }),
+                );
                 continue;
             }
 
@@ -918,7 +1026,7 @@ impl Cloning<'_> {
     }
 
     /// The triggers of the tables made by the cloning, once their rows are in, so that they don't run on the copy.
-    /// Each engine writes them in its own language: they are only recreated in an engine of the source's family.
+    /// Each engine writes them in its own language: an engine of another family takes those it has a translation of.
     async fn create_triggers(&mut self, triggers: &[TriggerSchema], created: &HashSet<String>) {
         for trigger in triggers.iter().filter(|trigger| created.contains(&trigger.table)) {
             let refused = match self.dialects.same_family() {
@@ -927,7 +1035,17 @@ impl Cloning<'_> {
                     .await
                     .err()
                     .map(|error| json!(message(&error))),
-                false => Some(json!({ "key": "cloning.warnings.trigger_language" })),
+                false => match trigger::translate(trigger, self.dialects.source, self.dialects.target) {
+                    Ok(translated) => self
+                        .create_translated_triggers(&trigger.table, &translated)
+                        .await
+                        .err()
+                        .map(|error| json!(message(&error))),
+                    Err(NotPortable) => Some(json!({
+                        "key": "cloning.warnings.trigger_not_portable",
+                        "params": { "engine": self.request.target.driver.name() },
+                    })),
+                },
             };
 
             if let Some(reason) = refused {
@@ -937,6 +1055,27 @@ impl Cloning<'_> {
                 );
             }
         }
+    }
+
+    async fn create_translated_triggers(&mut self, table: &str, translated: &[Translated]) -> Result<(), sqlx::Error> {
+        let target = self.dialects.target;
+
+        for trigger in translated {
+            let name = quote(target, &trigger.name);
+
+            self.target
+                .execute(&match target {
+                    Family::Postgres => format!("drop trigger if exists {name} on {}", quote(target, table)),
+                    _ => format!("drop trigger if exists {name}"),
+                })
+                .await?;
+
+            for statement in &trigger.statements {
+                self.target.execute(statement).await?;
+            }
+        }
+
+        Ok(())
     }
 
     async fn create_trigger(&mut self, trigger: &TriggerSchema) -> Result<(), sqlx::Error> {
