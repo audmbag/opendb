@@ -59,6 +59,26 @@ impl Locale {
         message
     }
 
+    /// A whole number grouped by thousands as the language writes it, like `128 000` in French.
+    pub fn number(self, number: u64) -> String {
+        let separator = match self {
+            Self::English => ",",
+            Self::French => "\u{202f}",
+        };
+        let digits = number.to_string();
+        let mut grouped = String::new();
+
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push_str(separator);
+            }
+
+            grouped.push(digit);
+        }
+
+        grouped
+    }
+
     /// The form of the message for the count, like `trans_choice` of Laravel: its forms are separated by `|`, and one
     /// may name the counts it is for, as `{0}`, `[2,*]` or `[1,4]`; otherwise the first is the singular. `:count` is
     /// replaced by the count.
@@ -226,6 +246,13 @@ mod tests {
             "Le jeton « Zed » est révoqué."
         );
         assert_eq!(Locale::French.message("missing.key", &[]), "missing.key");
+    }
+
+    #[test]
+    fn the_numbers_are_grouped_by_thousands() {
+        assert_eq!(Locale::English.number(1_048_576), "1,048,576");
+        assert_eq!(Locale::French.number(128_000), "128\u{202f}000");
+        assert_eq!(Locale::French.number(512), "512");
     }
 
     #[test]

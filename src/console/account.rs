@@ -8,7 +8,8 @@ use crate::models::{AccessRole, Project, User};
 use crate::privileges::PrivilegeSet;
 
 /// The user whose name and password are given: the password is only asked through a hidden prompt, so that it stays
-/// out of the shell history and of the process list. None once the refusal is reported.
+/// out of the shell history and of the process list. An account still using the password every installation starts
+/// with is told how to change it. None once the refusal is reported.
 pub async fn authenticate(
     console: &mut Console,
     name: Option<String>,
@@ -29,7 +30,16 @@ pub async fn authenticate(
         .await?;
 
     match User::query().filter(User::name.eq(name.trim())).first().await? {
-        Some(user) if hash::check(&password, &user.password).await => Ok(Some(user)),
+        Some(user) if hash::check(&password, &user.password).await => {
+            // Invited, not forced, to change the password every installation starts with.
+            if user.has_default_password().await {
+                let command = format!("opendb user:update '{}'", user.name.replace('\'', r"'\''"));
+
+                console.warn(locale.message("console.default_password", &[("command", &command)]));
+            }
+
+            Ok(Some(user))
+        }
         _ => {
             console.error(locale.message("console.invalid_credentials", &[]));
 

@@ -46,13 +46,7 @@ fn message(key: &str, provider: &Provider) -> Value {
 pub async fn index() -> laravel::Result<Json<Value>> {
     let mut providers = Provider::query().get().await?;
 
-    providers.sort_by_key(|provider| {
-        let rank = provider
-            .lab()
-            .and_then(|lab| Lab::ALL.iter().position(|known| *known == lab));
-
-        (rank.unwrap_or(Lab::ALL.len()), provider.label.to_lowercase())
-    });
+    providers.sort_by_key(Provider::rank);
 
     let data: Vec<ProviderData> = providers.iter().map(ProviderData::from).collect();
 

@@ -27,7 +27,7 @@ pub use mail_setting::{MailEncryption, MailSetting};
 pub use mcp_token::McpToken;
 pub use memory_entry::{MemoryEntry, MemoryError, MemoryFailure, MemoryNote};
 pub use project::{Project, ProjectFactory, ProjectPolicy, ProjectStatus, UNAUTHORIZED};
-pub use provider::{AiModel, Lab, Provider, ProviderPolicy};
+pub use provider::{ActiveModel, AiModel, Lab, Provider, ProviderPolicy};
 pub use query_history_entry::{HistoryRecord, QueryHistoryEntry};
 pub use query_plan::QueryPlan;
 pub use usage_record::{AiFeature, UsageRecord};

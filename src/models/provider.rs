@@ -108,6 +108,16 @@ pub struct AiModel {
     pub active: bool,
 }
 
+/// A model offered in the chat, with the provider holding it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ActiveModel {
+    pub provider: String,
+    pub provider_label: String,
+    pub id: String,
+    pub label: String,
+    pub context_window: Option<u64>,
+}
+
 #[model]
 pub struct Provider {
     /// The id of a provider of [`Lab`], or the name the user gave to a provider of their own.
@@ -129,6 +139,44 @@ impl Provider {
     /// The protocol of the provider: `None` for a provider of the user, which speaks the OpenAI API.
     pub fn lab(&self) -> Option<Lab> {
         Lab::from_id(&self.id)
+    }
+
+    /// Where the provider stands in the lists: those of opendb in their order, then those of the user by name.
+    pub fn rank(&self) -> (usize, String) {
+        let rank = self
+            .lab()
+            .and_then(|lab| Lab::ALL.iter().position(|known| *known == lab));
+
+        (rank.unwrap_or(Lab::ALL.len()), self.label.to_lowercase())
+    }
+
+    /// The models offered in the chat, of every connected provider, in the order of the providers.
+    pub async fn active_models() -> laravel::Result<Vec<ActiveModel>> {
+        let mut providers: Vec<Provider> = Provider::query()
+            .get()
+            .await?
+            .into_iter()
+            .filter(Provider::is_connected)
+            .collect();
+
+        providers.sort_by_key(Provider::rank);
+
+        Ok(providers
+            .iter()
+            .flat_map(|provider| {
+                provider
+                    .listed_models()
+                    .iter()
+                    .filter(|model| model.active)
+                    .map(|model| ActiveModel {
+                        provider: provider.id.clone(),
+                        provider_label: provider.label.clone(),
+                        id: model.id.clone(),
+                        label: model.label.clone(),
+                        context_window: model.context_window,
+                    })
+            })
+            .collect())
     }
 
     pub fn is_connected(&self) -> bool {

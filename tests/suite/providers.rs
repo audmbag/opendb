@@ -283,3 +283,70 @@ async fn the_models_of_a_provider_are_listed_again_with_its_key(app: Application
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_models_offered_in_the_chat_are_listed_from_the_terminal(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let locale = app::lang::Locale::of_system();
+    let login = locale.message("login.password", &[]);
+
+    app.command_args(["ai:models", "--name", &user.name])
+        .expects_password(&login, "password")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&locale.message("console.no_model", &[]));
+
+    let mut mistral = Provider::find("mistral".to_string())
+        .await?
+        .expect("Mistral is installed");
+
+    laravel::model::update!(mistral {
+        api_key: Some("sk-test".to_string()),
+        models: Some(laravel::db::Json(vec![
+            app::models::AiModel {
+                id: "mistral-large".to_string(),
+                label: "Mistral Large".to_string(),
+                context_window: Some(128_000),
+                modalities: Vec::new(),
+                active: true,
+            },
+            app::models::AiModel {
+                id: "mistral-small".to_string(),
+                label: "Mistral Small".to_string(),
+                context_window: None,
+                modalities: Vec::new(),
+                active: false,
+            },
+        ])),
+    })
+    .await?;
+
+    app.command_args(["ai:models", "--name", &user.name])
+        .expects_password(&login, "password")
+        .await
+        .assert_successful()
+        .assert_output_contains("mistral-large")
+        .assert_output_contains(&locale.number(128_000))
+        .assert_output_missing("mistral-small");
+    app.command_args(["ai:models", "openai", "--json", "--name", &user.name])
+        .expects_password(&login, "password")
+        .await
+        .assert_successful()
+        .assert_output_missing("mistral-large");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_help_lists_the_commands_of_opendb_only(app: Application) -> laravel::Result<()> {
+    let locale = app::lang::Locale::of_system();
+
+    app.command("app:help")
+        .await
+        .assert_successful()
+        .assert_output_contains(&locale.message("console.commands.user_create.description", &[]))
+        .assert_output_contains("privilege:grant")
+        .assert_output_missing("migrate");
+
+    Ok(())
+}

@@ -1,7 +1,9 @@
 mod account;
 mod form;
+mod help;
 mod inspire;
 mod mcp;
+mod models;
 mod privileges;
 mod roles;
 mod users;
