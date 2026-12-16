@@ -20,8 +20,6 @@ laravel-rust = { version = "0.1", features = [
     "database-mysql",
     "database-postgres",
     "database-sqlite",
-    "redis",
-    "sqs",
 ] }
 lettre = { version = "0.11", default-features = false, features = [
     "builder",
@@ -68,8 +66,10 @@ opt-level = 3
 [profile.release]
 strip = true
 
-# Published binaries also get link-time optimization, which saves about a sixth more, but a full build takes about 19 minutes.
-# Build them with `cargo build --profile dist`.
+# Published binaries are also optimized as a whole: link-time optimization in a single code generation unit makes them
+# about a third smaller again, but a full build takes about a quarter of an hour. Build them with
+# `cargo build --profile dist`.
 [profile.dist]
 inherits = "release"
 lto = true
+codegen-units = 1
