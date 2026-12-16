@@ -10,7 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 csv = "1.4"
 fake = "5.1"
 flate2 = "1.1"
