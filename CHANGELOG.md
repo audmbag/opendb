@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.0-beta.1](https://github.com/audmbag/opendb/compare/v0.1.0-beta.9...v0.2.0-beta.1) (2026-12-16)
+
+
+### Features
+
+* package opendb, with installers and a smoke test ([01d84b7](https://github.com/audmbag/opendb/commit/01d84b7bfacdcf00dc4af85ffc6e6a158f33ffe0))
+* run as an installed opendb, with its data in ~/.opendb ([e918585](https://github.com/audmbag/opendb/commit/e918585a0c0b2d7592157995f531e0df5beaa81c))
+* self-update, rollback and uninstall an installed opendb ([2315810](https://github.com/audmbag/opendb/commit/23158102c6eda84f563d394777b8078a536b9012))
+
+
+### Bug Fixes
+
+* **windows:** let opendb uninstall see whether opendb still runs ([2deb9f0](https://github.com/audmbag/opendb/commit/2deb9f05fa5f55904a5a47a9e2bfe9091e09035a))
+* **windows:** remove opendb without overwriting a variable of PowerShell ([ff00800](https://github.com/audmbag/opendb/commit/ff00800b912db1cb02c0f8bfc6eac89e5e553d7b))
+
+
+### Continuous Integration
+
+* build and publish the binaries of each release ([07f3f18](https://github.com/audmbag/opendb/commit/07f3f180a432f3f301d10e5cb5312357164b0939))
+
 ## [0.1.0-beta.9](https://github.com/audmbag/opendb/compare/v0.1.0-beta.8...v0.1.0-beta.9) (2026-12-03)
 
 
