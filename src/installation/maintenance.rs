@@ -474,7 +474,10 @@ mod tests {
             version: "0.2.1".to_owned(),
         };
 
-        assert_eq!(roll_back(&installation, &root, Locale::English).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(
+            roll_back(&installation, &root, Locale::English).unwrap(),
+            ExitCode::SUCCESS
+        );
 
         assert_eq!(fs::read_link(root.join("current")).unwrap(), versions.join("0.2.0"));
         assert_eq!(fs::read_link(root.join("previous")).unwrap(), versions.join("0.2.1"));

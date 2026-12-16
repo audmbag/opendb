@@ -39,10 +39,9 @@ pub struct Installation {
 impl Installation {
     /// The installation of this binary, or `None` when it runs from the sources, without a `VERSION` file beside it.
     pub fn detect() -> Option<Self> {
-        let executable = std::env::current_exe().ok()?;
-        // macOS gives the path that started the binary, which may be a link such as `~/.local/bin/opendb`.
-        #[cfg(not(windows))]
-        let executable = executable.canonicalize().ok()?;
+        // The path that started the binary may be a link, such as `~/.local/bin/opendb` on macOS, or go through the
+        // `current` junction of Windows: the version is the folder it leads to.
+        let executable = without_verbatim_prefix(std::env::current_exe().ok()?.canonicalize().ok()?);
         let directory = executable.parent()?.to_path_buf();
         let version = fs::read_to_string(directory.join("VERSION")).ok()?.trim().to_owned();
         let home = std::env::var_os("OPENDB_HOME")
@@ -135,7 +134,10 @@ impl Installation {
         let port = std::env::var("SERVER_PORT").ok().or_else(|| port_argument(&arguments));
         let url = format!("http://127.0.0.1:{}", port.as_deref().unwrap_or("8000"));
         let path = |path: PathBuf| path.display().to_string();
+        // As in `.env.example`, sessions and the cache live in the database: they last through a restart, and the cache
+        // is shared by the server and the console.
         let defaults = [
+            ("APP_NAME", "opendb".to_owned()),
             ("APP_ENV", "production".to_owned()),
             ("APP_DEBUG", "false".to_owned()),
             ("APP_KEY", key.to_owned()),
@@ -143,6 +145,8 @@ impl Installation {
             ("APP_BASE_PATH", path(self.directory.clone())),
             ("DB_CONNECTION", CONNECTION.to_owned()),
             ("LOG_CHANNEL", "daily".to_owned()),
+            ("SESSION_DRIVER", "database".to_owned()),
+            ("CACHE_STORE", "database".to_owned()),
             ("QUEUE_CONNECTION", "sync".to_owned()),
             ("OPENDB_MCP_LOG", path(self.logs().join("mcp.log"))),
             (
@@ -225,6 +229,14 @@ pub fn is_command_of_opendb(command: &str) -> bool {
 
 /// The variable that lets an installed opendb run its own migrations.
 const MIGRATING: &str = "OPENDB_MIGRATING";
+
+/// Windows gives a canonical path as `\\?\C:\…`, which the about page and the configuration of MCP clients would show.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+        Some(path) if cfg!(windows) && !path.starts_with(r"UNC\") => PathBuf::from(path),
+        _ => path,
+    }
+}
 
 /// The port that `serve --port <port>` asks for, which the links of the application must use.
 fn port_argument(arguments: &[String]) -> Option<String> {
