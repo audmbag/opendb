@@ -63,3 +63,13 @@ opt-level = 3
 
 [profile.dev.package.blowfish]
 opt-level = 3
+
+# Symbols are removed from release binaries: at no build cost, the binary shrinks by about a third.
+[profile.release]
+strip = true
+
+# Published binaries also get link-time optimization, which saves about a sixth more, but a full build takes about 19 minutes.
+# Build them with `cargo build --profile dist`.
+[profile.dist]
+inherits = "release"
+lto = true
