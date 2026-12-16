@@ -199,9 +199,9 @@
         # runs: everything goes now.
         if ($launcher) {
             $waited = @($launcher)
-            $shellId = (Get-CimInstance Win32_Process -Filter "ProcessId = $launcher").ParentProcessId
-            $shell = if ($shellId) { Get-CimInstance Win32_Process -Filter "ProcessId = $shellId" } else { $null }
-            if ($shell -and $shell.CommandLine -match 'opendb\.cmd') { $waited += $shell.ProcessId }
+            $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId = $launcher").ParentProcessId
+            $parent = if ($parentId) { Get-CimInstance Win32_Process -Filter "ProcessId = $parentId" } else { $null }
+            if ($parent -and $parent.CommandLine -match 'opendb\.cmd') { $waited += $parent.ProcessId }
             $script = "Wait-Process -Id $($waited -join ', ') -ErrorAction SilentlyContinue`n$removal"
             Start-Process -FilePath powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script)))
         } else {
