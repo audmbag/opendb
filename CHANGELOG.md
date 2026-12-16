@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-beta.9](https://github.com/audmbag/opendb/compare/v0.1.0-beta.8...v0.1.0-beta.9) (2026-12-03)
+
+
+### Bug Fixes
+
+* **windows:** end opendb uninstall on success, without removing the files cmd still reads ([24daaf0](https://github.com/audmbag/opendb/commit/24daaf02e97cd92af6fda0a37b8c9263f30ff405))
+* **windows:** give the exit code of a failed command to the program that runs opendb ([9f903a6](https://github.com/audmbag/opendb/commit/9f903a60732a747ded082e025193dfec14eb51db))
+
 ## [0.1.0-beta.8](https://github.com/audmbag/opendb/compare/v0.1.0-beta.7...v0.1.0-beta.8) (2026-12-03)
 
 
