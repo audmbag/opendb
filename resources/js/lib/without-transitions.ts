@@ -21,7 +21,7 @@ export function withoutTransitions(change: () => void): void {
     change();
 
     // Computes the new styles now, while the transitions are suspended.
-    void window.getComputedStyle(document.body).backgroundColor;
+    window.getComputedStyle(document.body).getPropertyValue('background-color');
 
     requestAnimationFrame(() => requestAnimationFrame(() => style.remove()));
 }

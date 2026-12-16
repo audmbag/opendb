@@ -37,6 +37,11 @@ updates:
           interval: 'weekly'
       cooldown:
           default-days: 5
+      # The types of Node follow the oldest version of Node that package.json supports, not the latest.
+      ignore:
+          - dependency-name: '@types/node'
+            update-types:
+                - 'version-update:semver-major'
       groups:
           npm:
               update-types:
