@@ -1,26 +1,41 @@
 use std::process::ExitCode;
 
-use app::installation::Installation;
+use app::installation::maintenance::Maintenance;
+use app::installation::{self, Installation};
+use app::lang::Locale;
 
 // mimalloc handles a server's many small, short-lived allocations across threads faster than the system allocator...
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    let command = std::env::args().nth(1);
+    let arguments: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let locale = Locale::of_system();
 
-    match command.as_deref() {
-        Some("--version" | "-V") => {
-            println!("opendb {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        // Laravel would serve the application: opendb lists its own commands instead, as `opendb serve` starts the
-        // server.
-        None => return help(),
-        Some(_) => {}
+    if matches!(arguments.first().map(String::as_str), Some("--version" | "-V")) {
+        println!("opendb {}", env!("CARGO_PKG_VERSION"));
+
+        return ExitCode::SUCCESS;
     }
 
-    let Some(installation) = Installation::detect() else {
+    // Laravel would serve the application: opendb lists its own commands instead, as `opendb serve` starts the server.
+    let Some(command) = arguments.iter().find(|argument| !argument.starts_with('-')) else {
+        return help();
+    };
+
+    let installation = Installation::detect();
+
+    if let Some(maintenance) = Maintenance::parse(&arguments) {
+        return match maintenance {
+            Ok(maintenance) => maintenance.run(installation.as_ref(), locale),
+            Err(unknown) => fail(unknown.message(locale)),
+        };
+    }
+
+    let Some(installation) = installation else {
         // An MCP client starts opendb from its own folder: Laravel reads `.env`, and SQLite its relative path, from the
         // folder the application starts in.
         if let Some(base_path) = std::env::var_os("APP_BASE_PATH").filter(|path| !path.is_empty()) {
@@ -30,16 +45,32 @@ fn main() -> ExitCode {
         return app::configure().run();
     };
 
+    if !installation::is_command_of_opendb(command) {
+        return fail(locale.message("console.unknown_command", &[("command", command), ("help", "opendb")]));
+    }
+
     let installation = installation.activate();
+    installation.hold();
+
     let key = match installation.prepare() {
         Ok(key) => key,
-        Err(error) => return fail(&format!("{} cannot be written: {error}", installation.home.display())),
+        Err(error) => {
+            let directory = installation.home.display().to_string();
+
+            return fail(locale.message(
+                "console.installation.home_unwritable",
+                &[("directory", &directory), ("error", &error.to_string())],
+            ));
+        }
     };
 
-    if !command.as_deref().is_some_and(|command| command.starts_with("migrate"))
+    if command != "migrate"
         && let Err(error) = installation.migrate()
     {
-        return fail(&format!("the database of opendb could not be migrated: {error}"));
+        return fail(locale.message(
+            "console.installation.migration_failed",
+            &[("error", &error.to_string())],
+        ));
     }
 
     installation.configure(app::configure(), &key).run()
@@ -56,8 +87,8 @@ fn help() -> ExitCode {
     }
 }
 
-fn fail(message: &str) -> ExitCode {
-    eprintln!("opendb: {message}");
+fn fail(message: String) -> ExitCode {
+    eprintln!("{message}");
 
     ExitCode::FAILURE
 }

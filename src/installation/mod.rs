@@ -16,6 +16,10 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 use laravel::foundation::ApplicationBuilder;
 
+use crate::lang::Locale;
+
+pub mod maintenance;
+
 /// The installation the process runs from, once `main` has found it.
 static CURRENT: OnceLock<Installation> = OnceLock::new();
 
@@ -189,7 +193,10 @@ impl Installation {
 
         if !self.is_migrated() {
             let executable = std::env::current_exe()?;
-            let output = Command::new(executable).args(["migrate", "--force"]).output()?;
+            let output = Command::new(executable)
+                .args(["migrate", "--force"])
+                .env(MIGRATING, "1")
+                .output()?;
 
             if !output.status.success() {
                 return Err(io::Error::other(
@@ -207,6 +214,17 @@ impl Installation {
         fs::read_to_string(self.migrated_file()).is_ok_and(|version| version.trim() == self.version)
     }
 }
+
+/// Whether the user may run the command in an installed opendb: one of those `opendb app:help` lists. The commands of
+/// Laravel, such as `migrate:fresh` or `key:generate`, would erase or rewrite what opendb keeps.
+pub fn is_command_of_opendb(command: &str) -> bool {
+    let key = format!("console.commands.{}.description", command.replace([':', '-'], "_"));
+
+    Locale::English.message(&key, &[]) != key || (command == "migrate" && std::env::var_os(MIGRATING).is_some())
+}
+
+/// The variable that lets an installed opendb run its own migrations.
+const MIGRATING: &str = "OPENDB_MIGRATING";
 
 /// The port that `serve --port <port>` asks for, which the links of the application must use.
 fn port_argument(arguments: &[String]) -> Option<String> {
@@ -323,5 +341,23 @@ mod tests {
         );
         assert_eq!(port_argument(&arguments("serve")), None);
         assert_eq!(port_argument(&arguments("chat --port 9000")), None);
+    }
+
+    #[test]
+    fn an_installed_opendb_runs_its_own_commands_only() {
+        for command in [
+            "serve",
+            "chat",
+            "mcp:serve",
+            "app:help",
+            "help",
+            "self-update",
+            "uninstall",
+        ] {
+            assert!(is_command_of_opendb(command), "{command}");
+        }
+        for command in ["migrate:fresh", "key:generate", "db:seed", "route:list"] {
+            assert!(!is_command_of_opendb(command), "{command}");
+        }
     }
 }

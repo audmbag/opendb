@@ -2,6 +2,7 @@ mod account;
 mod form;
 mod help;
 mod inspire;
+mod installation;
 mod mcp;
 mod menu;
 mod models;
