@@ -34,7 +34,7 @@ natord = "1.0.9"
 rand_regex = "0.19"
 regex = "1"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io"] }
-russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh = { version = "0.66.1", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-config = "0.65.3"
 sea-query = "1.0"
 serde = { version = "1", features = ["derive"] }
