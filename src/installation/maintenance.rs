@@ -361,7 +361,7 @@ impl Installation {
             return;
         };
 
-        if let Ok(file) = File::options().create(true).append(true).open(path)
+        if let Ok(file) = open_lock(&path)
             && file.lock_shared().is_ok()
         {
             let _ = HELD.set(file);
@@ -373,12 +373,24 @@ impl Installation {
         let Some(path) = self.running_lock() else {
             return false;
         };
-        let Ok(file) = File::options().create(true).append(true).open(path) else {
+        let Ok(file) = open_lock(&path) else {
             return false;
         };
 
-        file.try_lock().is_err()
+        // Another error, such as a file system without locks, says nothing of the processes: it does not hold the
+        // removal back forever.
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     }
+}
+
+/// Windows locks only a file opened for reading or writing: opened to append, the lock always fails.
+fn open_lock(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
 }
 
 fn exit_code(status: std::process::ExitStatus) -> ExitCode {
