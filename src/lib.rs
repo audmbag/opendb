@@ -10,6 +10,7 @@ pub mod events;
 pub mod exports;
 pub mod http;
 pub mod imports;
+pub mod installation;
 pub mod lang;
 pub mod listeners;
 pub mod mail;

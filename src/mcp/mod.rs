@@ -9,6 +9,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::installation::Installation;
 use crate::lang::Locale;
 use crate::models::{DriverConfig, McpToken, Project, ProjectPolicy, ProjectStatus, User};
 use crate::privileges::PrivilegeSet;
@@ -163,22 +164,29 @@ pub async fn tokens_of(user: &User) -> laravel::Result<Vec<TokenEntry>> {
 }
 
 /// The entry an MCP client (Claude Code, Cursor, Zed…) needs to start the server of opendb on the project of a token.
-/// The server is this very executable, started in the folder of the application, whose `.env` and database it reads.
+/// An installed opendb is started by the command that follows its updates. From the sources, the server is this very
+/// executable, started in the folder of the application, whose `.env` and database it reads.
 pub fn client_config(project: &Project, plain_token: &str) -> Value {
-    let command = std::env::current_exe().map_or_else(|_| "opendb".to_owned(), |path| path.display().to_string());
-    let base_path = std::env::current_dir()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
+    let mut env = json!({ TOKEN_VARIABLE: plain_token });
+    let command = match Installation::current() {
+        Some(installation) => installation.command().display().to_string(),
+        None => {
+            env["APP_BASE_PATH"] = json!(
+                std::env::current_dir()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default()
+            );
+
+            std::env::current_exe().map_or_else(|_| "opendb".to_owned(), |path| path.display().to_string())
+        }
+    };
 
     json!({
         "mcpServers": {
             format!("opendb-{}", project.name.ascii().slug()): {
                 "command": command,
                 "args": ["mcp:serve"],
-                "env": {
-                    TOKEN_VARIABLE: plain_token,
-                    "APP_BASE_PATH": base_path,
-                },
+                "env": env,
             },
         },
     })

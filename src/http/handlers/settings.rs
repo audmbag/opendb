@@ -14,6 +14,7 @@ use crate::ai::settings::{AgentSettings, SchemaApplyMode};
 use crate::ai::target::Effort;
 use crate::exports::settings::ExportSettings;
 use crate::exports::{Compression, ExportFormat};
+use crate::installation::Installation;
 use crate::models::User;
 
 /// The name the user signs in with and, when it changes, their password confirmed by the current one. The messages with
@@ -207,8 +208,14 @@ pub fn application_info() -> ApplicationInfo {
         rust_version: env!("RUSTC_VERSION"),
         laravel_version: laravel::VERSION,
         operating_system: operating_system(),
-        data_directory: absolute(app.storage_path("app")),
-        log_directory: absolute(app.storage_path("logs")),
+        data_directory: Installation::current().map_or_else(
+            || absolute(app.storage_path("app")),
+            |installation| absolute(installation.home.clone()),
+        ),
+        log_directory: Installation::current().map_or_else(
+            || absolute(app.storage_path("logs")),
+            |installation| absolute(installation.logs()),
+        ),
     }
 }
 

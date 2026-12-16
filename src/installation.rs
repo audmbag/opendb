@@ -1,0 +1,327 @@
+//! An installed opendb: the binary that `install.sh` or `install.ps1` unpacked beside its `VERSION`, `public` and
+//! `resources` folders. It reads no `.env`, so a project's own `.env` in the folder it starts from never configures
+//! it, and keeps its data in `~/.opendb` under names of its own: the database of the PHP version, which may lie in the
+//! same folder, stays as it is.
+
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use laravel::config::Env;
+use laravel::config::database::ConnectionConfig;
+use laravel::crypt::{Cipher, Encrypter};
+use laravel::db::sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
+use laravel::foundation::ApplicationBuilder;
+
+/// The installation the process runs from, once `main` has found it.
+static CURRENT: OnceLock<Installation> = OnceLock::new();
+
+/// The name of the default connection, which opendb's own data uses.
+const CONNECTION: &str = "sqlite";
+
+#[derive(Debug, Clone)]
+pub struct Installation {
+    /// The folder of the binary, with `VERSION`, `public` and `resources`: the base path of the application.
+    pub directory: PathBuf,
+    /// The folder of the data: `~/.opendb`, or `OPENDB_HOME` when set.
+    pub home: PathBuf,
+    /// The version of the binary, as its `VERSION` file gives it.
+    pub version: String,
+}
+
+impl Installation {
+    /// The installation of this binary, or `None` when it runs from the sources, without a `VERSION` file beside it.
+    pub fn detect() -> Option<Self> {
+        let executable = std::env::current_exe().ok()?;
+        // macOS gives the path that started the binary, which may be a link such as `~/.local/bin/opendb`.
+        #[cfg(not(windows))]
+        let executable = executable.canonicalize().ok()?;
+        let directory = executable.parent()?.to_path_buf();
+        let version = fs::read_to_string(directory.join("VERSION")).ok()?.trim().to_owned();
+        let home = std::env::var_os("OPENDB_HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".opendb")))?;
+
+        Some(Self {
+            directory,
+            home,
+            version,
+        })
+    }
+
+    /// The installation the process runs from, when it is an installed opendb.
+    pub fn current() -> Option<&'static Self> {
+        CURRENT.get()
+    }
+
+    /// Remember this installation as the one the process runs from.
+    pub fn activate(self) -> &'static Self {
+        CURRENT.get_or_init(|| self)
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.home.join("opendb.sqlite")
+    }
+
+    pub fn logs(&self) -> PathBuf {
+        self.home.join("logs")
+    }
+
+    fn key_file(&self) -> PathBuf {
+        self.home.join("opendb.key")
+    }
+
+    fn migrated_file(&self) -> PathBuf {
+        self.home.join("opendb.migrated")
+    }
+
+    /// The folder `install.sh` and `install.ps1` install into, which keeps each version in `versions/<version>`.
+    pub fn install_directory(&self) -> Option<&Path> {
+        let versions = self.directory.parent()?;
+
+        (versions.file_name() == Some(OsStr::new("versions")))
+            .then(|| versions.parent())
+            .flatten()
+    }
+
+    /// The command that starts opendb whatever its version, for an MCP client: the binary of `current`, which the
+    /// installers move to each new version, or this very binary when it was not installed by them.
+    pub fn command(&self) -> PathBuf {
+        let executable = std::env::current_exe().unwrap_or_else(|_| self.directory.join("opendb"));
+        let name = executable.file_name().unwrap_or(OsStr::new("opendb"));
+
+        self.install_directory()
+            .map(|directory| directory.join("current").join(name))
+            .filter(|command| command.exists())
+            .unwrap_or(executable)
+    }
+
+    /// Create the folder of the data the first time, and return the key of the application, which it keeps there.
+    pub fn prepare(&self) -> io::Result<String> {
+        create_private_directory(&self.home)?;
+        create_private_directory(&self.logs())?;
+
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(self.key_file()) {
+            Ok(mut file) => {
+                restrict(&self.key_file())?;
+                let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+                file.write_all(key.as_bytes())?;
+                return Ok(key);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => File::open(self.key_file())?,
+            Err(error) => return Err(error),
+        };
+
+        let mut key = String::new();
+        file.read_to_string(&mut key)?;
+
+        Ok(key.trim().to_owned())
+    }
+
+    /// Configure the application for this installation: no `.env`, and for each variable the process doesn't set,
+    /// the value of an installed opendb.
+    pub fn configure(&self, builder: ApplicationBuilder, key: &str) -> ApplicationBuilder {
+        let process: Vec<(String, String)> = std::env::vars().collect();
+        let is_set = |name: &str| process.iter().any(|(variable, _)| variable == name);
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        let port = std::env::var("SERVER_PORT").ok().or_else(|| port_argument(&arguments));
+        let url = format!("http://127.0.0.1:{}", port.as_deref().unwrap_or("8000"));
+        let path = |path: PathBuf| path.display().to_string();
+        let defaults = [
+            ("APP_ENV", "production".to_owned()),
+            ("APP_DEBUG", "false".to_owned()),
+            ("APP_KEY", key.to_owned()),
+            ("APP_URL", url),
+            ("APP_BASE_PATH", path(self.directory.clone())),
+            ("DB_CONNECTION", CONNECTION.to_owned()),
+            ("LOG_CHANNEL", "daily".to_owned()),
+            ("QUEUE_CONNECTION", "sync".to_owned()),
+            ("OPENDB_MCP_LOG", path(self.logs().join("mcp.log"))),
+            (
+                "OPENDB_SSH_TRUSTED_HOSTS",
+                path(self.home.join("ssh").join("known_hosts")),
+            ),
+        ];
+        let mut env: Env = process.iter().cloned().collect();
+        env.set(
+            defaults
+                .into_iter()
+                .filter(|(name, _)| !is_set(name))
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        );
+
+        let database = (!is_set("DATABASE_URL")).then(|| self.database());
+        let logs = self.logs();
+
+        builder.replace_env(env).with_config(move |config, _| {
+            config.logging.path = logs;
+
+            if let Some(database) = database {
+                let options = SqliteConnectOptions::new()
+                    .filename(database)
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .synchronous(SqliteSynchronous::Normal);
+
+                config.database.default = CONNECTION.to_owned();
+                config
+                    .database
+                    .connections
+                    .insert(CONNECTION.to_owned(), ConnectionConfig::sqlite(options));
+            }
+        })
+    }
+
+    /// Run the migrations of this version once, before its first command: another opendb started at the same time
+    /// waits for them.
+    pub fn migrate(&self) -> io::Result<()> {
+        if self.is_migrated() {
+            return Ok(());
+        }
+
+        let lock = File::create(self.home.join("opendb.lock"))?;
+        lock.lock()?;
+
+        if !self.is_migrated() {
+            let executable = std::env::current_exe()?;
+            let output = Command::new(executable).args(["migrate", "--force"]).output()?;
+
+            if !output.status.success() {
+                return Err(io::Error::other(
+                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                ));
+            }
+
+            fs::write(self.migrated_file(), &self.version)?;
+        }
+
+        lock.unlock()
+    }
+
+    fn is_migrated(&self) -> bool {
+        fs::read_to_string(self.migrated_file()).is_ok_and(|version| version.trim() == self.version)
+    }
+}
+
+/// The port that `serve --port <port>` asks for, which the links of the application must use.
+fn port_argument(arguments: &[String]) -> Option<String> {
+    if arguments.first().map(String::as_str) != Some("serve") {
+        return None;
+    }
+
+    arguments.iter().enumerate().find_map(|(index, argument)| {
+        argument.strip_prefix("--port=").map(str::to_owned).or_else(|| {
+            (argument == "--port")
+                .then(|| arguments.get(index + 1).cloned())
+                .flatten()
+        })
+    })
+}
+
+fn create_private_directory(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+
+    fs::create_dir_all(path)?;
+    restrict(path)
+}
+
+/// Keep a file or folder of the data to its owner: it holds the key of the application and the credentials of the
+/// databases.
+fn restrict(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installation() -> Installation {
+        let root = std::env::temp_dir().join(format!("opendb-installation-{}", laravel::str::ulid()));
+
+        Installation {
+            directory: root.join("versions").join("0.2.0"),
+            home: root.join("home"),
+            version: "0.2.0".to_owned(),
+        }
+    }
+
+    fn arguments(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn the_key_is_created_once_and_kept_to_its_owner() {
+        let installation = installation();
+
+        let key = installation.prepare().unwrap();
+
+        assert!(key.starts_with("base64:"));
+        assert_eq!(installation.prepare().unwrap(), key);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(installation.key_file()), 0o600);
+            assert_eq!(mode(installation.home.clone()), 0o700);
+        }
+
+        fs::remove_dir_all(installation.home.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_installers_keep_each_version_in_their_versions_folder() {
+        let installation = installation();
+        let root = installation.home.parent().unwrap().to_path_buf();
+
+        assert_eq!(installation.install_directory(), Some(root.as_path()));
+
+        let elsewhere = Installation {
+            directory: root.join("opendb"),
+            ..installation
+        };
+        assert_eq!(elsewhere.install_directory(), None);
+    }
+
+    #[test]
+    fn a_version_is_migrated_once() {
+        let installation = installation();
+        installation.prepare().unwrap();
+
+        assert!(!installation.is_migrated());
+        fs::write(installation.migrated_file(), "0.1.0").unwrap();
+        assert!(!installation.is_migrated());
+        fs::write(installation.migrated_file(), "0.2.0\n").unwrap();
+        assert!(installation.is_migrated());
+
+        fs::remove_dir_all(installation.home.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_links_follow_the_port_that_serve_asks_for() {
+        assert_eq!(port_argument(&arguments("serve --port 9000")).as_deref(), Some("9000"));
+        assert_eq!(
+            port_argument(&arguments("serve --host 127.0.0.1 --port=9001")).as_deref(),
+            Some("9001")
+        );
+        assert_eq!(port_argument(&arguments("serve")), None);
+        assert_eq!(port_argument(&arguments("chat --port 9000")), None);
+    }
+}
