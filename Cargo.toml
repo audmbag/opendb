@@ -10,7 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 csv = "1.4"
 fake = "5.1"
 flate2 = "1.1"
@@ -18,8 +18,8 @@ genai = "0.7"
 ignore = "0.4"
 laravel-rust = { version = "0.1", features = ["database-mysql", "database-postgres", "database-sqlite"] }
 lettre = { version = "0.11", default-features = false, features = [
+    "aws-lc-rs",
     "builder",
-    "ring",
     "rustls-platform-verifier",
     "smtp-transport",
     "tokio1-rustls",
@@ -30,7 +30,21 @@ natord = "1.0.9"
 rand_regex = "0.19"
 regex = "1"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io"] }
-russh = { version = "0.65.4", default-features = false, features = ["ring", "rsa", "flate2"] }
+# The algorithms of russh 0.65, which SSH servers still offer, on ring instead of the default aws-lc-rs.
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-encryption",
+    "key-rsa",
+] }
 russh-config = "0.65.3"
 sea-query = "1.0"
 serde = { version = "1", features = ["derive"] }

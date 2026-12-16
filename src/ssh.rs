@@ -619,10 +619,15 @@ async fn sign_in_with_key(
     id_file: &Path,
 ) -> Result<bool, TunnelError> {
     let key = Arc::new(key);
+    let hash = session
+        .best_supported_rsa_hash()
+        .await
+        .map_err(TunnelError::failed)?
+        .flatten();
 
     if let Some(certificate) = certificate_of(id_file, key.public_key()) {
         let signed_in = session
-            .authenticate_openssh_cert(user, Arc::clone(&key), certificate)
+            .authenticate_openssh_cert(user, PrivateKeyWithHashAlg::new(Arc::clone(&key), hash), certificate)
             .await
             .map_err(TunnelError::failed)?;
 
@@ -630,12 +635,6 @@ async fn sign_in_with_key(
             return Ok(true);
         }
     }
-
-    let hash = session
-        .best_supported_rsa_hash()
-        .await
-        .map_err(TunnelError::failed)?
-        .flatten();
 
     Ok(session
         .authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, hash))
