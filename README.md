@@ -1,34 +1,53 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# OpenDB
 
-## About Laravel
+**Talk to your database. It stays with you.**
 
-Laravel for Rust is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+OpenDB is an AI agent for MySQL, MariaDB, PostgreSQL and SQLite. Ask in plain language: it writes the SQL, answers
+with a table or a chart, and waits for your approval before any write. It runs on your machine, with a local model
+or your own API key.
 
-- [Simple, fast routing engine](https://laravel.com/rust/docs/routing).
-- Modern frontends in React or Vue with [Inertia](https://laravel.com/rust/docs/inertia).
-- Expressive [request validation](https://laravel.com/rust/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/rust/docs/session) and [cache](https://laravel.com/rust/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/rust/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/rust/docs/migrations).
-- [Robust background job processing](https://laravel.com/rust/docs/queues).
-- [Concurrent task management](https://laravel.com/rust/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/rust/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/rust/docs/broadcasting).
+**Website and documentation: [opendb.tools](https://opendb.tools)**
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+> [!WARNING]
+> **OpenDB is in beta.** Expect bugs, and changes from one version to the next. Do not give it write access to a
+> production database: start in **Read-only** mode, on a copy, or on a clone of your database (anonymized if you use a
+> cloud provider). The agent waits for your approval before any write, but what you approve runs for real.
+>
+> Please report what goes wrong in the [issues](https://github.com/audmbag/opendb/issues), and security issues
+> privately, as [SECURITY.md](SECURITY.md) explains.
 
-## Learning Laravel
+## Install
 
-Laravel for Rust has extensive and thorough [documentation](https://laravel.com/rust/docs), making it a breeze to get started with the framework. If you're new to Laravel for Rust, start with the [installation guide](https://laravel.com/rust/docs/installation).
+**Linux and macOS**
 
-## Code of Conduct
+```sh
+curl -fsSL https://github.com/audmbag/opendb/releases/latest/download/install.sh | sh
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+**Windows** (PowerShell)
 
-## Security Vulnerabilities
+```powershell
+irm https://github.com/audmbag/opendb/releases/latest/download/install.ps1 | iex
+```
 
-Please review [our security policy](https://github.com/laravel/rust/security/policy) on how to report security vulnerabilities.
+Then run `opendb serve`, open <http://127.0.0.1:8000> and log in with `opendb` / `opendb` (change the password when
+asked). Add an AI provider in **Settings → AI agent**, create a project and ask your first question.
+
+## Development
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org). OpenDB is built with
+[Laravel for Rust](https://laravel.com/rust/docs), Inertia and React.
+
+```sh
+git clone https://github.com/audmbag/opendb.git && cd opendb
+npm install
+cp .env.example .env && cargo run -- key:generate && cargo run -- migrate
+npm run dev
+```
+
+Tests: `cargo test`. The tests of MySQL, MariaDB and PostgreSQL are ignored unless you run them with
+`cargo test -- --include-ignored`, with the database servers that [the CI](.github/workflows/ci.yml) starts.
 
 ## License
 
-Laravel for Rust is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+[MIT](LICENSE)
