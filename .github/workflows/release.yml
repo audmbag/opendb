@@ -1,0 +1,329 @@
+name: release
+
+# Builds the binaries of a version and publishes them on its GitHub release. release-please calls it when its version
+# pull request is merged; it also runs for a tag pushed by hand (git tag v0.2.0-beta.1 && git push origin v0.2.0-beta.1),
+# or by hand from the Actions tab. A tag with a hyphen gives a prerelease.
+on:
+    push:
+        tags:
+            - 'v*'
+    workflow_dispatch:
+        inputs:
+            version:
+                description: 'Version to publish (e.g. v0.2.0-beta.1)'
+                required: true
+            dry-run:
+                description: 'Build and test every archive without publishing anything'
+                type: boolean
+                default: false
+    workflow_call:
+        inputs:
+            version:
+                description: 'The tag of the version, created by release-please'
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release-${{ inputs.version || github.ref_name }}
+    cancel-in-progress: false
+
+env:
+    VERSION: ${{ inputs.version || github.ref_name }}
+    CARGO_TERM_COLOR: always
+    CARGO_INCREMENTAL: 0
+    # Override .cargo/config.toml's shared local build-dir, as the CI does.
+    CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+
+jobs:
+    tests:
+        uses: ./.github/workflows/ci.yml
+
+    # The assets of the web interface, built once, are the same in every archive.
+    assets:
+        needs: tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            # The tag and Cargo.toml, whose version the binary shows, must say the same.
+            - name: Check the version
+              run: |
+                  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+                  if [ "${VERSION#v}" != "$version" ]; then
+                    echo "::error::The tag $VERSION does not match the version of Cargo.toml ($version)."
+                    exit 1
+                  fi
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - run: npm ci
+
+            - run: npm run build
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: assets
+                  path: public/build
+                  retention-days: 3
+
+    # Built on AlmaLinux 8, whose glibc 2.28 runs on every distribution of the last years: a binary built on the runner
+    # would ask for its newer glibc.
+    linux:
+        needs: assets
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - arch: x86_64
+                      runner: ubuntu-24.04
+                    - arch: aarch64
+                      runner: ubuntu-24.04-arm
+        runs-on: ${{ matrix.runner }}
+        container: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+        timeout-minutes: 90
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: dist-linux-${{ matrix.arch }}
+
+            - uses: actions/download-artifact@v8
+              with:
+                  name: assets
+                  path: public/build
+
+            - name: Build the binary
+              run: cargo build --profile dist --locked
+
+            - name: Package
+              run: OPENDB_VERSION="${VERSION#v}" build/package.sh target/dist/opendb linux-${{ matrix.arch }}
+
+            - name: Smoke test
+              run: build/smoke-test.sh build/dist/opendb-linux-${{ matrix.arch }}.tar.xz
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-linux-${{ matrix.arch }}
+                  path: build/dist/opendb-linux-${{ matrix.arch }}.tar.xz
+                  compression-level: 0
+
+    macos:
+        needs: assets
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - arch: aarch64
+                      runner: macos-15
+                    - arch: x86_64
+                      runner: macos-15-intel
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 90
+        env:
+            MACOSX_DEPLOYMENT_TARGET: '11.0'
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: dist-macos-${{ matrix.arch }}
+
+            - uses: actions/download-artifact@v8
+              with:
+                  name: assets
+                  path: public/build
+
+            - name: Build the binary
+              run: cargo build --profile dist --locked
+
+            - name: Package
+              run: OPENDB_VERSION="${VERSION#v}" build/package.sh target/dist/opendb macos-${{ matrix.arch }}
+
+            - name: Smoke test
+              run: build/smoke-test.sh build/dist/opendb-macos-${{ matrix.arch }}.tar.xz
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-macos-${{ matrix.arch }}
+                  path: build/dist/opendb-macos-${{ matrix.arch }}.tar.xz
+                  compression-level: 0
+
+    windows:
+        needs: assets
+        runs-on: windows-2025
+        timeout-minutes: 90
+        env:
+            # The C runtime is linked in the binary: Windows needs no Visual C++ Redistributable to run it. Given for
+            # the target only, as --target asks, so that build scripts and macros keep the runtime of the system.
+            CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+            # aws-lc, which lettre uses for TLS, takes its assembly prebuilt instead of asking for NASM.
+            AWS_LC_SYS_PREBUILT_NASM: 1
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: dist-windows-x86_64
+
+            - uses: actions/download-artifact@v8
+              with:
+                  name: assets
+                  path: public/build
+
+            - name: Build the binary
+              run: cargo build --profile dist --locked --target x86_64-pc-windows-msvc
+
+            - name: Package
+              shell: bash
+              run: OPENDB_VERSION="${VERSION#v}" build/package.sh target/x86_64-pc-windows-msvc/dist/opendb.exe windows-x86_64
+
+            # Installed and started as a user would, with Windows PowerShell 5.1.
+            - name: Install
+              shell: powershell
+              run: |
+                  $env:OPENDB_ARCHIVE = (Resolve-Path build\dist\opendb-windows-x86_64.zip).Path
+                  powershell -NoProfile -ExecutionPolicy Bypass -File build\install.ps1
+                  if (-not (Test-Path "$env:LOCALAPPDATA\opendb\bin\opendb.cmd")) { throw 'opendb.cmd is missing.' }
+                  if (-not (Test-Path "$env:LOCALAPPDATA\opendb\current\public\build\manifest.json")) { throw 'The assets are missing.' }
+
+            - name: Console
+              shell: cmd
+              run: |
+                  call "%LOCALAPPDATA%\opendb\bin\opendb.cmd" --version > version.txt || exit /b 1
+                  findstr /c:"opendb %VERSION:~1%" version.txt || exit /b 1
+                  call "%LOCALAPPDATA%\opendb\bin\opendb.cmd" > commands.txt || exit /b 1
+                  findstr /c:"serve" commands.txt || exit /b 1
+                  call "%LOCALAPPDATA%\opendb\bin\opendb.cmd" migrate:status && (echo The commands of Laravel should be refused. & exit /b 1)
+                  exit /b 0
+
+            - name: Exit code
+              shell: powershell
+              run: |
+                  # PowerShell and MCP clients start opendb through cmd /c: the failure of a command must reach them.
+                  & "$env:LOCALAPPDATA\opendb\bin\opendb.cmd" migrate:status
+                  if ($LASTEXITCODE -eq 0) { throw 'The exit code of a failure is lost.' }
+                  # Actions ends the step on $LASTEXITCODE: the expected failure would fail it.
+                  exit 0
+
+            - name: Web interface
+              shell: powershell
+              run: |
+                  Start-Process -FilePath "$env:LOCALAPPDATA\opendb\bin\opendb.cmd" -ArgumentList 'serve', '--port', '8123' -WindowStyle Hidden
+                  $status = 0
+                  foreach ($attempt in 1..60) {
+                      try { $status = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8123/login).StatusCode; break } catch { Start-Sleep 1 }
+                  }
+                  if ($status -ne 200) { throw "The login page answers $status." }
+                  if (-not (Test-Path "$env:USERPROFILE\.opendb\opendb.sqlite")) { throw 'The database is not in the home folder.' }
+
+            - name: Uninstall
+              shell: powershell
+              run: |
+                  $opendb = "$env:LOCALAPPDATA\opendb\bin\opendb.cmd"
+                  # The server of the previous step still runs: Windows would keep part of its files.
+                  & $opendb uninstall --yes
+                  if ($LASTEXITCODE -eq 0) { throw 'uninstall removed a version that runs.' }
+                  if (-not (Test-Path "$env:LOCALAPPDATA\opendb\current\opendb.exe")) { throw 'uninstall removed files despite the server.' }
+                  Get-Process opendb -ErrorAction SilentlyContinue | Stop-Process -Force
+                  Start-Sleep 2
+                  & $opendb uninstall --yes
+                  if ($LASTEXITCODE -ne 0) { throw "uninstall failed ($LASTEXITCODE)." }
+                  # The program goes once opendb and cmd have quit, by a process of its own.
+                  $deadline = (Get-Date).AddSeconds(30)
+                  while ((Test-Path "$env:LOCALAPPDATA\opendb") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+                  if (Test-Path "$env:LOCALAPPDATA\opendb") { throw 'The program stayed.' }
+                  if (-not (Test-Path "$env:USERPROFILE\.opendb\opendb.key")) { throw 'The data were removed.' }
+                  if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains "$env:LOCALAPPDATA\opendb\bin") { throw 'The PATH keeps opendb.' }
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-windows-x86_64
+                  path: build/dist/opendb-windows-x86_64.zip
+                  compression-level: 0
+
+    # All or nothing: the version is published only if every job succeeded.
+    publish:
+        needs: [tests, assets, linux, macos, windows]
+        if: >-
+            ${{ !cancelled()
+            && !inputs.dry-run
+            && needs.tests.result == 'success'
+            && needs.assets.result == 'success'
+            && needs.linux.result == 'success'
+            && needs.macos.result == 'success'
+            && needs.windows.result == 'success' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: release-*
+                  path: release
+                  merge-multiple: true
+
+            - name: Checksums
+              run: |
+                  cp build/install.sh build/install.ps1 release/
+                  cd release
+                  sha256sum -- opendb-* install.sh install.ps1 > SHA256SUMS
+                  cat SHA256SUMS
+
+            # release-please already created the release, as a draft, with its notes: the files are added to it. A tag
+            # pushed by hand has none: it is created here, as a draft too.
+            - name: Upload the files
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+                    gh release upload "$VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+                  else
+                    prerelease=""
+                    case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+                    gh release create "$VERSION" release/* \
+                      --repo "$GITHUB_REPOSITORY" \
+                      --draft \
+                      --target "$GITHUB_SHA" \
+                      --title "opendb $VERSION" \
+                      --generate-notes \
+                      $prerelease
+                  fi
+
+            # The draft becomes public, with all its files. Before 1.0 every version is a beta, and GitHub never takes a
+            # prerelease for the latest: releases/latest, which install.sh, install.ps1 and opendb self-update download
+            # from, would find none. So it becomes the latest here; until then, releases/latest leads to the previous one.
+            - name: Publish the release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  case "$VERSION" in
+                    v0.*) gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest ;;
+                    *) gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false ;;
+                  esac

@@ -1,0 +1,40 @@
+name: release-please
+
+# On every push to main, release-please keeps a "chore: release" pull request up to date: the next version, deduced from
+# the commit messages (feat: → minor, fix: → patch, feat!: → major), Cargo.toml, Cargo.lock and CHANGELOG.md. Merging
+# it creates the tag and the release, as a draft, then the binaries are built: the release is published only once every
+# job succeeded, with all its files. After a failure it stays a draft: fix, then run the release workflow by hand (the
+# Actions tab) with the same tag.
+on:
+    push:
+        branches:
+            - main
+
+permissions:
+    contents: read
+
+jobs:
+    release-please:
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: write
+            pull-requests: write
+        outputs:
+            created: ${{ steps.release.outputs.release_created }}
+            tag: ${{ steps.release.outputs.tag_name }}
+        steps:
+            - id: release
+              uses: googleapis/release-please-action@v5
+              with:
+                  config-file: release-please-config.json
+                  manifest-file: .release-please-manifest.json
+
+    # A tag created with the token of GitHub Actions starts no other workflow: the build is called from here.
+    build:
+        needs: release-please
+        if: needs.release-please.outputs.created == 'true'
+        permissions:
+            contents: write
+        uses: ./.github/workflows/release.yml
+        with:
+            version: ${{ needs.release-please.outputs.tag }}
