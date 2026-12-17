@@ -1,12 +1,18 @@
-<!DOCTYPE html>
+<!doctype html>
 <html>
     <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>opendb</title>
         <style>
-            :root { color-scheme: light dark; }
-            html, body { height: 100%; margin: 0; }
+            :root {
+                color-scheme: light dark;
+            }
+            html,
+            body {
+                height: 100%;
+                margin: 0;
+            }
             body {
                 display: flex;
                 flex-direction: column;
@@ -17,16 +23,36 @@
                 box-sizing: border-box;
                 background: oklch(1 0 0);
                 color: oklch(0.145 0 0);
-                font: 14px/1.5 system-ui, sans-serif;
+                font:
+                    14px/1.5 system-ui,
+                    sans-serif;
                 cursor: default;
                 user-select: none;
             }
             @media (prefers-color-scheme: dark) {
-                body { background: oklch(0.145 0 0); color: oklch(0.985 0 0); }
+                body {
+                    background: oklch(0.145 0 0);
+                    color: oklch(0.985 0 0);
+                }
             }
-            svg { width: 64px; height: 64px; animation: breathe 1.6s ease-in-out infinite alternate; }
-            @keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
-            #message { display: none; max-width: 36rem; text-align: center; }
+            svg {
+                width: 64px;
+                height: 64px;
+                animation: breathe 1.6s ease-in-out infinite alternate;
+            }
+            @keyframes breathe {
+                from {
+                    opacity: 0.45;
+                }
+                to {
+                    opacity: 1;
+                }
+            }
+            #message {
+                display: none;
+                max-width: 36rem;
+                text-align: center;
+            }
             pre {
                 display: none;
                 max-width: min(48rem, 100%);
@@ -40,18 +66,36 @@
                 white-space: pre-wrap;
                 user-select: text;
             }
-            body.failed svg { animation: none; opacity: 0.45; }
-            body.failed #message, body.failed pre { display: block; }
+            body.failed svg {
+                animation: none;
+                opacity: 0.45;
+            }
+            body.failed #message,
+            body.failed pre {
+                display: block;
+            }
         </style>
     </head>
     <body>
         <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 573 573">
-  <rect width="573" height="573" rx="60" fill="#0a0a0a"/>
-  <path fill="#9f9fa9" d="M181 71h31v68h-31zM213 71h31v68h-31zM245 71h31v68h-31zM277 71h31v68h-31zM309 71h31v68h-31zM341 71h31v27h-31zM341 98h51v6h-51zM341 104h31v2h-31zM341 106h41v6h-41zM341 112h31v27h-31zM220 306h6v68h-6zM229 306h6v68h-6zM408 306h6v68h-6zM417 306h6v68h-6zM408 383h5v28h-5zM158 384h6v36h-6zM167 384h6v27h-6zM181 384h31v68h-31zM213 384h31v68h-31zM245 384h31v68h-31zM277 384h31v68h-31zM309 384h31v68h-31zM341 384h31v68h-31zM417 384h6v36h-6zM376 416h6v36h-6zM386 425h6v27h-6z"/>
-  <path fill="#71717b" d="M150 150h31v68h-31zM182 150h31v68h-31zM337 150h31v26h-31zM369 150h31v26h-31zM220 176h148v6h-148zM369 176h54v6h-54zM337 182h31v3h-31zM369 182h31v3h-31zM230 185h138v6h-138zM369 185h44v6h-44zM337 191h31v27h-31zM369 191h31v27h-31zM220 228h6v68h-6zM229 228h6v68h-6zM408 228h6v68h-6zM417 228h6v68h-6zM150 306h31v68h-31zM182 306h31v68h-31zM337 306h31v68h-31zM369 306h31v68h-31zM167 411h14v5h-14zM376 411h37v5h-37zM158 420h23v5h-23zM386 420h37v5h-37zM198 489h184v5h-184zM189 498h203v5h-203z"/>
-  <path fill="#d4d4d8" d="M150 228h31v68h-31zM182 228h31v68h-31zM337 228h31v68h-31zM369 228h31v68h-31zM189 462h6v36h-6zM198 462h6v27h-6zM376 462h6v27h-6zM386 462h6v36h-6z"/>
-  <path fill="#3f3f47" d="M386 104h6v35h-6zM376 112h6v27h-6zM220 182h6v35h-6zM417 182h6v36h-6zM230 191h5v26h-5zM407 191h6v27h-6z"/>
-</svg>
+            <rect width="573" height="573" rx="60" fill="#0a0a0a" />
+            <path
+                fill="#9f9fa9"
+                d="M181 71h31v68h-31zM213 71h31v68h-31zM245 71h31v68h-31zM277 71h31v68h-31zM309 71h31v68h-31zM341 71h31v27h-31zM341 98h51v6h-51zM341 104h31v2h-31zM341 106h41v6h-41zM341 112h31v27h-31zM220 306h6v68h-6zM229 306h6v68h-6zM408 306h6v68h-6zM417 306h6v68h-6zM408 383h5v28h-5zM158 384h6v36h-6zM167 384h6v27h-6zM181 384h31v68h-31zM213 384h31v68h-31zM245 384h31v68h-31zM277 384h31v68h-31zM309 384h31v68h-31zM341 384h31v68h-31zM417 384h6v36h-6zM376 416h6v36h-6zM386 425h6v27h-6z"
+            />
+            <path
+                fill="#71717b"
+                d="M150 150h31v68h-31zM182 150h31v68h-31zM337 150h31v26h-31zM369 150h31v26h-31zM220 176h148v6h-148zM369 176h54v6h-54zM337 182h31v3h-31zM369 182h31v3h-31zM230 185h138v6h-138zM369 185h44v6h-44zM337 191h31v27h-31zM369 191h31v27h-31zM220 228h6v68h-6zM229 228h6v68h-6zM408 228h6v68h-6zM417 228h6v68h-6zM150 306h31v68h-31zM182 306h31v68h-31zM337 306h31v68h-31zM369 306h31v68h-31zM167 411h14v5h-14zM376 411h37v5h-37zM158 420h23v5h-23zM386 420h37v5h-37zM198 489h184v5h-184zM189 498h203v5h-203z"
+            />
+            <path
+                fill="#d4d4d8"
+                d="M150 228h31v68h-31zM182 228h31v68h-31zM337 228h31v68h-31zM369 228h31v68h-31zM189 462h6v36h-6zM198 462h6v27h-6zM376 462h6v27h-6zM386 462h6v36h-6z"
+            />
+            <path
+                fill="#3f3f47"
+                d="M386 104h6v35h-6zM376 112h6v27h-6zM220 182h6v35h-6zM417 182h6v36h-6zM230 191h5v26h-5zM407 191h6v27h-6z"
+            />
+        </svg>
         <p id="message"></p>
         <pre id="details"></pre>
         <script>

@@ -106,8 +106,11 @@ jobs:
                   key: desktop
                   cache-on-failure: true
 
+            # Tauri checks that the resources of the app exist: the lint needs no assets inside.
             - name: Lint
-              run: cargo clippy -p opendb-desktop --all-targets -- -D warnings
+              run: |
+                  mkdir -p public/build
+                  cargo clippy -p opendb-desktop --all-targets -- -D warnings
 
     frontend:
         name: Frontend
