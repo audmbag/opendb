@@ -1,13 +1,14 @@
 //! `opendb self-update [--rollback]` and `opendb uninstall [--purge] [--yes]`, which the launcher of the PHP version
 //! handled. They change the files opendb runs from, so they run before the application starts: without its database,
-//! and without creating anything in the folder of the data that `uninstall --purge` removes.
+//! and without creating anything in the folder of the data that `uninstall --purge` removes. `opendb desktop [--yes]`
+//! runs so too: the app it starts runs the server, which would wait for this command to end.
 
 use std::fs::{self, File};
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use super::Installation;
+use super::{Installation, desktop};
 use crate::lang::Locale;
 
 const RELEASES: &str = "https://github.com/audmbag/opendb/releases";
@@ -16,6 +17,7 @@ const RELEASES: &str = "https://github.com/audmbag/opendb/releases";
 pub enum Maintenance {
     SelfUpdate { rollback: bool },
     Uninstall { purge: bool, confirmed: bool },
+    Desktop { confirmed: bool },
 }
 
 impl Maintenance {
@@ -55,35 +57,49 @@ impl Maintenance {
 
                 Some(Ok(Self::Uninstall { purge, confirmed }))
             }
+            "desktop" => Some(match options {
+                [] => Ok(Self::Desktop { confirmed: false }),
+                [option] if option == "--yes" || option == "-y" => Ok(Self::Desktop { confirmed: true }),
+                [.., option] => unknown(option, "opendb desktop [--yes]"),
+            }),
             _ => None,
         }
     }
 
     pub fn run(self, installation: Option<&Installation>, locale: Locale) -> ExitCode {
-        let Some((installation, install_directory)) =
-            installation.and_then(|installation| Some((installation, installation.install_directory()?)))
-        else {
+        let result = match self {
+            Self::SelfUpdate { rollback: false } => {
+                installed(installation, locale).and_then(|(_, install_directory)| update(install_directory))
+            }
+            Self::SelfUpdate { rollback: true } => installed(installation, locale)
+                .and_then(|(installation, install_directory)| roll_back(installation, install_directory, locale)),
+            Self::Uninstall { purge, confirmed } => {
+                installed(installation, locale).and_then(|(installation, install_directory)| {
+                    uninstall(installation, install_directory, purge, confirmed, locale)
+                })
+            }
+            Self::Desktop { confirmed } => desktop::open(confirmed, locale),
+        };
+
+        result.unwrap_or_else(|error| fail(error.to_string()))
+    }
+}
+
+/// The installation and the folder the installers put it in: the commands that change it need both.
+fn installed(installation: Option<&Installation>, locale: Locale) -> io::Result<(&Installation, &Path)> {
+    installation
+        .and_then(|installation| Some((installation, installation.install_directory()?)))
+        .ok_or_else(|| {
             let directory = std::env::current_exe()
                 .ok()
                 .and_then(|executable| executable.parent().map(Path::to_path_buf))
                 .unwrap_or_default();
 
-            return fail(locale.message(
+            io::Error::other(locale.message(
                 "console.installation.not_installed",
                 &[("directory", &directory.display().to_string())],
-            ));
-        };
-
-        let result = match self {
-            Self::SelfUpdate { rollback: false } => update(install_directory),
-            Self::SelfUpdate { rollback: true } => roll_back(installation, install_directory, locale),
-            Self::Uninstall { purge, confirmed } => {
-                uninstall(installation, install_directory, purge, confirmed, locale)
-            }
-        };
-
-        result.unwrap_or_else(|error| fail(error.to_string()))
-    }
+            ))
+        })
 }
 
 /// An option the maintenance command doesn't know, with the usage of the command.
@@ -102,7 +118,7 @@ impl UnknownOption {
     }
 }
 
-fn releases() -> String {
+pub(super) fn releases() -> String {
     std::env::var("OPENDB_RELEASES_URL")
         .ok()
         .filter(|url| !url.is_empty())
@@ -433,6 +449,9 @@ mod tests {
         );
         assert!(matches!(parse("uninstall --force"), Some(Err(_))));
         assert_eq!(parse("uninstall --help"), None);
+        assert_eq!(parse("desktop"), Some(Ok(Maintenance::Desktop { confirmed: false })));
+        assert_eq!(parse("desktop -y"), Some(Ok(Maintenance::Desktop { confirmed: true })));
+        assert!(matches!(parse("desktop --purge"), Some(Err(_))));
         assert_eq!(parse("serve"), None);
     }
 

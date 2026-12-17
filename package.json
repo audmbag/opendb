@@ -8,6 +8,8 @@
         "dev:vite": "vp dev",
         "build": "vp build",
         "build:ssr": "vp build && vp build --ssr",
+        "desktop": "tauri dev",
+        "desktop:build": "tauri build",
         "ssr": "node bootstrap/ssr/app.js",
         "types:check": "tsc --noEmit",
         "check": "vp check",
@@ -76,6 +78,7 @@
         "zustand": "^5.1.0"
     },
     "devDependencies": {
+        "@tauri-apps/cli": "^2.13.1",
         "@types/node": "^22.20.8",
         "@types/papaparse": "^5.5.2",
         "concurrently": "^10.1.0",

@@ -1,6 +1,7 @@
-//! The commands that update and remove an installed opendb. `main` runs them before the application starts, as they
-//! change the files it runs from: they are declared here for `opendb app:help` and `--help`, and reach this code only
-//! from a copy the installers did not install.
+//! The commands that update and remove an installed opendb, and the one that opens its desktop app. `main` runs them
+//! before the application starts, as they change the files it runs from or start the app that runs the server: they
+//! are declared here for `opendb app:help` and `--help`. The first two reach this code only from a copy the installers
+//! did not install.
 
 use laravel::console::{Console, command};
 
@@ -33,6 +34,23 @@ pub async fn uninstall(
     let _ = (purge, yes);
 
     Ok(not_installed(console))
+}
+
+/// Open the desktop app, after installing it if needed.
+#[command("desktop")]
+pub async fn desktop(
+    /// Install the app without asking.
+    #[arg(long, short)]
+    yes: bool,
+    console: &mut Console,
+) -> laravel::Result<u8> {
+    match crate::installation::desktop::open(yes, Locale::of_system()) {
+        Ok(_) => Ok(0),
+        Err(error) => {
+            console.error(error.to_string());
+            Ok(1)
+        }
+    }
 }
 
 fn not_installed(console: &mut Console) -> u8 {

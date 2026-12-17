@@ -18,7 +18,11 @@ use laravel::foundation::ApplicationBuilder;
 
 use crate::lang::Locale;
 
+pub mod desktop;
+mod launch;
 pub mod maintenance;
+
+pub use launch::{STOP_WITH_INPUT, launch};
 
 /// The installation the process runs from, once `main` has found it.
 static CURRENT: OnceLock<Installation> = OnceLock::new();
@@ -44,6 +48,17 @@ impl Installation {
         let executable = without_verbatim_prefix(std::env::current_exe().ok()?.canonicalize().ok()?);
         let directory = executable.parent()?.to_path_buf();
         let version = fs::read_to_string(directory.join("VERSION")).ok()?.trim().to_owned();
+
+        Self::at(directory, version)
+    }
+
+    /// The installation of the desktop app, whose installers keep `public` and `resources` in a folder of their own,
+    /// apart from its binary. It is of the version of this code, which the app is built with.
+    pub fn of_desktop(resources: PathBuf) -> Option<Self> {
+        Self::at(resources, env!("CARGO_PKG_VERSION").to_owned())
+    }
+
+    fn at(directory: PathBuf, version: String) -> Option<Self> {
         let home = std::env::var_os("OPENDB_HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
@@ -92,8 +107,13 @@ impl Installation {
     }
 
     /// The command that starts opendb whatever its version, for an MCP client: the binary of `current`, which the
-    /// installers move to each new version, or this very binary when it was not installed by them.
+    /// installers move to each new version, or this very binary when it was not installed by them. The desktop app run
+    /// as an AppImage is the AppImage itself: its binary lies in a folder mounted for as long as the app runs.
     pub fn command(&self) -> PathBuf {
+        if let Some(app_image) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty()) {
+            return PathBuf::from(app_image);
+        }
+
         let executable = std::env::current_exe().unwrap_or_else(|_| self.directory.join("opendb"));
         let name = executable.file_name().unwrap_or(OsStr::new("opendb"));
 

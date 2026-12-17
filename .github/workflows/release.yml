@@ -263,9 +263,152 @@ jobs:
                   path: build/dist/opendb-windows-x86_64.zip
                   compression-level: 0
 
+    # The desktop app, with the installers of each system and the files its updates download, signed with the key of
+    # Tauri. Built on Ubuntu 22.04 for Linux: its AppImage carries the libraries it needs, and runs on newer systems.
+    desktop:
+        needs: assets
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - platform: linux-x86_64
+                      runner: ubuntu-22.04
+                      target: x86_64-unknown-linux-gnu
+                      bundles: deb,appimage
+                    - platform: linux-aarch64
+                      runner: ubuntu-22.04-arm
+                      target: aarch64-unknown-linux-gnu
+                      bundles: deb,appimage
+                    - platform: macos-aarch64
+                      runner: macos-15
+                      target: aarch64-apple-darwin
+                      bundles: app,dmg
+                    - platform: macos-x86_64
+                      runner: macos-15-intel
+                      target: x86_64-apple-darwin
+                      bundles: app,dmg
+                    - platform: windows-x86_64
+                      runner: windows-2025
+                      target: x86_64-pc-windows-msvc
+                      bundles: nsis
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 90
+        env:
+            MACOSX_DEPLOYMENT_TARGET: '11.0'
+            # As for the binary of Windows: no Visual C++ Redistributable to install, and the assembly of aws-lc prebuilt.
+            CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+            AWS_LC_SYS_PREBUILT_NASM: 1
+            TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: Check the version
+              shell: bash
+              run: |
+                  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml | head -n 1)
+                  if [ "${VERSION#v}" != "$version" ]; then
+                    echo "::error::The tag $VERSION does not match the version of desktop/Cargo.toml ($version)."
+                    exit 1
+                  fi
+
+            - name: Install the libraries of the WebView
+              if: runner.os == 'Linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.target }}
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: desktop-${{ matrix.platform }}
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - run: npm ci
+
+            - uses: actions/download-artifact@v8
+              with:
+                  name: assets
+                  path: public/build
+
+            - name: Build the app
+              shell: bash
+              run: npm run desktop:build -- --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+            # The files take the names the release and `opendb desktop` give them, the same for every version.
+            - name: Collect the files
+              shell: bash
+              run: |
+                  bundle=target/${{ matrix.target }}/release/bundle
+                  name=opendb-desktop-${{ matrix.platform }}
+                  mkdir -p build/dist
+                  take() { cp "$1" "build/dist/$2"; if [ -f "$1.sig" ]; then cp "$1.sig" "build/dist/$2.sig"; fi; }
+                  case ${{ matrix.platform }} in
+                    linux-*)
+                      take "$(ls $bundle/appimage/*.AppImage)" "$name.AppImage"
+                      take "$(ls $bundle/deb/*.deb)" "$name.deb"
+                      ;;
+                    macos-*)
+                      take "$(ls $bundle/macos/*.app.tar.gz)" "$name.app.tar.gz"
+                      take "$(ls $bundle/dmg/*.dmg)" "$name.dmg"
+                      ;;
+                    windows-*)
+                      take "$(ls $bundle/nsis/*-setup.exe)" "$name-setup.exe"
+                      ;;
+                  esac
+                  ls -l build/dist
+
+            - name: Smoke test
+              if: runner.os == 'Linux'
+              run: build/desktop-smoke-test.sh build/dist/opendb-desktop-${{ matrix.platform }}.AppImage "${VERSION#v}"
+
+            - name: Smoke test
+              if: runner.os == 'macOS'
+              run: |
+                  tar -xzf build/dist/opendb-desktop-${{ matrix.platform }}.app.tar.gz -C "$RUNNER_TEMP"
+                  build/desktop-smoke-test.sh "$RUNNER_TEMP/opendb Desktop.app/Contents/MacOS/opendb-desktop" "${VERSION#v}"
+
+            # Installed as `opendb desktop` installs it, then started as its server: a Windows app writes nowhere unless
+            # its output is redirected.
+            - name: Smoke test
+              if: runner.os == 'Windows'
+              shell: powershell
+              run: |
+                  Start-Process -Wait -FilePath build\dist\opendb-desktop-windows-x86_64-setup.exe -ArgumentList '/S'
+                  $app = "$env:LOCALAPPDATA\opendb Desktop\opendb-desktop.exe"
+                  if (-not (Test-Path $app)) { throw 'The app is not where opendb desktop looks for it.' }
+                  Start-Process -Wait -NoNewWindow -FilePath $app -ArgumentList '--version' -RedirectStandardOutput version.txt
+                  $version = (Get-Content version.txt -Raw).Trim()
+                  if ($version -ne "opendb $($env:VERSION.Substring(1))") { throw "The app answers: $version" }
+                  Start-Process -FilePath $app -ArgumentList 'serve', '--host', '127.0.0.1', '--port', '8124' -WindowStyle Hidden
+                  $status = 0
+                  foreach ($attempt in 1..60) {
+                      try { $status = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8124/login).StatusCode; break } catch { Start-Sleep 1 }
+                  }
+                  if ($status -ne 200) { throw "The login page answers $status." }
+                  $page = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8124/login).Content
+                  $asset = [regex]::Match($page, '/build/assets/[^"]*\.js').Value
+                  if ((Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:8124$asset").StatusCode -ne 200) { throw 'The assets are missing.' }
+                  Get-Process opendb-desktop -ErrorAction SilentlyContinue | Stop-Process -Force
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-desktop-${{ matrix.platform }}
+                  path: build/dist/opendb-desktop-*
+                  compression-level: 0
+
     # All or nothing: the version is published only if every job succeeded.
     publish:
-        needs: [tests, assets, linux, macos, windows]
+        needs: [tests, assets, linux, macos, windows, desktop]
         if: >-
             ${{ !cancelled()
             && !inputs.dry-run
@@ -273,7 +416,8 @@ jobs:
             && needs.assets.result == 'success'
             && needs.linux.result == 'success'
             && needs.macos.result == 'success'
-            && needs.windows.result == 'success' }}
+            && needs.windows.result == 'success'
+            && needs.desktop.result == 'success' }}
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         permissions:
@@ -289,11 +433,15 @@ jobs:
                   path: release
                   merge-multiple: true
 
+            # What the desktop app reads to update itself: for each system, the file to download and its signature.
+            - name: Updates of the desktop app
+              run: build/desktop-updates.sh release "${VERSION#v}" > release/latest.json
+
             - name: Checksums
               run: |
                   cp build/install.sh build/install.ps1 release/
                   cd release
-                  sha256sum -- opendb-* install.sh install.ps1 > SHA256SUMS
+                  sha256sum -- opendb-* install.sh install.ps1 latest.json > SHA256SUMS
                   cat SHA256SUMS
 
             # release-please already created the release, as a draft, with its notes: the files are added to it. A tag
