@@ -1,0 +1,64 @@
+{#
+    The page of an error met before Inertia could render one, such as a database that the session cannot read, or an
+    address no route answers: the same Error page component, started without the shared props.
+#}
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+
+        <script>
+            (function () {
+                const root = document.documentElement;
+                const stored = (key) => {
+                    try {
+                        return localStorage.getItem(key);
+                    } catch {
+                        return null;
+                    }
+                };
+
+                const appearance = stored('appearance') || 'system';
+                const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+                root.classList.toggle('dark', appearance === 'dark' || (appearance === 'system' && prefersDark));
+
+                const colorTheme = stored('color-theme');
+                if (colorTheme && colorTheme !== 'neutral') {
+                    root.dataset.theme = colorTheme;
+                }
+
+                const locale = stored('locale') || navigator.language.slice(0, 2);
+                root.lang = ['fr', 'en'].includes(locale) ? locale : 'en';
+            })();
+        </script>
+
+        <style>
+            html {
+                background-color: var(--background, oklch(1 0 0));
+            }
+
+            html.dark {
+                background-color: var(--background, oklch(0.145 0 0));
+            }
+        </style>
+
+        <link rel="icon" href="/assets/images/favicon.png" type="image/png" sizes="any">
+
+        {{ vite_react_refresh() }}
+        {{ vite("resources/js/app.tsx", "resources/js/pages/Error.tsx") }}
+    </head>
+    <body class="font-sans antialiased">
+        <script data-page="app" type="application/json">{{ {"component": "Error", "props": {"error": {"status": status, "message": message}}, "url": "/", "version": none} | tojson }}</script>
+        <script>
+            // The view doesn't know the address of the request: the page tells its story with the one of the browser.
+            (function () {
+                const element = document.querySelector('script[data-page="app"]');
+                const page = JSON.parse(element.textContent);
+                page.url = location.pathname + location.search;
+                element.textContent = JSON.stringify(page);
+            })();
+        </script>
+        <div id="app"></div>
+    </body>
+</html>
