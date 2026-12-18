@@ -17,6 +17,19 @@ use tauri_plugin_dialog::DialogExt as _;
 
 pub const LABEL: &str = "main";
 
+/// The menu the WebView shows on a right click is the one of a browser, such as reload or go back: it is kept only to
+/// copy and paste, in a field or on a selected text. A menu of the page itself prevents it already.
+const WITHOUT_PAGE_MENU: &str = r#"
+addEventListener('contextmenu', (event) => {
+    const field = event.target instanceof Element
+        && event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])');
+
+    if (!field && !getSelection()?.toString()) {
+        event.preventDefault();
+    }
+});
+"#;
+
 /// Whether the page that waits for the server has loaded: a script run before would be lost.
 static SPLASH_LOADED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
@@ -37,6 +50,12 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
         .hidden_title(true);
     #[cfg(not(target_os = "macos"))]
     let window = window.decorations(false);
+    // In development, the menu leads to the inspector.
+    let window = if cfg!(debug_assertions) {
+        window
+    } else {
+        window.initialization_script(WITHOUT_PAGE_MENU)
+    };
 
     window
         // The pages drag columns and drop files themselves.
