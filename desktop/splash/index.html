@@ -71,7 +71,8 @@
                 opacity: 0.45;
             }
             body.failed #message,
-            body.failed pre {
+            body.failed pre,
+            body.status #message {
                 display: block;
             }
             .window-bar {
@@ -167,7 +168,14 @@
             window.showFailure = (message, details) => {
                 document.getElementById('message').textContent = message;
                 document.getElementById('details').textContent = details;
+                document.body.classList.remove('status');
                 document.body.classList.add('failed');
+            };
+
+            // What the app does before it shows opendb, such as moving to the version of the computer.
+            window.showStatus = (message) => {
+                document.getElementById('message').textContent = message;
+                document.body.classList.add('status');
             };
         </script>
     </body>

@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use app::lang::Locale;
@@ -32,6 +32,9 @@ addEventListener('contextmenu', (event) => {
 
 /// Whether the page that waits for the server has loaded: a script run before would be lost.
 static SPLASH_LOADED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// The address of the page that waits for the server, which the window goes back to while the app updates itself.
+static SPLASH: OnceLock<Url> = OnceLock::new();
 
 pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
     let inside = origin.clone();
@@ -108,6 +111,11 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
             true
         })
         .build()
+        .inspect(|window| {
+            if let Ok(url) = window.url() {
+                let _ = SPLASH.set(url);
+            }
+        })
 }
 
 /// Let the pages of the server ask the app for what only it can do: the dialogs of the system to choose a file or a
@@ -142,8 +150,35 @@ fn with_window_bar(capability: CapabilityBuilder) -> CapabilityBuilder {
     .fold(capability.window(LABEL), CapabilityBuilder::permission)
 }
 
+/// Say on the page that waits for the server what the app does meanwhile, going back to it if need be.
+pub fn show_status(window: &WebviewWindow, message: &str) {
+    back_to_splash(window);
+    let _ = window.eval(format!("window.showStatus({})", serde_json::Value::from(message)));
+}
+
+/// Show why opendb could not start, in place of the page that waits for it.
+pub fn show_failure(window: &WebviewWindow, message: &str, details: &str) {
+    back_to_splash(window);
+    let _ = window.eval(format!(
+        "window.showFailure({}, {})",
+        serde_json::Value::from(message),
+        serde_json::Value::from(details)
+    ));
+}
+
+fn back_to_splash(window: &WebviewWindow) {
+    if let Some(splash) = SPLASH.get()
+        && window.url().is_ok_and(|url| url != *splash)
+    {
+        *SPLASH_LOADED.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        let _ = window.navigate(splash.clone());
+    }
+
+    wait_for_splash();
+}
+
 /// Wait, for a few seconds at most, for the page that waits for the server to load.
-pub fn wait_for_splash() {
+fn wait_for_splash() {
     let (loaded, changed) = &SPLASH_LOADED;
     let loaded = loaded.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _ = changed.wait_timeout_while(loaded, Duration::from_secs(5), |loaded| !*loaded);

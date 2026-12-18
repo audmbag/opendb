@@ -18,11 +18,14 @@ use laravel::foundation::ApplicationBuilder;
 
 use crate::lang::Locale;
 
+mod alignment;
 pub mod desktop;
 mod launch;
 pub mod maintenance;
 
+pub use alignment::{Alignment, Target};
 pub use launch::{STOP_WITH_INPUT, launch};
+pub use maintenance::releases;
 
 /// The installation the process runs from, once `main` has found it.
 static CURRENT: OnceLock<Installation> = OnceLock::new();
@@ -248,7 +251,7 @@ pub fn is_command_of_opendb(command: &str) -> bool {
 }
 
 /// The variable that lets an installed opendb run its own migrations.
-const MIGRATING: &str = "OPENDB_MIGRATING";
+pub(crate) const MIGRATING: &str = "OPENDB_MIGRATING";
 
 /// Windows gives a canonical path as `\\?\C:\…`, which the about page and the configuration of MCP clients would show.
 fn without_verbatim_prefix(path: PathBuf) -> PathBuf {

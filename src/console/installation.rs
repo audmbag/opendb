@@ -44,7 +44,7 @@ pub async fn desktop(
     yes: bool,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    match crate::installation::desktop::open(yes, Locale::of_system()) {
+    match crate::installation::desktop::open(env!("CARGO_PKG_VERSION"), yes, Locale::of_system()) {
         Ok(_) => Ok(0),
         Err(error) => {
             console.error(error.to_string());

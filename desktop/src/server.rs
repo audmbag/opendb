@@ -184,14 +184,5 @@ fn port(installation: Option<&Installation>) -> u16 {
 
 /// Show why the server could not start, in place of the page that waits for it.
 fn show_failure(window: &WebviewWindow, locale: Locale, details: &str) {
-    crate::window::wait_for_splash();
-
-    let message = locale.message("desktop.server_failed", &[]);
-    let script = format!(
-        "window.showFailure({}, {})",
-        serde_json::Value::from(message),
-        serde_json::Value::from(details)
-    );
-
-    let _ = window.eval(script);
+    crate::window::show_failure(window, &locale.message("desktop.server_failed", &[]), details);
 }

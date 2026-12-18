@@ -1,4 +1,4 @@
-//! `opendb desktop [--yes]`: open the desktop app, after installing it when it is not, at the version of this opendb.
+//! `opendb desktop [--yes]`: open the desktop app, after installing it when it is not, at the version of the computer.
 //! It is installed for the user alone, without administrator rights: an AppImage on Linux, the app in the
 //! Applications folder on macOS, and the installer of the app, run silently, on Windows.
 
@@ -15,12 +15,11 @@ const PRODUCT: &str = "opendb Desktop";
 /// The name of the binary of the app.
 const BINARY: &str = "opendb-desktop";
 
-pub fn open(confirmed: bool, locale: Locale) -> io::Result<ExitCode> {
+pub fn open(version: &str, confirmed: bool, locale: Locale) -> io::Result<ExitCode> {
     if let Some(app) = find() {
         return start(&app, locale);
     }
 
-    let version = env!("CARGO_PKG_VERSION");
     let Some(asset) = asset() else {
         return Err(io::Error::other(
             locale.message("console.desktop.unsupported", &[("platform", &platform())]),
@@ -45,6 +44,10 @@ pub fn open(confirmed: bool, locale: Locale) -> io::Result<ExitCode> {
     );
 
     start(&app, locale)
+}
+
+pub(super) fn is_installed() -> bool {
+    find().is_some()
 }
 
 /// The app, where its installers and `opendb desktop` put it.

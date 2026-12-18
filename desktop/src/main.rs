@@ -10,7 +10,7 @@ mod window;
 
 use std::process::ExitCode;
 
-use app::installation::{Installation, launch};
+use app::installation::{Alignment, Installation, launch, maintenance};
 use tauri::{Manager as _, RunEvent};
 use tauri_plugin_window_state::StateFlags;
 
@@ -32,7 +32,8 @@ fn main() -> ExitCode {
         return launch(&arguments, installation);
     }
 
-    let server = Server::new(installation);
+    let server = Server::new(installation.clone());
+    let at_exit = installation.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window(window::LABEL) {
@@ -58,9 +59,28 @@ fn main() -> ExitCode {
         .setup(move |app| {
             window::trust(app.handle(), &server.origin())?;
             let window = window::open(app.handle(), server.origin())?;
-            server.start(window);
             app.manage(server);
-            update::prepare(app.handle());
+
+            // The app runs the version of the computer, which the command `opendb` shares, or none.
+            if let Some(installation) = &installation {
+                match installation.alignment() {
+                    Alignment::MoveTo(version) => {
+                        update::move_to(app.handle(), window, version);
+                        return Ok(());
+                    }
+                    Alignment::Newer => installation.set_target(&installation.version, false)?,
+                    Alignment::Aligned => {}
+                }
+
+                bring_command_along(installation.clone());
+
+                let handle = app.handle().clone();
+                let watched = window.clone();
+                installation.watch_target(move |version| update::move_to(&handle, watched, version));
+            }
+
+            app.state::<Server>().start(window);
+            update::prepare(app.handle(), installation.as_ref());
 
             Ok(())
         })
@@ -75,14 +95,24 @@ fn main() -> ExitCode {
         }
     };
 
-    let code = app.run_return(|app, event| {
+    let code = app.run_return(move |app, event| {
         if let RunEvent::Exit = event {
             app.state::<Server>().stop();
-            update::install(app);
+            update::install(app, at_exit.as_ref());
         }
     });
 
     ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// Bring the command `opendb`, when it is installed, to the version of the app, in the background: an MCP client that
+/// starts it then finds it ready.
+fn bring_command_along(installation: Installation) {
+    std::thread::spawn(move || {
+        if let Some(directory) = installation.command_to_align(&installation.version) {
+            let _ = maintenance::install_version(&installation, &directory, &installation.version, true);
+        }
+    });
 }
 
 /// The installation of the app, whose installers keep its resources apart from its binary. A development build runs
