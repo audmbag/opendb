@@ -108,9 +108,14 @@ impl Installation {
         }
     }
 
-    /// The folder of the command, when it is installed and the desktop app should bring it to another version.
+    /// The folder of the command, when it is installed and the desktop app should bring it to another version. A command
+    /// that has not run since it learned to record its folder, as 0.2.0-beta.2 never does, is looked for where the
+    /// installers put it by default.
     pub fn command_to_align(&self, version: &str) -> Option<PathBuf> {
-        let directory = PathBuf::from(fs::read_to_string(self.command_file()).ok()?.trim());
+        let directory = fs::read_to_string(self.command_file())
+            .ok()
+            .map(|directory| PathBuf::from(directory.trim()))
+            .or_else(default_install_directory)?;
         let installed = fs::read_to_string(directory.join("current").join("VERSION")).ok()?;
 
         (installed.trim() != version).then_some(directory)
@@ -124,6 +129,19 @@ impl Installation {
         lock.lock()?;
 
         Ok(lock)
+    }
+}
+
+/// Where `install.sh` and `install.ps1` install the command, unless `OPENDB_INSTALL_DIR` says otherwise.
+fn default_install_directory() -> Option<PathBuf> {
+    if let Some(directory) = std::env::var_os("OPENDB_INSTALL_DIR").filter(|directory| !directory.is_empty()) {
+        return Some(PathBuf::from(directory));
+    }
+
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("opendb"))
+    } else {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share").join("opendb"))
     }
 }
 
