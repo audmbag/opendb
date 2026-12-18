@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0-beta.4](https://github.com/audmbag/opendb/compare/v0.2.0-beta.3...v0.2.0-beta.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** bring along a command that never said where it lives ([cec898a](https://github.com/audmbag/opendb/commit/cec898afec676bd95f8741db2431cd4a4f21ec07))
+* **windows:** build again, and check Windows and macOS on every push ([d0781d3](https://github.com/audmbag/opendb/commit/d0781d34e7cfdd04475a98b822108a00914ae572))
+* **windows:** leave the SSH agent socket unread without a warning ([95aa0b4](https://github.com/audmbag/opendb/commit/95aa0b48ad2f0f56956f3d3bd21c64a79f9e2786))
+
 ## [0.2.0-beta.3](https://github.com/audmbag/opendb/compare/v0.2.0-beta.2...v0.2.0-beta.3) (2026-12-18)
 
 
