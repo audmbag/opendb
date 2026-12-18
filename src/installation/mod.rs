@@ -149,13 +149,17 @@ impl Installation {
     }
 
     /// Configure the application for this installation: no `.env`, and for each variable the process doesn't set,
-    /// the value of an installed opendb.
-    pub fn configure(&self, builder: ApplicationBuilder, key: &str) -> ApplicationBuilder {
+    /// the value of an installed opendb. `port` is the one `opendb serve` found free, when it chose it.
+    pub fn configure(&self, builder: ApplicationBuilder, key: &str, port: Option<u16>) -> ApplicationBuilder {
         let process: Vec<(String, String)> = std::env::vars().collect();
         let is_set = |name: &str| process.iter().any(|(variable, _)| variable == name);
         let arguments: Vec<String> = std::env::args().skip(1).collect();
-        let port = std::env::var("SERVER_PORT").ok().or_else(|| port_argument(&arguments));
-        let url = format!("http://127.0.0.1:{}", port.as_deref().unwrap_or("8000"));
+        let port = std::env::var("SERVER_PORT")
+            .ok()
+            .or_else(|| port_argument(&arguments))
+            .or_else(|| port.map(|port| port.to_string()))
+            .unwrap_or_else(|| DEFAULT_PORT.to_string());
+        let url = format!("http://127.0.0.1:{port}");
         let path = |path: PathBuf| path.display().to_string();
         // As in `.env.example`, sessions and the cache live in the database: they last through a restart, and the cache
         // is shared by the server and the console.
@@ -165,6 +169,7 @@ impl Installation {
             ("APP_DEBUG", "false".to_owned()),
             ("APP_KEY", key.to_owned()),
             ("APP_URL", url),
+            ("SERVER_PORT", port),
             ("APP_BASE_PATH", path(self.directory.clone())),
             ("DB_CONNECTION", CONNECTION.to_owned()),
             ("LOG_CHANNEL", "daily".to_owned()),
@@ -261,18 +266,30 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
+/// The port `opendb serve` listens on when it is free and none is asked for.
+pub(crate) const DEFAULT_PORT: u16 = 8000;
+
 /// The port that `serve --port <port>` asks for, which the links of the application must use.
-fn port_argument(arguments: &[String]) -> Option<String> {
+pub(crate) fn port_argument(arguments: &[String]) -> Option<String> {
+    serve_option(arguments, "--port")
+}
+
+/// The address that `serve --host <address>` asks for.
+pub(crate) fn host_argument(arguments: &[String]) -> Option<String> {
+    serve_option(arguments, "--host")
+}
+
+fn serve_option(arguments: &[String], name: &str) -> Option<String> {
     if arguments.first().map(String::as_str) != Some("serve") {
         return None;
     }
 
     arguments.iter().enumerate().find_map(|(index, argument)| {
-        argument.strip_prefix("--port=").map(str::to_owned).or_else(|| {
-            (argument == "--port")
-                .then(|| arguments.get(index + 1).cloned())
-                .flatten()
-        })
+        argument
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+            .map(str::to_owned)
+            .or_else(|| (argument == name).then(|| arguments.get(index + 1).cloned()).flatten())
     })
 }
 
@@ -376,6 +393,12 @@ mod tests {
         );
         assert_eq!(port_argument(&arguments("serve")), None);
         assert_eq!(port_argument(&arguments("chat --port 9000")), None);
+        assert_eq!(port_argument(&arguments("serve --portal 9000")), None);
+        assert_eq!(
+            host_argument(&arguments("serve --host 0.0.0.0 --port 9000")).as_deref(),
+            Some("0.0.0.0")
+        );
+        assert_eq!(host_argument(&arguments("serve --host=::1")).as_deref(), Some("::1"));
     }
 
     #[test]

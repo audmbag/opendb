@@ -2,10 +2,11 @@
 //! command, as the migrations it runs and the clients of its MCP server start it.
 
 use std::io::Read as _;
+use std::net::TcpListener;
 use std::process::{Command, ExitCode};
 
 use super::maintenance::{self, Maintenance};
-use super::{Alignment, Installation, MIGRATING, is_command_of_opendb};
+use super::{Alignment, DEFAULT_PORT, Installation, MIGRATING, host_argument, is_command_of_opendb, port_argument};
 use crate::lang::Locale;
 
 /// The variable that makes `opendb serve` stop when its standard input closes: the desktop app starts its server so,
@@ -90,7 +91,64 @@ pub fn launch(arguments: &[String], installation: Option<Installation>) -> ExitC
         ));
     }
 
-    installation.configure(crate::configure(), &key).run()
+    let port = if command == "serve" {
+        match serve_port(arguments, locale) {
+            Ok(port) => Some(port),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+
+    installation.configure(crate::configure(), &key, port).run()
+}
+
+/// The port `opendb serve` listens on: the one asked for, which must be free, or else 8000, or the next free one after
+/// it, as `php artisan serve` does.
+fn serve_port(arguments: &[String], locale: Locale) -> Result<u16, ExitCode> {
+    let host = host_argument(arguments)
+        .or_else(|| std::env::var("SERVER_HOST").ok())
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let is_free = |port: u16| TcpListener::bind((host.as_str(), port)).is_ok();
+    let asked = std::env::var("SERVER_PORT")
+        .ok()
+        .or_else(|| port_argument(arguments))
+        .and_then(|port| port.parse::<u16>().ok());
+
+    if let Some(port) = asked {
+        if is_free(port) {
+            return Ok(port);
+        }
+
+        let free = (port.saturating_add(1)..=port.saturating_add(100))
+            .find(|port| is_free(*port))
+            .map_or_else(|| "<port>".to_owned(), |port| port.to_string());
+
+        return Err(fail(locale.message(
+            "console.serve.port_in_use",
+            &[("port", &port.to_string()), ("free", &free)],
+        )));
+    }
+
+    let last = DEFAULT_PORT + 10;
+
+    match (DEFAULT_PORT..=last).find(|port| is_free(*port)) {
+        Some(DEFAULT_PORT) => Ok(DEFAULT_PORT),
+        Some(port) => {
+            println!(
+                "{}",
+                locale.message(
+                    "console.serve.port_taken",
+                    &[("taken", &DEFAULT_PORT.to_string()), ("port", &port.to_string())]
+                )
+            );
+            Ok(port)
+        }
+        None => Err(fail(locale.message(
+            "console.serve.no_free_port",
+            &[("from", &DEFAULT_PORT.to_string()), ("to", &last.to_string())],
+        ))),
+    }
 }
 
 /// Bring this opendb to the version of the computer, which the desktop app shares, before it touches the data: `Some`
