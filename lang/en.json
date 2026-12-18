@@ -896,6 +896,7 @@
     "console.settings.providers.disconnected": ":provider: not connected",
     "console.settings.providers.models_saved": "{0} No model is active.|{1} :count model is active.|[2,*] :count models are active.",
     "console.unknown_command": "The command \":command\" does not exist: \":help\" lists those of OpenDB",
+    "conversations.actions": "Conversation actions",
     "conversations.archive": "Archive",
     "conversations.archived": "Conversation archived",
     "conversations.archived_at": "archived :when",

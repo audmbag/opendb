@@ -340,7 +340,7 @@ const useConversation = () => {
     );
 
     const update = useCallback(
-        (renamed: Conversation, data: { title: string }) => {
+        (renamed: Conversation, data: { title: string }, onError?: () => void) => {
             setUpdateData('title', data.title);
 
             void postUpdate(`/conversations/${renamed.id}`, {
@@ -354,6 +354,7 @@ const useConversation = () => {
                             message: translateError(trans, 'title', errors.title) ?? '',
                         }),
                     );
+                    onError?.();
                 },
             });
         },

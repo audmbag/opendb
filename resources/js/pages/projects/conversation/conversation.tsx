@@ -1,9 +1,12 @@
 import { Head } from '@inertiajs/react';
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { ShapesIcon } from 'lucide-react';
+import { ArchiveIcon, ChevronDownIcon, Loader2, PencilIcon, ShapesIcon, TrashIcon } from 'lucide-react';
+import { useCallback, useState } from 'react';
 import Conversation from '@/components/ai/conversation';
+import DropdownMenu from '@/components/dropdown-menu';
 import Button from '@/components/form/button';
 import { H6 } from '@/components/typograpfy/typography';
+import { Editable, EditableArea, EditableInput, EditablePreview } from '@/components/ui/editable';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useChatLayout } from '@/hooks/use-chat-layout';
@@ -11,30 +14,109 @@ import { useConversation } from '@/hooks/use-conversation';
 import { useConversationTitle } from '@/hooks/use-conversation-title';
 
 /**
- * A conversation with the agent, and the button that opens the panel of its artifacts. Renaming, archiving and
- * deleting it come with the next steps.
+ * A conversation with the agent: its title, renamed in place, the menu that renames, archives or deletes it, and the
+ * button that opens the panel of its artifacts.
  */
 const ChatDiscussion = () => {
     const { t } = useLaravelReactI18n();
-    const { conversation } = useConversation();
     const { dataPreviewOpen, toggleDataPreview } = useChatLayout();
+    const {
+        conversation,
+        archive,
+        remove,
+        update,
+        updateConversationsRequest: { processing },
+    } = useConversation();
+
+    const [isEditingTitle, setIsEditingTitle] = useState(false);
 
     /**
      * Null while the model writes the title of a conversation just started.
      */
-    const title = useConversationTitle(conversation);
+    const generatedTitle = useConversationTitle(conversation);
+    const [title, setTitle] = useState(generatedTitle ?? '');
+    const [shownTitle, setShownTitle] = useState(generatedTitle);
+
+    if (generatedTitle !== shownTitle) {
+        setShownTitle(generatedTitle);
+
+        if (generatedTitle && !isEditingTitle) {
+            setTitle(generatedTitle);
+        }
+    }
+
+    const handleEditTitle = useCallback(
+        (value: string) => {
+            setIsEditingTitle(false);
+
+            if (value === generatedTitle) {
+                return;
+            }
+
+            update(conversation, { title: value }, () => setTitle(generatedTitle ?? ''));
+        },
+        [conversation, generatedTitle, update],
+    );
 
     return (
         <>
-            <Head title={title ?? t('conversations.new_conversation')} />
+            <Head title={generatedTitle ?? t('conversations.new_conversation')} />
             <div className="absolute top-0 left-0 z-10 flex w-full justify-between bg-background/5 py-2 pr-6 pl-4 backdrop-blur-xs">
                 <div className="flex min-h-8 items-center gap-2">
                     <SidebarTrigger className="md:hidden" aria-label={t('common.toggle_sidebar')} />
-                    {title === null ? (
+                    {generatedTitle === null ? (
                         <Skeleton className="h-5 w-48" aria-label={t('conversations.generating_title')} />
                     ) : (
-                        <H6 className="px-1">{title}</H6>
+                        <Editable
+                            value={title}
+                            onValueChange={setTitle}
+                            onSubmit={handleEditTitle}
+                            onEditingChange={setIsEditingTitle}
+                            placeholder={t('conversations.title_placeholder')}
+                            autosize
+                            editing={isEditingTitle}
+                        >
+                            <EditableArea>
+                                <H6>
+                                    <EditablePreview />
+                                </H6>
+                                <EditableInput className="px-1" autoComplete="off" />
+                            </EditableArea>
+                        </Editable>
                     )}
+
+                    {!isEditingTitle && generatedTitle !== null && (
+                        <DropdownMenu
+                            items={[
+                                {
+                                    label: t('common.edit'),
+                                    icon: PencilIcon,
+                                    separator: true,
+                                    onClick: () => setIsEditingTitle(true),
+                                },
+                                {
+                                    label: t('conversations.archive'),
+                                    icon: ArchiveIcon,
+                                    destructive: true,
+                                    onClick: () => archive(conversation),
+                                },
+                                {
+                                    label: t('common.delete'),
+                                    icon: TrashIcon,
+                                    destructive: true,
+                                    onClick: () => remove(conversation),
+                                },
+                            ]}
+                        >
+                            <Button
+                                icon={ChevronDownIcon}
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={t('conversations.actions')}
+                            />
+                        </DropdownMenu>
+                    )}
+                    {processing && <Loader2 className="size-4 animate-spin" />}
                 </div>
                 <Button
                     icon={ShapesIcon}
