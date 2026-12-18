@@ -344,6 +344,10 @@ struct Way<'a> {
     trusted_hosts: &'a Path,
     trusted_key: Option<&'a str>,
     config_file: Option<&'a Path>,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "Windows reaches its agent through a named pipe")
+    )]
     agent_socket: Option<&'a Path>,
 }
 
