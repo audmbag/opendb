@@ -3,6 +3,7 @@ import { FolderIcon } from 'lucide-react';
 import React, { useCallback, useState } from 'react';
 import Input from '@/components/form/input';
 import SelectFileModal from '@/components/modals/select-file-modal';
+import { chooseWithSystem, inDesktopApp } from '@/lib/desktop';
 
 type Props = {
     onlyFolders?: boolean;
@@ -42,7 +43,24 @@ export default function InputFile({
         [isControlled, onChange],
     );
 
+    const selectLabel = onlyFolders ? t('files.select_folder') : t('files.select_file');
+
     const selectFile = async () => {
+        if (inDesktopApp()) {
+            const path = await chooseWithSystem({
+                title: selectLabel,
+                folder: onlyFolders,
+                extensions: targetFileExtensions,
+                defaultPath: value,
+            });
+
+            if (path) {
+                updateValue(path);
+            }
+
+            return;
+        }
+
         const file = await SelectFileModal.call({
             targetFileExtensions,
             onlyFolders,
@@ -58,8 +76,6 @@ export default function InputFile({
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         updateValue(e.target.value);
     };
-
-    const selectLabel = onlyFolders ? t('files.select_folder') : t('files.select_file');
 
     return (
         <Input

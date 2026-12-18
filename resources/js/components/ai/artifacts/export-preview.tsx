@@ -1,11 +1,14 @@
 import { useLaravelReactI18n } from 'laravel-react-i18n';
-import { DownloadIcon } from 'lucide-react';
+import { usePage } from '@inertiajs/react';
+import { DownloadIcon, FolderOpenIcon } from 'lucide-react';
 import { useConversationId } from '@/components/ai/artifacts/format';
 import FileRow, { fileExtension } from '@/components/ai/file-row';
 import { Badge } from '@/components/reui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { artifactUrl } from '@/components/ai/artifacts/routes';
+import { inDesktopApp, revealInFolder } from '@/lib/desktop';
+import type { Project } from '@/types/models/project';
 import type { ExportDatabaseToolUIPart } from '@/types/agent';
 
 type Props = {
@@ -20,6 +23,7 @@ type Props = {
 export default function ExportPreview({ part, enabled, className }: Props) {
     const { t, tChoice } = useLaravelReactI18n();
     const conversationId = useConversationId();
+    const { project } = usePage<{ project?: Project }>().props;
 
     if (!part.output?.success) {
         return null;
@@ -65,17 +69,29 @@ export default function ExportPreview({ part, enabled, className }: Props) {
                 }
                 action={
                     enabled ? (
-                        <a
-                            className={buttonVariants({
-                                variant: 'outline',
-                                size: 'sm',
-                            })}
-                            href={artifactUrl(conversationId, part.toolCallId, 'download')}
-                            download={fileName}
-                        >
-                            <DownloadIcon />
-                            {t('common.download')}
-                        </a>
+                        <div className="flex gap-2">
+                            {inDesktopApp() && project && (
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => void revealInFolder(pathInProject(project.path, path))}
+                                >
+                                    <FolderOpenIcon />
+                                    {t('common.show_in_folder')}
+                                </Button>
+                            )}
+                            <a
+                                className={buttonVariants({
+                                    variant: 'outline',
+                                    size: 'sm',
+                                })}
+                                href={artifactUrl(conversationId, part.toolCallId, 'download')}
+                                download={fileName}
+                            >
+                                <DownloadIcon />
+                                {t('common.download')}
+                            </a>
+                        </div>
                     ) : (
                         <Button variant="outline" size="sm" disabled>
                             <DownloadIcon />
@@ -86,4 +102,13 @@ export default function ExportPreview({ part, enabled, className }: Props) {
             />
         </div>
     );
+}
+
+/**
+ * The path of a file of the project on the disk, written with the separator of the project's own path.
+ */
+function pathInProject(root: string, relative: string): string {
+    const separator = root.includes('\\') ? '\\' : '/';
+
+    return [root.replace(/[\\/]+$/, ''), ...relative.split(/[\\/]+/).filter(Boolean)].join(separator);
 }

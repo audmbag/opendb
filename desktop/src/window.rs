@@ -1,13 +1,19 @@
-//! The window of the app: the page that waits for the server, then the server itself. What leaves it, a link to
-//! another site or a file to download, goes where a browser would put it.
+//! The window of the app: the page that waits for the server, then the server itself. A link to another site opens in
+//! the browser, and a downloaded file is saved where the person chooses.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use app::lang::Locale;
+use tauri::ipc::CapabilityBuilder;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager as _, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager as _, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
+use tauri_plugin_dialog::DialogExt as _;
 
 pub const LABEL: &str = "main";
 
@@ -25,6 +31,7 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
         .center()
         // The pages drag columns and drop files themselves.
         .disable_drag_drop_handler()
+        .zoom_hotkeys_enabled(true)
         .on_page_load(move |_, payload| {
             if payload.event() == PageLoadEvent::Finished && !is_server(payload.url(), &origin) {
                 let (loaded, changed) = &SPLASH_LOADED;
@@ -49,19 +56,21 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
 
             match event {
                 DownloadEvent::Requested { url, destination } => {
-                    let Ok(folder) = webview.path().download_dir() else {
-                        return true;
+                    let name = unnumbered(destination);
+                    let Ok(folder) = waiting_folder() else {
+                        return false;
                     };
-                    let name = destination
-                        .file_name()
-                        .map_or_else(|| "download".into(), |name| name.to_os_string());
-                    *destination = available_path(&folder, Path::new(&name));
+                    *destination = folder.join(&name);
                     downloads.insert(url, destination.clone());
                 }
                 DownloadEvent::Finished { url, path, success } => {
-                    let path = downloads.remove(&url).or(path);
-                    if success && let Some(path) = path {
-                        let _ = tauri_plugin_opener::reveal_item_in_dir(path);
+                    let Some(file) = downloads.remove(&url).or(path) else {
+                        return true;
+                    };
+                    if success {
+                        ask_where_to_save(&webview.window(), file);
+                    } else {
+                        forget(&file);
                     }
                 }
                 _ => {}
@@ -70,6 +79,19 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
             true
         })
         .build()
+}
+
+/// Let the pages of the server ask the app for what only it can do: the dialogs of the system to choose a file or a
+/// folder, showing a file in its folder, and the zoom of the page. Nothing else, and no other site.
+pub fn trust(app: &AppHandle, origin: &Url) -> tauri::Result<()> {
+    app.add_capability(
+        CapabilityBuilder::new("server")
+            .remote(origin.origin().ascii_serialization())
+            .window(LABEL)
+            .permission("dialog:allow-open")
+            .permission("opener:allow-reveal-item-in-dir")
+            .permission("core:webview:allow-set-webview-zoom"),
+    )
 }
 
 /// Wait, for a few seconds at most, for the page that waits for the server to load.
@@ -96,21 +118,74 @@ fn open_outside(url: &Url) {
     }
 }
 
-/// The path of the file in the folder, numbered as browsers do when a file of the same name is already there.
-fn available_path(folder: &Path, name: &Path) -> PathBuf {
-    let path = folder.join(name);
-    if !path.exists() {
-        return path;
+/// The name the page gave the file. The WebView numbers it, as `name (1).zip`, when a file of that name is already in
+/// the folder it meant to save it in; the dialog asks itself before it replaces a file.
+fn unnumbered(destination: &Path) -> OsString {
+    let Some(name) = destination.file_name() else {
+        return "download".into();
+    };
+    let text = name.to_string_lossy();
+    let (stem, extension) = text
+        .rfind('.')
+        .filter(|&dot| dot > 0)
+        .map_or((&*text, ""), |dot| text.split_at(dot));
+
+    let original = stem
+        .strip_suffix(')')
+        .and_then(|stem| stem.rsplit_once(" ("))
+        .filter(|(_, number)| !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit()))
+        .map(|(original, _)| format!("{original}{extension}"));
+
+    match original {
+        Some(original) if destination.with_file_name(&original).exists() => original.into(),
+        _ => name.to_os_string(),
+    }
+}
+
+/// A folder of its own for a file being downloaded, so that two files of the same name never meet before the person
+/// says where to save them.
+fn waiting_folder() -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let folder = std::env::temp_dir().join("opendb-downloads").join(format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&folder)?;
+
+    Ok(folder)
+}
+
+/// Ask where to save a downloaded file, from the folder of downloads and under its name, then move it there.
+fn ask_where_to_save<R: Runtime>(window: &Window<R>, file: PathBuf) {
+    let mut dialog = window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title(Locale::of_system().message("desktop.save_as", &[]));
+    if let Some(name) = file.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    if let Ok(folder) = window.path().download_dir() {
+        dialog = dialog.set_directory(folder);
     }
 
-    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
-    let extension = name
-        .extension()
-        .map(|extension| format!(".{}", extension.to_string_lossy()))
-        .unwrap_or_default();
+    dialog.save_file(move |chosen| {
+        if let Some(target) = chosen.and_then(|chosen| chosen.into_path().ok()) {
+            // A rename cannot cross file systems, as from a temporary folder in memory to the home folder.
+            if fs::rename(&file, &target).is_err() {
+                let _ = fs::copy(&file, &target);
+            }
+        }
+        forget(&file);
+    });
+}
 
-    (1..)
-        .map(|number| folder.join(format!("{stem} ({number}){extension}")))
-        .find(|path| !path.exists())
-        .expect("a free name exists")
+/// Remove a downloaded file that is no longer needed, with the folder it waited in.
+fn forget(file: &Path) {
+    let _ = fs::remove_file(file);
+    if let Some(folder) = file.parent() {
+        let _ = fs::remove_dir(folder);
+    }
 }

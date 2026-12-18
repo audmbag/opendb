@@ -39,9 +39,18 @@ fn main() -> ExitCode {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_opener::init())
+        // Its script would send the links that open a new window through IPC, which the pages of the server may not
+        // use: the window sends them to the browser itself.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_window_state::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
+            window::trust(app.handle(), &server.origin())?;
             let window = window::open(app.handle(), server.origin())?;
             server.start(window);
             app.manage(server);

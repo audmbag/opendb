@@ -39,6 +39,8 @@
         "@streamdown/mermaid": "^1.0.5",
         "@tailwindcss/vite": "^4.3.5",
         "@tanstack/react-virtual": "^3.14.34",
+        "@tauri-apps/api": "^2.13.0",
+        "@tauri-apps/plugin-dialog": "^2.9.0",
         "@types/react": "^19.3.3",
         "@types/react-dom": "^19.3.0",
         "@uiw/react-codemirror": "^4.25.14",
