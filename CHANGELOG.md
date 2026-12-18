@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0-beta.3](https://github.com/audmbag/opendb/compare/v0.2.0-beta.2...v0.2.0-beta.3) (2026-12-18)
+
+
+### Features
+
+* keep the command and the desktop app at the same version ([af6b5e2](https://github.com/audmbag/opendb/commit/af6b5e2554b04033a6a2b50fc96ebb45f72f635a))
+* start opendb serve on the next free port when 8000 is in use ([7f94b8b](https://github.com/audmbag/opendb/commit/7f94b8b9e0df11baec1c1700cca09f22fedc2fb0))
+
 ## [0.2.0-beta.2](https://github.com/audmbag/opendb/compare/v0.2.0-beta.1...v0.2.0-beta.2) (2026-12-18)
 
 
