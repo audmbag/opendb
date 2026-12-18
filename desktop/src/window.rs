@@ -24,11 +24,21 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
     let inside = origin.clone();
     let downloads: Arc<Mutex<HashMap<Url, PathBuf>>> = Arc::default();
 
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("opendb")
         .inner_size(1280.0, 820.0)
         .min_inner_size(800.0, 560.0)
-        .center()
+        .center();
+    // The pages draw the bar of the window and its buttons. On macOS, the buttons of the system stay, in a bar of
+    // the color of the page.
+    #[cfg(target_os = "macos")]
+    let window = window
+        .title_bar_style(tauri::TitleBarStyle::Transparent)
+        .hidden_title(true);
+    #[cfg(not(target_os = "macos"))]
+    let window = window.decorations(false);
+
+    window
         // The pages drag columns and drop files themselves.
         .disable_drag_drop_handler()
         .zoom_hotkeys_enabled(true)
@@ -82,16 +92,35 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
 }
 
 /// Let the pages of the server ask the app for what only it can do: the dialogs of the system to choose a file or a
-/// folder, showing a file in its folder, and the zoom of the page. Nothing else, and no other site.
+/// folder, showing a file in its folder, the zoom of the page and the bar of the window. Nothing else, and no other
+/// site. The page that waits for the server only has the bar of the window.
 pub fn trust(app: &AppHandle, origin: &Url) -> tauri::Result<()> {
+    app.add_capability(with_window_bar(CapabilityBuilder::new("splash").local(true)))?;
+
     app.add_capability(
-        CapabilityBuilder::new("server")
-            .remote(origin.origin().ascii_serialization())
-            .window(LABEL)
+        with_window_bar(CapabilityBuilder::new("server").remote(origin.origin().ascii_serialization()))
             .permission("dialog:allow-open")
             .permission("opener:allow-reveal-item-in-dir")
             .permission("core:webview:allow-set-webview-zoom"),
     )
+}
+
+/// What the bar a page draws for the window may do: move it, reduce, enlarge or close it, follow its size, and give it
+/// the color of the page behind the buttons of macOS.
+fn with_window_bar(capability: CapabilityBuilder) -> CapabilityBuilder {
+    [
+        "core:window:allow-start-dragging",
+        "core:window:allow-internal-toggle-maximize",
+        "core:window:allow-minimize",
+        "core:window:allow-toggle-maximize",
+        "core:window:allow-is-maximized",
+        "core:window:allow-close",
+        "core:window:allow-set-background-color",
+        "core:event:allow-listen",
+        "core:event:allow-unlisten",
+    ]
+    .into_iter()
+    .fold(capability.window(LABEL), CapabilityBuilder::permission)
 }
 
 /// Wait, for a few seconds at most, for the page that waits for the server to load.

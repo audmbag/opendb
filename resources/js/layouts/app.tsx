@@ -3,6 +3,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import React from 'react';
 import AlertDialog from '@/components/alert-dialog';
 import { AppSidebar } from '@/components/app-sidebar';
+import { WindowControls } from '@/components/desktop-window';
 import { DatabaseStatusBar } from '@/components/database-status-bar';
 import DefaultPasswordNotice from '@/components/default-password-notice';
 import { ReadOnlyToggle } from '@/components/project/read-only-toggle';
@@ -45,7 +46,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                         <SidebarProvider defaultOpen={false}>
                             <AppSidebar />
                             <SidebarInset className="h-screen gap-2 overflow-hidden py-2 pr-2 pl-2 md:pl-0">
-                                <div className="flex items-center gap-2">
+                                {/* In the desktop app, this row is the bar of the window: it moves the window. */}
+                                <div data-tauri-drag-region="deep" className="flex items-center gap-2">
                                     <SidebarTrigger
                                         className="flex md:hidden"
                                         aria-label={t('common.toggle_sidebar')}
@@ -66,6 +68,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                                             className="ml-0.5"
                                         />
                                     )}
+                                    <WindowControls className="ml-auto" />
                                 </div>
                                 <main className="flex flex-1 flex-col overflow-auto">{children}</main>
                             </SidebarInset>

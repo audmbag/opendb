@@ -3,6 +3,7 @@ import { useLaravelReactI18n } from 'laravel-react-i18n';
 import { LogInIcon } from 'lucide-react';
 import Alert from '@/components/alert';
 import AppLogo from '@/components/app-logo';
+import { WindowBar } from '@/components/desktop-window';
 import Button from '@/components/form/button';
 import Input from '@/components/form/input';
 import SocialButtons from '@/components/social-buttons';
@@ -15,6 +16,7 @@ const LoginForm = () => {
 
     return (
         <div className="flex min-h-svh">
+            <WindowBar />
             <div className="relative hidden flex-1 flex-col bg-muted p-8 lg:flex">
                 <div className="flex-1">
                     <AppLogo size="sm" />

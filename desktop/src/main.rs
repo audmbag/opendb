@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 use app::installation::{Installation, launch};
 use tauri::{Manager as _, RunEvent};
+use tauri_plugin_window_state::StateFlags;
 
 use crate::server::Server;
 
@@ -47,7 +48,12 @@ fn main() -> ExitCode {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_window_state::Builder::new().build())
+        // The window never has the bar of the system on Linux and Windows: an older state must not bring it back.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::all() - StateFlags::DECORATIONS)
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             window::trust(app.handle(), &server.origin())?;

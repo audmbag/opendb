@@ -8,6 +8,7 @@ import AsciiStatus from '@/components/error-page/ascii-status';
 import DatabaseMascot from '@/components/error-page/database-mascot';
 import type { MascotMood } from '@/components/error-page/database-mascot';
 import QueryTerminal from '@/components/error-page/query-terminal';
+import { WindowBar } from '@/components/desktop-window';
 import Button from '@/components/form/button';
 import SocialButtons from '@/components/social-buttons';
 import { H2, Muted } from '@/components/typograpfy/typography';
@@ -148,6 +149,7 @@ function ErrorStoryView({ status, url }: { status: number; url: string }) {
     return (
         <MotionConfig reducedMotion="user">
             <Head title={title} />
+            <WindowBar />
             <div className="flex min-h-svh flex-col p-4">
                 <main className="flex flex-1 flex-col items-center justify-center gap-8 py-8">
                     <AsciiStatus status={status} />

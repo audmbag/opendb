@@ -38,3 +38,60 @@ export async function revealInFolder(path: string): Promise<void> {
 
     await invoke('plugin:opener|reveal_item_in_dir', { paths: [path] });
 }
+
+/**
+ * Whether the page draws the bar of the window and its buttons: in the app on Linux and Windows, where the window has
+ * no bar of the system. macOS keeps its own buttons.
+ */
+export function drawsWindowBar(): boolean {
+    return inDesktopApp() && !onMacOs();
+}
+
+/**
+ * The window of the app, for the bar the page draws.
+ */
+export async function appWindow() {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+
+    return getCurrentWindow();
+}
+
+/**
+ * On macOS, give the bar of the system the color of the page, and again whenever its theme changes.
+ */
+export function matchWindowBarToPage(): void {
+    if (!inDesktopApp() || !onMacOs()) {
+        return;
+    }
+
+    const match = async () => (await appWindow()).setBackgroundColor(pageBackground());
+
+    void match();
+    new MutationObserver(() => void match()).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme'],
+    });
+}
+
+function onMacOs(): boolean {
+    return navigator.userAgent.includes('Mac OS X');
+}
+
+/**
+ * The background of the page in RGB, which the window understands: the theme writes it in OKLCH.
+ */
+function pageBackground(): [number, number, number] {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+
+    if (!context) {
+        return [10, 10, 10];
+    }
+
+    context.fillStyle = getComputedStyle(document.body).backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+
+    return [red, green, blue];
+}
