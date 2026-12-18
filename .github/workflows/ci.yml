@@ -112,6 +112,43 @@ jobs:
                   mkdir -p public/build
                   cargo clippy -p opendb-desktop --all-targets -- -D warnings
 
+    # The Linux jobs above never compile the code that Windows and macOS have of their own, which the release would
+    # otherwise be the first to build.
+    platforms:
+        name: ${{ matrix.name }}
+        runs-on: ${{ matrix.runner }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: Windows
+                      runner: windows-2025
+                    - name: macOS
+                      runner: macos-15-intel
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            # aws-lc, which lettre uses for TLS, takes its assembly prebuilt instead of asking for NASM.
+            AWS_LC_SYS_PREBUILT_NASM: 1
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: clippy
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: platforms
+                  cache-on-failure: true
+
+            # Tauri checks that the resources of the app exist: the lint needs no assets inside.
+            - name: Lint
+              shell: bash
+              run: |
+                  mkdir -p public/build
+                  cargo clippy --workspace --all-targets -- -D warnings
+
     frontend:
         name: Frontend
         runs-on: ubuntu-latest

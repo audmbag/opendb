@@ -4,7 +4,9 @@
 //! runs so too: the app it starts runs the server, which would wait for this command to end.
 
 use std::fs::{self, File};
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io;
+#[cfg(not(windows))]
+use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -282,7 +284,7 @@ fn roll_back(installation: &Installation, install_directory: &Path, locale: Loca
 
 #[cfg(windows)]
 fn roll_back(installation: &Installation, install_directory: &Path, _: Locale) -> io::Result<ExitCode> {
-    installer(installation, install_directory, &[("OPENDB_ROLLBACK", "1")])
+    own_installer(installation, install_directory, &[("OPENDB_ROLLBACK", "1")])
 }
 
 /// Point a link at another folder at once: a command started meanwhile finds either the old version or the new one.
@@ -378,7 +380,7 @@ fn uninstall(
 
     let flag = |set: bool| if set { "1" } else { "0" };
 
-    installer(
+    own_installer(
         installation,
         install_directory,
         &[
@@ -391,7 +393,7 @@ fn uninstall(
 
 /// Run the `install.ps1` of this version, which knows the junctions and the `PATH` of Windows.
 #[cfg(windows)]
-fn installer(
+fn own_installer(
     installation: &Installation,
     install_directory: &Path,
     variables: &[(&str, &str)],
