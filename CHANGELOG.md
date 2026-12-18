@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0-beta.2](https://github.com/audmbag/opendb/compare/v0.2.0-beta.1...v0.2.0-beta.2) (2026-12-18)
+
+
+### Features
+
+* desktop app, and `opendb desktop` to open or install it ([fd1b24d](https://github.com/audmbag/opendb/commit/fd1b24dfe5f6238cbbba25d5bfff5f72eac7f380))
+* **desktop:** draw the bar of the window in the app ([6b7e234](https://github.com/audmbag/opendb/commit/6b7e234cf4fc6220a12c9ee28ed7bd2a7040adcb))
+* **desktop:** keep the browser menu of a right click to fields and selected text ([b37faa7](https://github.com/audmbag/opendb/commit/b37faa78792fc59ea84be2dc6e4d44bf0d409f18))
+* **desktop:** native dialogs, show exports in their folder, zoom and remembered window size ([c145b11](https://github.com/audmbag/opendb/commit/c145b119ee1587d76c8a75cdc84cd917aa23339b))
+* rename, archive and delete a conversation from its header ([a1284ae](https://github.com/audmbag/opendb/commit/a1284ae6e21867c41417477fd64a46325013b32d))
+
+
+### Bug Fixes
+
+* show the error page of opendb when Inertia could not render it ([cc7d101](https://github.com/audmbag/opendb/commit/cc7d1014d50cba453d407b2dc2fc9125b585fd91))
+
 ## [0.2.0-beta.1](https://github.com/audmbag/opendb/compare/v0.1.0-beta.9...v0.2.0-beta.1) (2026-12-16)
 
 
