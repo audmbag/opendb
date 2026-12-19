@@ -10,7 +10,7 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use super::{Installation, desktop};
+use super::{Installation, desktop, outside_appimage};
 use crate::lang::Locale;
 
 const RELEASES: &str = "https://github.com/audmbag/opendb/releases";
@@ -221,7 +221,7 @@ fn installer(install_directory: &Path, version: Option<&str>) -> Command {
     let script = r#"script=$(curl -fsSL "$1" 2> /dev/null || wget -qO- "$1") || { echo "$1" >&2; exit 1; }
 printf '%s\n' "$script" | OPENDB_INSTALL_DIR="$2" sh"#;
     let mut command = Command::new("sh");
-    command
+    outside_appimage(&mut command)
         .args(["-c", script, "sh"])
         .arg(installer_url(version, "install.sh"))
         .arg(install_directory);

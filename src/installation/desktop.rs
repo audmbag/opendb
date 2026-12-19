@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use super::maintenance::releases;
+use super::outside_appimage;
 use crate::lang::Locale;
 
 /// The name of the app, as its installers give it to the app and its folder.
@@ -89,7 +90,9 @@ fn start(app: &Path, locale: Locale) -> io::Result<ExitCode> {
         command.arg(app);
         command
     } else {
-        Command::new(app)
+        let mut command = Command::new(app);
+        outside_appimage(&mut command);
+        command
     };
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
 
@@ -105,7 +108,10 @@ fn start(app: &Path, locale: Locale) -> io::Result<ExitCode> {
 #[cfg(not(windows))]
 fn download(url: &str, file: &Path) -> io::Result<()> {
     let script = r#"curl -fL --progress-bar -o "$2" "$1" || wget -q --show-progress -O "$2" "$1""#;
-    let status = Command::new("sh").args(["-c", script, "sh", url]).arg(file).status()?;
+    let status = outside_appimage(&mut Command::new("sh"))
+        .args(["-c", script, "sh", url])
+        .arg(file)
+        .status()?;
 
     if status.success() {
         Ok(())

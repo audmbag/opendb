@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use app::installation::outside_appimage;
 use app::lang::Locale;
 use tauri::ipc::CapabilityBuilder;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
@@ -194,9 +196,18 @@ fn is_inside_the_app(url: &Url) -> bool {
         || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
 }
 
-/// Open a link to another site in the browser, and a link to write an email in the mail app.
+/// Open a link to another site in the browser, and a link to write an email in the mail app. From the AppImage, the
+/// browser must not inherit the libraries of the app.
 fn open_outside(url: &Url) {
-    if matches!(url.scheme(), "http" | "https" | "mailto") {
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return;
+    }
+
+    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() {
+        if let Ok(mut opener) = outside_appimage(Command::new("xdg-open").arg(url.as_str())).spawn() {
+            std::thread::spawn(move || opener.wait());
+        }
+    } else {
         let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
     }
 }

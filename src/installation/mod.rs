@@ -3,7 +3,7 @@
 //! it, and keeps its data in `~/.opendb` under names of its own: the database of the PHP version, which may lie in the
 //! same folder, stays as it is.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -318,6 +318,52 @@ fn restrict(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Give a program of the system the environment it would have outside the AppImage of the desktop app. The launcher of
+/// the AppImage puts the folders of the app first, its libraries among them: with those, `curl` or `gio` load libraries
+/// older than their own and fail.
+pub fn outside_appimage(command: &mut Command) -> &mut Command {
+    let Some(appdir) = std::env::var_os("APPIMAGE").and(std::env::var_os("APPDIR")) else {
+        return command;
+    };
+
+    for (name, value) in without_folders_of(Path::new(&appdir), std::env::vars_os()) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+
+    command
+}
+
+/// The variables that name folders inside `appdir`, without those folders: `None` when no other is left.
+fn without_folders_of(
+    appdir: &Path,
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, Option<OsString>)> {
+    variables
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let paths: Vec<PathBuf> = std::env::split_paths(&value).collect();
+            if !paths.iter().any(|path| path.starts_with(appdir)) {
+                return None;
+            }
+
+            let kept: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|path| !path.as_os_str().is_empty() && !path.starts_with(appdir))
+                .collect();
+            let value = if kept.is_empty() {
+                None
+            } else {
+                std::env::join_paths(kept).ok()
+            };
+
+            Some((name, value))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +463,33 @@ mod tests {
         for command in ["migrate:fresh", "key:generate", "db:seed", "route:list"] {
             assert!(!is_command_of_opendb(command), "{command}");
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_programs_of_the_system_leave_the_folders_of_the_appimage_behind() {
+        let variable = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let changed = without_folders_of(
+            Path::new("/tmp/.mount_opendb"),
+            [
+                variable("PATH", "/tmp/.mount_opendb/usr/bin/:/usr/local/bin:/usr/bin"),
+                variable(
+                    "LD_LIBRARY_PATH",
+                    "/tmp/.mount_opendb/usr/lib/:/tmp/.mount_opendb//usr/lib/x86_64-linux-gnu/",
+                ),
+                variable("PYTHONPATH", "/tmp/.mount_opendb/usr/share/pyshared/:"),
+                variable("GTK_THEME", "Adwaita:dark"),
+                variable("HOME", "/home/someone"),
+            ],
+        );
+
+        assert_eq!(
+            changed,
+            [
+                (OsString::from("PATH"), Some(OsString::from("/usr/local/bin:/usr/bin"))),
+                (OsString::from("LD_LIBRARY_PATH"), None),
+                (OsString::from("PYTHONPATH"), None),
+            ]
+        );
     }
 }

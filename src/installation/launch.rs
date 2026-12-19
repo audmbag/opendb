@@ -6,7 +6,10 @@ use std::net::TcpListener;
 use std::process::{Command, ExitCode};
 
 use super::maintenance::{self, Maintenance};
-use super::{Alignment, DEFAULT_PORT, Installation, MIGRATING, host_argument, is_command_of_opendb, port_argument};
+use super::{
+    Alignment, DEFAULT_PORT, Installation, MIGRATING, host_argument, is_command_of_opendb, outside_appimage,
+    port_argument,
+};
 use crate::lang::Locale;
 
 /// The variable that makes `opendb serve` stop when its standard input closes: the desktop app starts its server so,
@@ -219,7 +222,7 @@ fn move_to(installation: &Installation, version: &str, arguments: &[String], loc
         .and_then(|executable| executable.file_name().map(ToOwned::to_owned))
         .unwrap_or_else(|| "opendb".into());
 
-    match Command::new(install_directory.join("current").join(name))
+    match outside_appimage(&mut Command::new(install_directory.join("current").join(name)))
         .args(arguments)
         .env(MOVED_TO, version)
         .status()
