@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0-beta.5](https://github.com/audmbag/opendb/compare/v0.2.0-beta.4...v0.2.0-beta.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **desktop:** run the programs of the system without the libraries of the AppImage ([c8aa13e](https://github.com/audmbag/opendb/commit/c8aa13e9bba975032a90435d088b255d0c5c35c0))
+* **windows:** leave unused the import that only the installer of Unix needs ([d66de69](https://github.com/audmbag/opendb/commit/d66de69cb91332ba3f52c0b280f340dba8786bb4))
+
 ## [0.2.0-beta.4](https://github.com/audmbag/opendb/compare/v0.2.0-beta.3...v0.2.0-beta.4) (2026-12-18)
 
 
