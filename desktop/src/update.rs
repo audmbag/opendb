@@ -13,6 +13,9 @@ use crate::server::Server;
 
 struct Pending(Mutex<Option<(Update, Vec<u8>)>>);
 
+/// The code the app ends with when, as an AppImage, it must start its new version itself: see [`start_again`].
+pub const START_AGAIN: i32 = i32::MAX - 1;
+
 /// Download the latest version in the background, when there is one, unless a rollback pinned the version of the
 /// computer.
 pub fn prepare(app: &AppHandle, installation: Option<&Installation>) {
@@ -67,6 +70,7 @@ pub fn move_to(app: &AppHandle, window: WebviewWindow, version: String) {
         crate::window::show_status(&window, &locale.message("desktop.moving", &[("version", &version)]));
 
         match tauri::async_runtime::block_on(install_version(&app, &version)) {
+            Ok(()) if std::env::var_os("APPIMAGE").is_some() => app.exit(START_AGAIN),
             Ok(()) => app.restart(),
             Err(error) => crate::window::show_failure(
                 &window,
@@ -76,6 +80,34 @@ pub fn move_to(app: &AppHandle, window: WebviewWindow, version: String) {
         }
     });
 }
+
+/// Start the new version of an AppImage, once the app has ended. The restart of Tauri would hand it the folders and the
+/// descriptors of the old one, whose launcher then kept it mounted, with its deleted file, until the app ended.
+#[cfg(target_os = "linux")]
+pub fn start_again() {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    use app::installation::outside_appimage;
+
+    let Some(appimage) = std::env::var_os("APPIMAGE") else {
+        return;
+    };
+    let mut command = Command::new(appimage);
+
+    // SAFETY: close_range only asks the kernel to close the descriptors on exec, which is safe between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int);
+            Ok(())
+        });
+    }
+
+    let _ = outside_appimage(&mut command).spawn();
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn start_again() {}
 
 /// Install a given version of the app, older or newer, from the files its release lists for the updates. On Windows,
 /// the installer ends the app and opens the new version.

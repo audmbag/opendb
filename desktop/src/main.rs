@@ -102,6 +102,12 @@ fn main() -> ExitCode {
         }
     });
 
+    if code == update::START_AGAIN {
+        update::start_again();
+
+        return ExitCode::SUCCESS;
+    }
+
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
