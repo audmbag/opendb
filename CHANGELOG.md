@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0-beta.6](https://github.com/audmbag/opendb/compare/v0.2.0-beta.5...v0.2.0-beta.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **desktop:** leave nothing of the old AppImage to the version it restarts on ([3654836](https://github.com/audmbag/opendb/commit/365483637375df158aad320391b15c43ecefc557))
+
 ## [0.2.0-beta.5](https://github.com/audmbag/opendb/compare/v0.2.0-beta.4...v0.2.0-beta.5) (2026-12-19)
 
 
