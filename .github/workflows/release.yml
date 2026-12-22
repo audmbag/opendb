@@ -60,14 +60,16 @@ jobs:
                     exit 1
                   fi
 
+            - uses: oven-sh/setup-bun@v2
+
+            # Vite+, TypeScript and Tauri run on Node, even when Bun starts them.
             - uses: actions/setup-node@v7
               with:
                   node-version: 24
-                  cache: npm
 
-            - run: npm ci
+            - run: bun install --frozen-lockfile
 
-            - run: npm run build
+            - run: bun run build
 
             - uses: actions/upload-artifact@v7
               with:
@@ -328,12 +330,14 @@ jobs:
               with:
                   key: desktop-${{ matrix.platform }}
 
+            - uses: oven-sh/setup-bun@v2
+
+            # Vite+, TypeScript and Tauri run on Node, even when Bun starts them.
             - uses: actions/setup-node@v7
               with:
                   node-version: 24
-                  cache: npm
 
-            - run: npm ci
+            - run: bun install --frozen-lockfile
 
             - uses: actions/download-artifact@v8
               with:
@@ -342,7 +346,7 @@ jobs:
 
             - name: Build the app
               shell: bash
-              run: npm run desktop:build -- --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+              run: bun run desktop:build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
             # The files take the names the release and `opendb desktop` give them, the same for every version.
             - name: Collect the files

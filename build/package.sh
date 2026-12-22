@@ -3,7 +3,7 @@
 #
 #   build/package.sh <binary> <os>-<arch>      such as target/x86_64-unknown-linux-gnu/dist/opendb linux-x86_64
 #
-# The archive holds the binary, VERSION, LICENSE, public/ with the assets of `npm run build`, and resources/views/,
+# The archive holds the binary, VERSION, LICENSE, public/ with the assets of `bun run build`, and resources/views/,
 # which the binary reads beside itself. The zip of Windows also holds install.ps1, which `opendb self-update
 # --rollback` and `opendb uninstall` run. It is written in build/dist, with the version of Cargo.toml, or OPENDB_VERSION.
 set -eu
@@ -18,7 +18,7 @@ version=${OPENDB_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.to
 dist="$root/build/dist"
 
 [ -f "$binary" ] || fail "$binary does not exist."
-[ -f "$root/public/build/manifest.json" ] || fail "the assets are missing: run npm run build first."
+[ -f "$root/public/build/manifest.json" ] || fail "the assets are missing: run bun run build first."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM

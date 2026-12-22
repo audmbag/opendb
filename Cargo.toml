@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 
-# The desktop app is built apart, with `npm run desktop:build`: `cargo build` and `cargo test` stay on opendb.
+# The desktop app is built apart, with `bun run desktop:build`: `cargo build` and `cargo test` stay on opendb.
 [workspace]
 members = [".", "desktop"]
 default-members = ["."]
