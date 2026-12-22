@@ -35,14 +35,14 @@ asked). Add an AI provider in **Settings → AI agent**, create a project and as
 
 ## Development
 
-You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org). OpenDB is built with
+You need [Rust](https://rustup.rs) and [Bun](https://bun.com). OpenDB is built with
 [Laravel for Rust](https://laravel.com/rust/docs), Inertia and React.
 
 ```sh
 git clone https://github.com/audmbag/opendb.git && cd opendb
-npm install
+bun install
 cp .env.example .env && cargo run -- key:generate && cargo run -- migrate
-npm run dev
+bun run dev
 ```
 
 Tests: `cargo test`. The tests of MySQL, MariaDB and PostgreSQL are ignored unless you run them with
