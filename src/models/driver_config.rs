@@ -176,6 +176,9 @@ pub struct TableInfo {
 /// How long the database has to answer, so that an unreachable host fails quickly.
 const CONNECTION_TIMEOUT: i64 = 5;
 
+/// How long a server of this machine has to answer at 127.0.0.1 before `localhost` is left to the system.
+const LOCAL_ANSWER: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// The connection to a project's database, as typed in its form or read from its saved configuration.
 #[derive(Clone, Debug)]
 pub struct ConnectionSettings {
@@ -236,14 +239,13 @@ impl ConnectionSettings {
     }
 
     /// Typed options rather than a URL, so that a password with `@` or `/` needs no escaping. A SQLite file is never
-    /// created by a test. Through an SSH tunnel, the database is reached at the tunnel's local port, `forwarded`.
-    pub fn connection_config(&self, forwarded: Option<u16>) -> ConnectionConfig {
-        let target = self.through(forwarded);
-        let config = match target.driver {
-            Driver::Sqlite => ConnectionConfig::sqlite(target.sqlite_options()),
-            Driver::Pgsql => ConnectionConfig::postgres(target.postgres_options()),
-            Driver::Mysql => ConnectionConfig::mysql(target.mysql_options()),
-            Driver::Mariadb => ConnectionConfig::mariadb(target.mysql_options()),
+    /// created by a test.
+    fn connection_config(&self) -> ConnectionConfig {
+        let config = match self.driver {
+            Driver::Sqlite => ConnectionConfig::sqlite(self.sqlite_options()),
+            Driver::Pgsql => ConnectionConfig::postgres(self.postgres_options()),
+            Driver::Mysql => ConnectionConfig::mysql(self.mysql_options()),
+            Driver::Mariadb => ConnectionConfig::mariadb(self.mysql_options()),
         };
 
         config.acquire_timeout(CONNECTION_TIMEOUT.seconds())
@@ -258,6 +260,41 @@ impl ConnectionSettings {
                 ..self.clone()
             },
             None => self.clone(),
+        }
+    }
+
+    /// The same settings, reaching the database where it answers: at the local port of its SSH tunnel when it has one,
+    /// opened if need be, or at the address of this machine.
+    pub async fn reached(&self, tunnels: &Tunnels) -> Result<Self, ConnectionError> {
+        let target = self.through(self.forward(tunnels).await?);
+
+        if cfg!(windows) && target.driver != Driver::Sqlite {
+            Ok(target.at_local_address().await)
+        } else {
+            Ok(target)
+        }
+    }
+
+    /// `localhost` as 127.0.0.1, when the server answers there. Windows tries ::1 first, and takes two seconds to give
+    /// up on it for a server that does not listen to it, at each connection.
+    async fn at_local_address(self) -> Self {
+        const LOCAL: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;
+
+        let is_local = self
+            .host
+            .as_deref()
+            .is_some_and(|host| host.trim().eq_ignore_ascii_case("localhost"));
+        let port = self.port().unwrap_or(self.default_port());
+
+        if is_local
+            && let Ok(Ok(_)) = tokio::time::timeout(LOCAL_ANSWER, tokio::net::TcpStream::connect((LOCAL, port))).await
+        {
+            Self {
+                host: Some(LOCAL.to_string()),
+                ..self
+            }
+        } else {
+            self
         }
     }
 
@@ -360,8 +397,7 @@ impl ConnectionSettings {
         database: &DatabaseManager,
         tunnels: &Tunnels,
     ) -> Result<AnyConnection, ConnectionError> {
-        let forwarded = self.forward(tunnels).await?;
-        let target = self.through(forwarded);
+        let target = self.reached(tunnels).await?;
 
         // The connections of the pool take the TLS the server was found to work with.
         if matches!(target.driver, Driver::Mysql | Driver::Mariadb) && !target.knows_tls() {
@@ -377,7 +413,7 @@ impl ConnectionSettings {
         }
 
         database
-            .connect(self.connection_config(forwarded))
+            .connect(target.connection_config())
             .map_err(|error| ConnectionError::Failed(root_cause(&error)))
     }
 

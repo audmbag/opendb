@@ -51,6 +51,58 @@ pub(super) fn is_installed() -> bool {
     find().is_some()
 }
 
+/// The identifier of the app, which names the folders its window keeps its state in.
+const IDENTIFIER: &str = "tools.opendb.desktop";
+
+/// Remove what the window of the app leaves behind once the app is uninstalled, the cookies of its pages among it, and
+/// give the folders removed. While the app is installed, they are its own.
+pub(super) fn forget() -> Vec<PathBuf> {
+    if is_installed() {
+        return Vec::new();
+    }
+
+    #[cfg(windows)]
+    let _ = Command::new("reg")
+        .args(["delete", r"HKCU\Software\opendb\opendb Desktop", "/f"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    state_folders()
+        .into_iter()
+        .map(|folder| folder.join(IDENTIFIER))
+        .filter(|folder| folder.is_dir() && std::fs::remove_dir_all(folder).is_ok())
+        .collect()
+}
+
+/// The folders where the system has the apps keep their state.
+fn state_folders() -> Vec<PathBuf> {
+    let variable = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = |folder: &str| std::env::home_dir().map(|home| home.join(folder));
+
+    let folders = if cfg!(windows) {
+        vec![variable("LOCALAPPDATA"), variable("APPDATA")]
+    } else if cfg!(target_os = "macos") {
+        vec![
+            home("Library/Application Support"),
+            home("Library/Caches"),
+            home("Library/WebKit"),
+        ]
+    } else {
+        vec![
+            variable("XDG_DATA_HOME").or_else(|| home(".local/share")),
+            variable("XDG_CONFIG_HOME").or_else(|| home(".config")),
+            variable("XDG_CACHE_HOME").or_else(|| home(".cache")),
+        ]
+    };
+
+    folders.into_iter().flatten().collect()
+}
+
 /// The app, where its installers and `opendb desktop` put it.
 fn find() -> Option<PathBuf> {
     candidates().into_iter().find(|path| path.exists())
@@ -98,10 +150,32 @@ fn start(app: &Path, locale: Locale) -> io::Result<ExitCode> {
 
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    keep_output_to_itself();
 
     command.spawn()?;
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// Keep the output of this command from the programs it starts from now on. Windows hands them every handle that may be
+/// inherited, even when they are given none as their output: a script reading the output of `opendb desktop` would wait
+/// for the app to close.
+#[cfg(windows)]
+fn keep_output_to_itself() {
+    use std::os::windows::io::{AsRawHandle as _, RawHandle};
+
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(object: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+
+    for handle in [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+        // SAFETY: the handles of the output belong to this process until it ends, and only their inheritance changes.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 /// Download a file, showing its progress, with the tools the installers use.

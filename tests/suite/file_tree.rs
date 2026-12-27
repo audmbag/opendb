@@ -115,6 +115,27 @@ async fn the_explorer_never_leaves_the_home_folder(app: Application) -> laravel:
     Ok(())
 }
 
+#[cfg(unix)]
+#[laravel::test(app = explorer)]
+async fn a_folder_that_may_not_be_read_says_so(app: Application) -> laravel::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let user = User::factory().create().await?;
+    let closed = home().join("projet2");
+
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
+
+    app.get(format!("/helpers/file-tree?path={}", path("projet2")))
+        .acting_as(&user)
+        .await
+        .assert_forbidden()
+        .assert_see("files.errors.access_denied");
+
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755))?;
+
+    Ok(())
+}
+
 #[laravel::test(app = explorer)]
 async fn hidden_entries_are_shown_on_demand(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;

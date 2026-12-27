@@ -63,6 +63,52 @@
         [IO.File]::WriteAllText((Join-Path $binDir 'opendb.cmd'), $shim, [Text.Encoding]::ASCII)
     }
 
+    function Get-Sha256([string] $path) {
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            return [BitConverter]::ToString($sha256.ComputeHash($stream))
+        } finally {
+            $stream.Dispose()
+        }
+    }
+
+    # Puts the files of a version in the folder it already has, only those missing or different, and gives their count.
+    # The opendb that runs "opendb self-update" lives there, and Windows refuses to remove a running program: removing
+    # the folder first left nothing else of it. A file that is replaced moves aside, which Windows allows, and goes with
+    # the next update when it still runs.
+    function Update-Version([string] $source, [string] $target) {
+        $aside = Join-Path $versionsDir ".replaced-$PID"
+        $replaced = 0
+        foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force) {
+            $name = $file.FullName.Substring($source.Length).TrimStart('\')
+            $path = Join-Path $target $name
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                if ((Get-Item -LiteralPath $path -Force).Length -eq $file.Length -and (Get-Sha256 $path) -eq (Get-Sha256 $file.FullName)) { continue }
+                New-Item -ItemType Directory -Force -Path $aside | Out-Null
+                Move-Item -LiteralPath $path -Destination (Join-Path $aside $replaced)
+            }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+            Move-Item -LiteralPath $file.FullName -Destination $path
+            $replaced++
+        }
+        return $replaced
+    }
+
+    # The PATH of the user as the registry keeps it, its %...% variables as they are written.
+    function Get-UserPath {
+        return [string] (Get-Item -LiteralPath 'registry::HKEY_CURRENT_USER\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    }
+
+    # [Environment]::SetEnvironmentVariable would write the PATH as a plain text, whose %...% variables Windows no longer
+    # reads. It is only called for a variable set then removed, which tells the open programs that the PATH changed.
+    function Set-UserPath([string] $path) {
+        Set-ItemProperty -LiteralPath 'registry::HKEY_CURRENT_USER\Environment' -Name Path -Value $path -Type ExpandString
+        $signal = "opendb-$PID"
+        [Environment]::SetEnvironmentVariable($signal, '1', 'User')
+        [Environment]::SetEnvironmentVariable($signal, [NullString]::Value, 'User')
+    }
+
     function Install-Opendb([bool] $Rollback) {
         if ($Rollback) {
             $back = Get-JunctionTarget $previous
@@ -119,12 +165,15 @@
 
             New-Item -ItemType Directory -Force -Path $versionsDir, $binDir | Out-Null
             $now = Get-JunctionTarget $current
-            # The same version again replaces its files, which repairs it: the previous version stays the previous one.
-            $reinstall = $now -and ((Resolve-Path -LiteralPath $now).Path -eq $target)
-            if ($reinstall) { Say "R\u00e9installation d'opendb {0}..." $version }
+            # The same version again repairs it: the previous version stays the previous one.
+            $reinstall = $now -and ($now.TrimEnd('\') -eq $target)
+            $replaced = $null
 
-            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
-            Move-Item -LiteralPath $unpacked -Destination $target
+            if (Test-Path -LiteralPath $target) {
+                $replaced = Update-Version $unpacked $target
+            } else {
+                Move-Item -LiteralPath $unpacked -Destination $target
+            }
 
             Set-Junction $current $target
             if ($now -and -not $reinstall -and (Test-Path -LiteralPath $now)) { Set-Junction $previous $now }
@@ -136,14 +185,20 @@
                 Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
             }
 
-            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $userPath = Get-UserPath
             if (-not (($userPath -split ';') -contains $binDir)) {
-                [Environment]::SetEnvironmentVariable('Path', (@($binDir, $userPath) | Where-Object { $_ }) -join ';', 'User')
+                Set-UserPath ((@($binDir, $userPath) | Where-Object { $_ }) -join ';')
                 $env:Path = "$binDir;$env:Path"
                 Say "{0} est ajout\u00e9 \u00e0 votre PATH : ouvrez un nouveau terminal pour l'utiliser." $binDir
             }
 
-            Say "opendb {0} est install\u00e9 dans {1}." $version $target
+            if ($reinstall -and $replaced -eq 0) {
+                Say "opendb {0} est d\u00e9j\u00e0 \u00e0 jour, dans {1}." $version $target
+            } elseif ($reinstall) {
+                Say "opendb {0} est r\u00e9par\u00e9 dans {1} ({2} fichiers remis en place)." $version $target $replaced
+            } else {
+                Say "opendb {0} est install\u00e9 dans {1}." $version $target
+            }
             Say "Lancez \u00ab opendb serve \u00bb pour ouvrir l'interface web, ou \u00ab opendb \u00bb pour lister ses commandes."
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -208,10 +263,9 @@
             Invoke-Expression $removal
         }
 
-        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $entries = @(($userPath -split ';') | Where-Object { $_ })
+        $entries = @(((Get-UserPath) -split ';') | Where-Object { $_ })
         $kept = @($entries | Where-Object { $_.TrimEnd('\') -ne $binDir.TrimEnd('\') })
-        if ($kept.Count -ne $entries.Count) { [Environment]::SetEnvironmentVariable('Path', $kept -join ';', 'User') }
+        if ($kept.Count -ne $entries.Count) { Set-UserPath ($kept -join ';') }
 
         if ($Purge -and (Test-Path -LiteralPath $dataDir)) { Remove-Item -LiteralPath $dataDir -Recurse -Force }
 

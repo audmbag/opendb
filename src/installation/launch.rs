@@ -109,14 +109,9 @@ pub fn launch(arguments: &[String], installation: Option<Installation>) -> ExitC
 /// The port `opendb serve` listens on: the one asked for, which must be free, or else 8000, or the next free one after
 /// it, as `php artisan serve` does.
 fn serve_port(arguments: &[String], locale: Locale) -> Result<u16, ExitCode> {
-    let host = host_argument(arguments)
-        .or_else(|| std::env::var("SERVER_HOST").ok())
-        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let host = host_argument(arguments).unwrap_or_else(|| "127.0.0.1".to_owned());
     let is_free = |port: u16| TcpListener::bind((host.as_str(), port)).is_ok();
-    let asked = std::env::var("SERVER_PORT")
-        .ok()
-        .or_else(|| port_argument(arguments))
-        .and_then(|port| port.parse::<u16>().ok());
+    let asked = port_argument(arguments).and_then(|port| port.parse::<u16>().ok());
 
     if let Some(port) = asked {
         if is_free(port) {

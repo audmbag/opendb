@@ -27,7 +27,7 @@ pub enum Database {
 impl Database {
     /// Reach the database, through its SSH tunnel when it has one. `create` makes a SQLite file that doesn't exist.
     pub async fn open(settings: &ConnectionSettings, tunnels: &Tunnels, create: bool) -> Result<Self, ConnectionError> {
-        let settings = settings.through(settings.forward(tunnels).await?);
+        let settings = settings.reached(tunnels).await?;
 
         let database = tokio::time::timeout(CONNECT_TIMEOUT, async {
             Ok::<_, sqlx::Error>(match settings.driver {
@@ -319,7 +319,7 @@ enum Server {
 
 impl Server {
     async fn open(settings: &ConnectionSettings, tunnels: &Tunnels) -> Result<Self, ConnectionError> {
-        let settings = settings.through(settings.forward(tunnels).await?);
+        let settings = settings.reached(tunnels).await?;
 
         tokio::time::timeout(CONNECT_TIMEOUT, async {
             Ok::<_, sqlx::Error>(match settings.driver {

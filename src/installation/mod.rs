@@ -148,15 +148,15 @@ impl Installation {
         Ok(key.trim().to_owned())
     }
 
-    /// Configure the application for this installation: no `.env`, and for each variable the process doesn't set,
-    /// the value of an installed opendb. `port` is the one `opendb serve` found free, when it chose it.
+    /// Configure the application for this installation: no `.env`, the values of an installed opendb, and the variables
+    /// of the process that are its own. `port` is the one `opendb serve` found free, when it chose it.
     pub fn configure(&self, builder: ApplicationBuilder, key: &str, port: Option<u16>) -> ApplicationBuilder {
-        let process: Vec<(String, String)> = std::env::vars().collect();
+        let process: Vec<(String, String)> = std::env::vars()
+            .filter(|(name, _)| is_variable_of_opendb(name))
+            .collect();
         let is_set = |name: &str| process.iter().any(|(variable, _)| variable == name);
         let arguments: Vec<String> = std::env::args().skip(1).collect();
-        let port = std::env::var("SERVER_PORT")
-            .ok()
-            .or_else(|| port_argument(&arguments))
+        let port = port_argument(&arguments)
             .or_else(|| port.map(|port| port.to_string()))
             .unwrap_or_else(|| DEFAULT_PORT.to_string());
         let url = format!("http://127.0.0.1:{port}");
@@ -191,25 +191,23 @@ impl Installation {
                 .collect(),
         );
 
-        let database = (!is_set("DATABASE_URL")).then(|| self.database());
+        let database = self.database();
         let logs = self.logs();
 
         builder.replace_env(env).with_config(move |config, _| {
             config.logging.path = logs;
 
-            if let Some(database) = database {
-                let options = SqliteConnectOptions::new()
-                    .filename(database)
-                    .create_if_missing(true)
-                    .journal_mode(SqliteJournalMode::Wal)
-                    .synchronous(SqliteSynchronous::Normal);
+            let options = SqliteConnectOptions::new()
+                .filename(database)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal);
 
-                config.database.default = CONNECTION.to_owned();
-                config
-                    .database
-                    .connections
-                    .insert(CONNECTION.to_owned(), ConnectionConfig::sqlite(options));
-            }
+            config.database.default = CONNECTION.to_owned();
+            config
+                .database
+                .connections
+                .insert(CONNECTION.to_owned(), ConnectionConfig::sqlite(options));
         })
     }
 
@@ -245,6 +243,14 @@ impl Installation {
     fn is_migrated(&self) -> bool {
         fs::read_to_string(self.migrated_file()).is_ok_and(|version| version.trim() == self.version)
     }
+}
+
+/// Whether an installed opendb reads the variable: one of its own, or the agent of SSH. A program started from a project
+/// of Laravel, such as an MCP client run by Bun, hands the `.env` of the project down: its `LOG_CHANNEL` would keep
+/// opendb from starting, and its `APP_KEY` or `DATABASE_URL` would have opendb use the key and the database of the
+/// project as its own.
+fn is_variable_of_opendb(name: &str) -> bool {
+    name.starts_with("OPENDB_") || name == "SSH_AUTH_SOCK"
 }
 
 /// Whether the user may run the command in an installed opendb: one of those `opendb app:help` lists. The commands of
@@ -445,6 +451,16 @@ mod tests {
             Some("0.0.0.0")
         );
         assert_eq!(host_argument(&arguments("serve --host=::1")).as_deref(), Some("::1"));
+    }
+
+    #[test]
+    fn an_installed_opendb_leaves_the_variables_of_a_project_aside() {
+        for name in ["OPENDB_HOME", "OPENDB_MCP_TOKEN", "SSH_AUTH_SOCK"] {
+            assert!(is_variable_of_opendb(name), "{name}");
+        }
+        for name in ["APP_KEY", "LOG_CHANNEL", "DATABASE_URL", "DB_CONNECTION", "SERVER_PORT"] {
+            assert!(!is_variable_of_opendb(name), "{name}");
+        }
     }
 
     #[test]

@@ -45,6 +45,10 @@ impl FileError {
         Self::new(422, "sql_editor.errors.invalid_name", Vec::new())
     }
 
+    pub fn reserved_name(name: &str) -> Self {
+        Self::new(422, "sql_editor.errors.reserved_name", vec![("name", name.to_owned())])
+    }
+
     pub fn already_exists(name: &str) -> Self {
         Self::new(422, "sql_editor.errors.exists", vec![("name", name.to_owned())])
     }
@@ -251,6 +255,10 @@ impl SqlFiles {
             return Err(FileError::invalid_name());
         }
 
+        if let Some(reserved) = reserved_segment(new_name) {
+            return Err(FileError::reserved_name(reserved));
+        }
+
         self.move_to(&path, name, new_name, false).await?;
 
         let sql = tokio::fs::read_to_string(self.path(new_name))
@@ -269,6 +277,10 @@ impl SqlFiles {
 
         if !is_valid_folder(new_name) {
             return Err(FileError::invalid_folder_name());
+        }
+
+        if let Some(reserved) = reserved_segment(new_name) {
+            return Err(FileError::reserved_name(reserved));
         }
 
         if new_name
@@ -423,6 +435,22 @@ pub fn is_valid_folder(name: &str) -> bool {
     segments.len() < MAX_DEPTH && segments.iter().all(|segment| FOLDER_PATTERN.is_match(segment))
 }
 
+/// The first segment of the path that names a device of Windows, whatever its extension: `con.sql` could not be opened
+/// there. It is refused on every system, as the folder of a project may be shared between them.
+fn reserved_segment(name: &str) -> Option<&str> {
+    name.split('/').find(|segment| {
+        let stem = segment.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+
+        match stem.as_str() {
+            "CON" | "PRN" | "AUX" | "NUL" => true,
+            stem => ["COM", "LPT"].iter().any(|device| {
+                stem.strip_prefix(device)
+                    .is_some_and(|port| matches!(port, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+            }),
+        }
+    })
+}
+
 /// The fingerprint of a content, which changes with it.
 fn version(sql: &str) -> String {
     Sha256::digest(sql.as_bytes())
@@ -501,6 +529,16 @@ mod tests {
         assert!(is_valid_folder("a/b-c"));
         assert!(!is_valid_folder("a//b"));
         assert!(!is_valid_folder(&["a"; MAX_DEPTH].join("/")));
+    }
+
+    #[test]
+    fn the_devices_of_windows_name_neither_a_file_nor_a_folder() {
+        for name in ["CON.sql", "nul.sql", "aux.txt.sql", "rapports/COM1.sql", "lpt9/x.sql"] {
+            assert!(reserved_segment(name).is_some(), "{name}");
+        }
+        for name in ["console.sql", "com.sql", "COM10.sql", "rapports/ventes.sql"] {
+            assert_eq!(reserved_segment(name), None, "{name}");
+        }
     }
 
     #[tokio::test]

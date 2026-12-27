@@ -36,6 +36,12 @@ const MAX_JUMPS: usize = 8;
 /// The key files `ssh` tries when the configuration names none, in its order.
 const DEFAULT_ID_FILES: [&str; 3] = ["id_rsa", "id_ecdsa", "id_ed25519"];
 
+/// What to do when Windows runs no SSH agent: its service is installed, but disabled.
+#[cfg(windows)]
+const NO_AGENT: &str = "SSH agent: neither the agent of OpenSSH nor Pageant is running. To start the one of OpenSSH, \
+run in PowerShell as an administrator: Set-Service ssh-agent -StartupType Automatic; Start-Service ssh-agent. Then add \
+your key with ssh-add.";
+
 /// How the tunnel signs in to the SSH server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "lowercase")]
@@ -579,10 +585,11 @@ impl Way<'_> {
     ) -> Result<AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>, TunnelError> {
         match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
             Ok(agent) => Ok(agent.dynamic()),
+            // Without Pageant either, its error only says that the pipe ended early.
             Err(_) => AgentClient::connect_pageant()
                 .await
                 .map(AgentClient::dynamic)
-                .map_err(|error| TunnelError::Failed(format!("SSH agent: {error}"))),
+                .map_err(|_| TunnelError::Failed(NO_AGENT.to_owned())),
         }
     }
 }

@@ -51,6 +51,13 @@ printf 'DATABASE_URL=sqlite://projet.sqlite?mode=rwc\nDB_CONNECTION=sqlite\n' > 
     || { echo "le .env du projet a été lu"; exit 1; }
 echo ok
 
+check "variables d'un projet ignorées"
+# An MCP client run by Bun hands the .env of the project down to opendb as variables.
+(cd "$home/projet" && LOG_CHANNEL=stack DB_CONNECTION=mysql DATABASE_URL='sqlite://projet.sqlite?mode=rwc' \
+    "$opendb" app:help > /dev/null) || { echo "opendb ne démarre pas"; exit 1; }
+[ ! -e "$home/projet/projet.sqlite" ] || { echo "la base du projet a été ouverte"; exit 1; }
+echo ok
+
 check "données dans ~/.opendb"
 [ -f "$home/.opendb/opendb.key" ] && [ "$(cat "$home/.opendb/opendb.migrated")" = "$version" ] \
     || { echo "clé ou migrations absentes"; exit 1; }

@@ -1,9 +1,11 @@
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 use laravel::config::Section;
 use laravel::http::Json;
 use laravel::prelude::*;
 use serde::Serialize;
+use serde_json::json;
 
 use crate::config::files::Files;
 
@@ -83,11 +85,21 @@ pub async fn index(files: Section<Files>, Query(query): Query<FileTreeQuery>) ->
         .filter(|reveal| !reveal.is_empty())
         .map(PathBuf::from);
 
+    let children = match explorer.children(&relative, reveal.as_deref()).await {
+        Ok(children) => children,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            let message = json!({ "key": "files.errors.access_denied", "params": { "path": path.to_string_lossy() } });
+
+            return Err(laravel::abort_with(403, message.to_string()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+
     Ok(Json(FileNode {
         id: path.to_string_lossy().into_owned(),
         name: name_of(&path),
         kind: NodeType::Folder,
-        children: Some(explorer.children(&relative, reveal.as_deref()).await?),
+        children: Some(children),
     }))
 }
 
@@ -122,7 +134,7 @@ impl Explorer {
 
     /// The folders first, then the files, each in natural order. The folders leading to `reveal` come with their
     /// entries; a revealed folder that cannot be read is left closed. An entry whose link leads nowhere is left out.
-    async fn children(&self, relative: &str, reveal: Option<&Path>) -> laravel::Result<Vec<FileNode>> {
+    async fn children(&self, relative: &str, reveal: Option<&Path>) -> io::Result<Vec<FileNode>> {
         let mut folders = Vec::new();
         let mut files = Vec::new();
         let mut entries = tokio::fs::read_dir(self.absolute(relative)).await?;
@@ -132,7 +144,7 @@ impl Explorer {
                 continue;
             };
 
-            if self.is_hidden(&name) {
+            if self.is_hidden(&name) || is_kept_by_system(&entry).await {
                 continue;
             }
 
@@ -190,6 +202,25 @@ impl Explorer {
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| self.extensions.contains(&extension.to_lowercase()))
     }
+}
+
+/// Whether Windows keeps the entry to itself, hidden and marked as its own: the junctions it leaves in the home folder
+/// for the programs of Windows XP, such as `Application Data`, which nobody may list.
+#[cfg(windows)]
+async fn is_kept_by_system(entry: &tokio::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+
+    const HIDDEN_AND_SYSTEM: u32 = 0x2 | 0x4;
+
+    entry
+        .metadata()
+        .await
+        .is_ok_and(|metadata| metadata.file_attributes() & HIDDEN_AND_SYSTEM == HIDDEN_AND_SYSTEM)
+}
+
+#[cfg(not(windows))]
+async fn is_kept_by_system(_: &tokio::fs::DirEntry) -> bool {
+    false
 }
 
 fn name_of(path: &Path) -> String {

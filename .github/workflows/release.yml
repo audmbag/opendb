@@ -240,6 +240,33 @@ jobs:
                   if ($status -ne 200) { throw "The login page answers $status." }
                   if (-not (Test-Path "$env:USERPROFILE\.opendb\opendb.sqlite")) { throw 'The database is not in the home folder.' }
 
+            # "opendb self-update" on the latest version: the installer runs while opendb.exe does.
+            - name: Install the same version again
+              shell: powershell
+              run: |
+                  $version = "$env:LOCALAPPDATA\opendb\versions\$($env:VERSION.TrimStart('v'))"
+                  $count = { @(Get-ChildItem -LiteralPath $version -Recurse -File).Count }
+                  $before = & $count
+                  if (-not (Get-Process opendb -ErrorAction SilentlyContinue)) { throw 'The server of the previous step should still run.' }
+                  $env:OPENDB_ARCHIVE = (Resolve-Path build\dist\opendb-windows-x86_64.zip).Path
+
+                  powershell -NoProfile -ExecutionPolicy Bypass -File build\install.ps1
+                  if ($LASTEXITCODE -ne 0) { throw "The second installation failed ($LASTEXITCODE)." }
+                  if ((& $count) -ne $before) { throw "$before files before, $(& $count) after." }
+
+                  # A damaged version is repaired, the program that runs included.
+                  Remove-Item -LiteralPath "$version\public\build\manifest.json"
+                  Rename-Item -LiteralPath "$version\opendb.exe" 'opendb.exe.damaged'
+                  Set-Content -LiteralPath "$version\opendb.exe" 'damaged'
+                  powershell -NoProfile -ExecutionPolicy Bypass -File build\install.ps1
+                  if ($LASTEXITCODE -ne 0) { throw "The repair failed ($LASTEXITCODE)." }
+                  if (-not (Test-Path "$version\public\build\manifest.json")) { throw 'The missing file is not back.' }
+                  & "$env:LOCALAPPDATA\opendb\bin\opendb.cmd" --version
+                  if ($LASTEXITCODE -ne 0) { throw 'The program is not repaired.' }
+
+                  $kind = (Get-Item 'registry::HKEY_CURRENT_USER\Environment').GetValueKind('Path')
+                  if ($kind -ne 'ExpandString') { throw "The PATH is now of the type $kind." }
+
             - name: Uninstall
               shell: powershell
               run: |

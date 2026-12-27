@@ -21,13 +21,37 @@ pub enum Locale {
 }
 
 impl Locale {
-    /// The language of the system, as the locale variables give it, English when it is not one of opendb.
+    /// The language of the system, as the locale variables give it, or else as Windows does, which has none. English
+    /// when it is not one of opendb.
     pub fn of_system() -> Self {
         ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
             .filter_map(|variable| std::env::var(variable).ok())
             .find(|value| !value.is_empty())
-            .map_or(Self::English, |value| Self::named(&value))
+            .map_or_else(Self::of_display, |value| Self::named(&value))
+    }
+
+    /// The language Windows shows its own windows in.
+    #[cfg(windows)]
+    fn of_display() -> Self {
+        /// French, whatever its country, in the low ten bits of a language identifier.
+        const FRENCH: u16 = 0x0c;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            safe fn GetUserDefaultUILanguage() -> u16;
+        }
+
+        if GetUserDefaultUILanguage() & 0x3ff == FRENCH {
+            Self::French
+        } else {
+            Self::English
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn of_display() -> Self {
+        Self::English
     }
 
     /// The language of a locale such as `fr_BE.UTF-8`.

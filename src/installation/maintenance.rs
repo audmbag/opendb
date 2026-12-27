@@ -88,7 +88,20 @@ impl Maintenance {
             }
             Self::Uninstall { purge, confirmed } => {
                 installed(installation, locale).and_then(|(installation, install_directory)| {
-                    uninstall(installation, install_directory, purge, confirmed, locale)
+                    let code = uninstall(installation, install_directory, purge, confirmed, locale)?;
+
+                    // The data stay when the person does not confirm.
+                    if purge && !installation.home.exists() {
+                        for folder in desktop::forget() {
+                            let folder = folder.display().to_string();
+                            println!(
+                                "{}",
+                                locale.message("console.installation.desktop_data_removed", &[("directory", &folder)])
+                            );
+                        }
+                    }
+
+                    Ok(code)
                 })
             }
             // The app installed is of the version of the computer, which this opendb may not be yet.
