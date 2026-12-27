@@ -760,7 +760,7 @@ export default function QueryConsole({
                         {t('tables.console.plan')}
                     </Button>
                 )}
-                <span className="hidden text-xs text-muted-foreground sm:inline">
+                <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:block">
                     <Kbd>Ctrl</Kbd> + <Kbd>{t('shortcuts.keys.enter')}</Kbd>, {t('tables.console.run_hint')}
                     <span className="hidden xl:inline">
                         {' · '}

@@ -647,6 +647,7 @@ export default function TablesIndex({ project, tables, table, structure, connect
                     projectId={project.id}
                     tables={tables}
                     table={dialog.table}
+                    openTable={activeTable}
                     onClose={() => setDialog(null)}
                     onImported={(names) => {
                         if (names === null) {

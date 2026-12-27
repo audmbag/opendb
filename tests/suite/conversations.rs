@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use app::models::{
     AiModel, Conversation, ConversationMessage, DriverConfig, MessagePart, MessageStatus, Project, Role, ToolPart,
     ToolState, User,
@@ -243,6 +245,47 @@ async fn a_failure_of_the_provider_is_explained_and_its_answer_not_saved(app: Ap
     let messages = conversation.messages().await?;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].role, Role::User);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_answer_stopped_in_its_first_words_keeps_them(app: Application) -> laravel::Result<()> {
+    let fake = FakeModel::start(Script {
+        text: vec!["Il était ", "une fois"],
+        unfinished: true,
+        ..Script::default()
+    })
+    .await;
+    fake.provider().await?;
+    let user = User::factory().root().create().await?;
+    let (_, conversation) = conversation_of(&user).await?;
+
+    let answer = async {
+        app.post(format!("/conversations/{}/chat", conversation.id))
+            .acting_as(&user)
+            .json(json!({ "messages": [user_message("Raconte.")], "provider": "fake", "model": MODEL }))
+            .await
+            .assert_ok()
+            .assert_see("une fois");
+    };
+    let stop = async {
+        while fake.streamed_requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        app.post(format!("/conversations/{}/cancel", conversation.id))
+            .acting_as(&user)
+            .await
+            .assert_no_content();
+    };
+    tokio::join!(answer, stop);
+
+    let messages = conversation.messages().await?;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].status, MessageStatus::Cancelled);
+    assert_eq!(messages[1].text(), "Il était une fois");
 
     Ok(())
 }

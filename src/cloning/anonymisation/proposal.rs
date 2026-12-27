@@ -74,7 +74,7 @@ pub fn propose(schema: &DatabaseSchema) -> Proposal {
             let info = ColumnInfo::of(schema, table, column);
             let options = info.strategies();
             let can_fake = options.contains(&Strategy::Fake);
-            let detected = matchers::detect(&column.name);
+            let detected = matchers::detect(&table.name, &column.name);
             let reference = remapping::reference(schema, &table.name, &column.name);
             let suggested = detected.map(|matcher| fitting(&matcher.transformation, &info));
             let catalog = match can_fake {

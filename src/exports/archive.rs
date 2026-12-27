@@ -108,10 +108,41 @@ fn tar<W: Write>(files: &[PathBuf], writer: W) -> io::Result<W> {
     let mut archive = tar::Builder::new(writer);
 
     for file in files {
-        archive.append_path_with_name(file, name_of(file))?;
+        let name = name_of(file);
+
+        if !name.is_ascii() {
+            append_utf8_name(&mut archive, &name)?;
+        }
+
+        archive.append_path_with_name(file, name)?;
     }
 
     archive.into_inner()
+}
+
+/// Name the next file of the archive in a PAX header, which is read as UTF-8 everywhere. The `tar` of Windows reads the
+/// name of the file itself in the code page of the system.
+fn append_utf8_name<W: Write>(archive: &mut tar::Builder<W>, name: &str) -> io::Result<()> {
+    let record = pax_record("path", name);
+    let mut header = tar::Header::new_ustar();
+
+    header.set_entry_type(tar::EntryType::XHeader);
+    header.set_mode(0o644);
+    header.set_size(record.len() as u64);
+
+    archive.append_data(&mut header, "PaxHeaders/name", record.as_bytes())
+}
+
+/// A record of a PAX header, which starts with its own length, the digits of the length included.
+fn pax_record(key: &str, value: &str) -> String {
+    let rest = format!(" {key}={value}\n");
+    let mut length = rest.len();
+
+    while length != rest.len() + length.to_string().len() {
+        length = rest.len() + length.to_string().len();
+    }
+
+    format!("{length}{rest}")
 }
 
 fn gzip(file: &Path, path: &Path) -> io::Result<()> {
@@ -124,6 +155,47 @@ fn gzip(file: &Path, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_archive_tells_that_its_names_are_in_utf8() {
+        let folder = std::env::temp_dir().join(format!("opendb-tar-{}", laravel::str::ulid()));
+        let file = folder.join("boutique_été.sql");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&file, "select 1").unwrap();
+
+        let archive = tar(&[file], Vec::new()).unwrap();
+        let mut archive = tar::Archive::new(archive.as_slice());
+        let mut entries = archive.entries().unwrap();
+        let mut entry = entries.next().unwrap().unwrap();
+        let extensions: Vec<(String, String)> = entry
+            .pax_extensions()
+            .unwrap()
+            .unwrap()
+            .map(|extension| extension.unwrap())
+            .map(|extension| {
+                (
+                    extension.key().unwrap().to_owned(),
+                    extension.value().unwrap().to_owned(),
+                )
+            })
+            .collect();
+
+        assert_eq!(extensions, [("path".to_owned(), "boutique_été.sql".to_owned())]);
+        assert_eq!(entry.path().unwrap().to_str(), Some("boutique_été.sql"));
+        assert!(entries.next().is_none());
+
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_length_of_a_pax_record_counts_its_own_digits() {
+        assert_eq!(pax_record("path", "a"), "9 path=a\n");
+        for name in ["a".repeat(90), "a".repeat(91)] {
+            let record = pax_record("path", &name);
+
+            assert!(record.starts_with(&format!("{} ", record.len())), "{record}");
+        }
+    }
 
     #[test]
     fn the_extension_follows_the_compression_and_the_files() {

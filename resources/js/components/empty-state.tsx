@@ -29,7 +29,7 @@ export function EmptyState({ title, description, icon: Icon, actions = [], ...pr
                 {description && <EmptyDescription>{description}</EmptyDescription>}
             </EmptyHeader>
             {!!actions.length && (
-                <EmptyContent className="flex-row justify-center gap-2">
+                <EmptyContent className="flex-row flex-wrap justify-center gap-2">
                     {actions.map(({ label, ...props }, index) => (
                         <Button key={index} {...props}>
                             {label}

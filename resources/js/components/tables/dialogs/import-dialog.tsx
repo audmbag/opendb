@@ -29,6 +29,10 @@ type Props = {
      * Opens the CSV import into this table instead of the SQL import.
      */
     table?: string | null;
+    /**
+     * The table open in the page, which a CSV file goes to unless the user chooses another.
+     */
+    openTable?: string | null;
     onImported: (tables: string[] | null) => void;
     onClose: () => void;
 };
@@ -106,7 +110,7 @@ function FileField({
 /**
  * The import into the database: a SQL script, sent as a file or typed, or the lines of a CSV file added to a table.
  */
-export default function ImportDialog({ projectId, tables, table, onImported, onClose }: Props) {
+export default function ImportDialog({ projectId, tables, table, openTable, onImported, onClose }: Props) {
     const { t } = useLaravelReactI18n();
     const [tab, setTab] = useState<'sql' | 'csv'>(table ? 'csv' : 'sql');
     const [processing, setProcessing] = useState(false);
@@ -147,7 +151,7 @@ export default function ImportDialog({ projectId, tables, table, onImported, onC
                     <CsvImport
                         projectId={projectId}
                         tables={tables}
-                        initialTable={table ?? tables[0]?.name ?? ''}
+                        initialTable={table ?? openTable ?? tables[0]?.name ?? ''}
                         processing={processing}
                         onProcessing={setProcessing}
                         onImported={(name) => onImported([name])}

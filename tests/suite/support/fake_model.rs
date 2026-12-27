@@ -25,6 +25,8 @@ pub struct Script {
     /// The tools the model calls at once in a request that is not streamed, with their arguments as JSON: `title`
     /// comes once they answered.
     pub tool_calls: Vec<(&'static str, String)>,
+    /// The streamed answer stays open after its text, as a long one still being written, until the caller leaves.
+    pub unfinished: bool,
 }
 
 pub struct FakeModel {
@@ -56,6 +58,11 @@ impl FakeModel {
                     }
 
                     let _ = socket.write_all(response(&script, &body).as_bytes()).await;
+
+                    if script.unfinished && body["stream"] == true {
+                        let _ = socket.read(&mut [0; 1]).await;
+                    }
+
                     let _ = socket.shutdown().await;
                 });
             }
@@ -213,6 +220,10 @@ fn response(script: &Script, body: &Value) -> String {
         let chunk =
             json!({ "id": "answer", "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": delta }] });
         events.push_str(&format!("data: {chunk}\n\n"));
+    }
+
+    if script.unfinished {
+        return format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{events}");
     }
 
     let end = json!({

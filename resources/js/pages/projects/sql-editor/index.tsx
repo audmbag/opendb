@@ -566,7 +566,8 @@ export default function SqlEditorIndex({
                             onValueChange={(value) => changeExplorer(value as Explorer)}
                             className="w-max min-w-full px-2 pb-1"
                         >
-                            <TabsList variant="line">
+                            {/* The four tabs fit in the width the panel opens with. */}
+                            <TabsList variant="line" className="gap-0 px-0 [&_button]:px-1.5 [&_button]:text-[13px]">
                                 <TabsTrigger value="files">{t('sql_editor.explorer.files')}</TabsTrigger>
                                 <TabsTrigger value="tables">{t('sql_editor.explorer.tables')}</TabsTrigger>
                                 <TabsTrigger value="history">{t('sql_editor.explorer.history')}</TabsTrigger>

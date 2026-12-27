@@ -84,6 +84,20 @@ const DatabaseConnectionLocation = ({ location }: { location?: ConnectionLocatio
     );
 };
 
+/**
+ * A path that gives up its folders first when it lacks room: the name at its end is what tells it from another.
+ */
+const Path = ({ path }: { path: string }) => {
+    const end = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+
+    return (
+        <Small className="flex min-w-0 leading-normal" title={path}>
+            {end > 0 && <span className="truncate">{path.slice(0, end)}</span>}
+            <span className="max-w-full shrink-0 truncate">{end > 0 ? path.slice(end) : path}</span>
+        </Small>
+    );
+};
+
 type Props = {
     driver_config: DriverConfig;
     /** The folder of the project, shown and opened from the bar. */
@@ -157,9 +171,9 @@ export function DatabaseStatusBar({
                     {path && (
                         <>
                             <Separator orientation="vertical" />
-                            <div className="flex items-center gap-2">
-                                <FolderIcon className="size-4 text-muted-foreground" />
-                                <Small>{path}</Small>
+                            <div className="flex min-w-0 items-center gap-2">
+                                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                                <Path path={path} />
                             </div>
                         </>
                     )}
@@ -184,10 +198,10 @@ export function DatabaseStatusBar({
                             </div>
                         </>
                     )}
-                    <div className="flex items-center gap-2">
-                        <DatabaseIcon className="size-4 text-muted-foreground" />
+                    <div className="flex min-w-0 items-center gap-2">
+                        <DatabaseIcon className="size-4 shrink-0 text-muted-foreground" />
                         {showLabels && <Muted>{t('projects.status.database')}</Muted>}
-                        <Small>{driver_config.database}</Small>
+                        <Path path={driver_config.database ?? ''} />
                     </div>
                 </div>
             </div>

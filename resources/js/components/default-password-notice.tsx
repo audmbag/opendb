@@ -25,6 +25,8 @@ export default function DefaultPasswordNotice() {
             id: TOAST_ID,
             description: t('login.default_password.description'),
             duration: Infinity,
+            // It stays: at the bottom, it would cover the buttons of the page until it is answered.
+            position: 'top-center',
             action: {
                 label: t('login.default_password.change'),
                 onClick: () => openSettings('account'),
