@@ -22,13 +22,13 @@ use laravel::db::sqlx;
 use crate::ai::tools::guards::cites;
 use crate::cloning::connection::Database;
 use crate::cloning::schema::{DatabaseSchema, TableSchema};
-use crate::models::{ConnectionError, DriverConfig, User};
+use crate::models::{ConnectionError, ConnectionLocation, DriverConfig, User};
 use crate::privileges::guard::{self, Denial};
 use crate::privileges::{Privilege, TableAccess};
 use crate::ssh::Tunnels;
 
-/// How long a schema read for a project is trusted, before the next request reads it again. Opening the page always
-/// reads it again.
+/// How long a schema read for a project is trusted, before the next request reads it again. Opening a page reads it
+/// again too, when [`is_read_on_opening`].
 const SCHEMA_LIFETIME: Duration = Duration::from_secs(300);
 
 /// Why the Tables page could not answer.
@@ -101,6 +101,20 @@ impl Schemas {
 
         Ok(schema)
     }
+
+    /// Forget the schema of the project's database, which the next request then reads again.
+    pub fn forget(&self, config: &DriverConfig) {
+        self.cached
+            .lock()
+            .expect("the schemas are never poisoned")
+            .remove(&schema_key(config));
+    }
+}
+
+/// Whether a page that opens reads the schema again, to show what changed outside opendb. On another server, its queries
+/// one after the other take seconds: the page opens with the schema kept, which connecting again forgets.
+pub fn is_read_on_opening(config: &DriverConfig) -> bool {
+    config.connection_location() == ConnectionLocation::Local
 }
 
 /// The key a schema is kept under: it names the connection too, so that a project moved to another database never shows

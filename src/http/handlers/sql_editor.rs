@@ -33,7 +33,7 @@ use crate::sql_editor::review::{self, ReviewMode, ReviewRequest};
 use crate::sql_editor::snippets::{self, Snippet};
 use crate::sql_editor::untitled;
 use crate::ssh::Tunnels;
-use crate::tables::{Browser, Schemas, TableError, structure};
+use crate::tables::{Browser, Schemas, TableError, is_read_on_opening, structure};
 
 /// The longest script, and the longest value of a parameter.
 const MAX_SQL: usize = 1_000_000;
@@ -52,7 +52,7 @@ pub async fn index(
     let config = config.ok_or_else(|| laravel::abort(404))?;
     let disabled_tables = config.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
 
-    let schema = match Browser::open_for(&config, &user, &tunnels, &schemas, true).await {
+    let schema = match Browser::open_for(&config, &user, &tunnels, &schemas, is_read_on_opening(&config)).await {
         Ok(browser) => {
             // The schema already lacks the tables out of the user's reach.
             let schema = browser.visible_schema();

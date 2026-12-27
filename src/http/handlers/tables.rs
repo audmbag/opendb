@@ -19,7 +19,7 @@ use crate::tables::changes::{self, Change, ChangesError, MAX_CHANGES};
 use crate::tables::record_form::{RecordError, RecordForm};
 use crate::tables::rows::JsonRow;
 use crate::tables::view::TableView;
-use crate::tables::{Browser, Schemas, TableError, definition, rows, structure};
+use crate::tables::{Browser, Schemas, TableError, definition, is_read_on_opening, rows, structure};
 
 #[derive(Deserialize)]
 pub struct OpenedTable {
@@ -53,7 +53,7 @@ pub async fn index(
     let disabled_tables = config.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
 
     let (tables, table_structure, schema, connection_error) =
-        match Browser::open_as(&config, access, &tunnels, &schemas, true).await {
+        match Browser::open_as(&config, access, &tunnels, &schemas, is_read_on_opening(&config)).await {
             Ok(browser) => {
                 let tables = structure::summaries(&browser.schema, disabled_tables, browser.out_of_reach());
                 let table_structure = match &opened.table {

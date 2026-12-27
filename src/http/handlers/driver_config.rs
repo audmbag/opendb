@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::models::{ConnectionError, ConnectionSettings, Driver, DriverConfig, Project, ProjectPolicy, User};
 use crate::ssh::{SshAuth, SshSettings, Tunnels};
+use crate::tables::Schemas;
 
 /// The connection typed in a project's form, the fields of a server left out for a SQLite file.
 ///
@@ -256,13 +257,17 @@ pub async fn test_saved(
     Authenticated(user): Authenticated<User>,
     database: Inject<DatabaseManager>,
     tunnels: Inject<Tunnels>,
+    schemas: Inject<Schemas>,
 ) -> laravel::Result<Json<ConnectionTestResult>> {
     let manages = user.can(ProjectPolicy::update, &project).await?;
-    let settings = DriverConfig::query()
+    let config = DriverConfig::query()
         .filter(DriverConfig::project_id.eq(project.id))
         .first_or_fail()
-        .await?
-        .settings();
+        .await?;
+    let settings = config.settings();
+
+    schemas.forget(&config);
+
     let tested = settings.test(&database, &tunnels).await;
 
     Ok(Json(ConnectionTestResult {

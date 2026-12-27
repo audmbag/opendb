@@ -22,7 +22,7 @@ use crate::http::handlers::tables::respond;
 use crate::models::{DriverConfig, Project, User};
 use crate::sql_editor::files::Workspace;
 use crate::ssh::Tunnels;
-use crate::tables::{Browser, Schemas, TableError, structure};
+use crate::tables::{Browser, Schemas, TableError, is_read_on_opening, structure};
 
 /// The most places one save holds, and the longest name of a table.
 const MAX_POSITIONS: usize = 2000;
@@ -45,7 +45,7 @@ pub async fn index(
     let disabled_tables = config.disabled_tables.as_deref().map_or(&[][..], Vec::as_slice);
 
     let (tables, schema, out_of_reach, driver, connection_error) =
-        match Browser::open_for(&config, &user, &tunnels, &schemas, true).await {
+        match Browser::open_for(&config, &user, &tunnels, &schemas, is_read_on_opening(&config)).await {
             Ok(browser) => {
                 let tables = structure::summaries(&browser.schema, disabled_tables, browser.out_of_reach());
                 let schema = erd::tables(&browser.schema, browser.out_of_reach());
