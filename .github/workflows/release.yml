@@ -60,7 +60,7 @@ jobs:
                     exit 1
                   fi
 
-            - uses: oven-sh/setup-bun@v2
+            - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
             # Vite+, TypeScript and Tauri run on Node, even when Bun starts them.
             - uses: actions/setup-node@v7
@@ -300,8 +300,6 @@ jobs:
             # As for the binary of Windows: no Visual C++ Redistributable to install, and the assembly of aws-lc prebuilt.
             CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
             AWS_LC_SYS_PREBUILT_NASM: 1
-            TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-            TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -330,7 +328,7 @@ jobs:
               with:
                   key: desktop-${{ matrix.platform }}
 
-            - uses: oven-sh/setup-bun@v2
+            - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
             # Vite+, TypeScript and Tauri run on Node, even when Bun starts them.
             - uses: actions/setup-node@v7
@@ -344,8 +342,12 @@ jobs:
                   name: assets
                   path: public/build
 
+            # The key that signs the updates is given to this step alone: the actions above never see it.
             - name: Build the app
               shell: bash
+              env:
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
               run: bun run desktop:build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
             # The files take the names the release and `opendb desktop` give them, the same for every version.

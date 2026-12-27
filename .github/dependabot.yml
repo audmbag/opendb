@@ -37,11 +37,14 @@ updates:
           interval: 'weekly'
       cooldown:
           default-days: 5
-      # The types of Node follow the oldest version of Node that package.json supports, not the latest.
+      # The types of Node follow the oldest version of Node that package.json supports, not the latest. Vite+ is upgraded
+      # by hand, together with the two `vite` aliases of package.json: Dependabot leaves them behind, and Vite+ refuses to
+      # build with another version of its core.
       ignore:
           - dependency-name: '@types/node'
             update-types:
                 - 'version-update:semver-major'
+          - dependency-name: 'vite-plus'
       groups:
           bun:
               update-types:

@@ -35,7 +35,8 @@ asked). Add an AI provider in **Settings → AI agent**, create a project and as
 
 ## Development
 
-You need [Rust](https://rustup.rs) and [Bun](https://bun.com). OpenDB is built with
+You need [Rust](https://rustup.rs), [Bun](https://bun.com) and [Node.js](https://nodejs.org) (22.18+, 24.11+ or 26+): Bun
+installs the packages and starts the scripts, whose tools run on Node.js. OpenDB is built with
 [Laravel for Rust](https://laravel.com/rust/docs), Inertia and React.
 
 ```sh
