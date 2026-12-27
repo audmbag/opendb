@@ -41,6 +41,30 @@ pub fn prepare(app: &AppHandle, installation: Option<&Installation>) {
     });
 }
 
+/// Remove the installers of the past updates. On Windows, each one stays in the temporary folder, 25 MB at a time: it
+/// still runs when the app ends, which cannot remove it then.
+pub fn forget_installers(app: &AppHandle) {
+    if !cfg!(windows) {
+        return;
+    }
+
+    let prefix = format!("{}-", app.package_info().name);
+
+    std::thread::spawn(move || {
+        for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            let is_installer = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(&prefix))
+                .is_some_and(|rest| rest.contains("-updater-"));
+
+            if is_installer {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    });
+}
+
 /// Install the version downloaded while the app ran, if any, unless a rollback pinned another version meanwhile. On
 /// Windows, the installer takes over and the app ends.
 pub fn install(app: &AppHandle, installation: Option<&Installation>) {

@@ -13,8 +13,11 @@ use std::time::Duration;
 use app::installation::outside_appimage;
 use app::lang::Locale;
 use tauri::ipc::CapabilityBuilder;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager as _, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
+use tauri::webview::{Color, DownloadEvent, NewWindowResponse, PageLoadEvent};
+use tauri::{
+    AppHandle, Manager as _, PhysicalPosition, PhysicalSize, Runtime, Theme, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, Window,
+};
 use tauri_plugin_dialog::DialogExt as _;
 
 pub const LABEL: &str = "main";
@@ -35,8 +38,13 @@ addEventListener('contextmenu', (event) => {
 /// Whether the page that waits for the server has loaded: a script run before would be lost.
 static SPLASH_LOADED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
-/// The address of the page that waits for the server, which the window goes back to while the app updates itself.
+/// The address of the page that waits for the server, which the window goes back to while the app updates itself. It
+/// is read once the page has loaded: until then, the WebView of Windows says `about:blank`.
 static SPLASH: OnceLock<Url> = OnceLock::new();
+
+/// The background of the page that waits for the server, in a light theme and in a dark one.
+const LIGHT: Color = Color(255, 255, 255, 255);
+const DARK: Color = Color(10, 10, 10, 255);
 
 pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
     let inside = origin.clone();
@@ -45,8 +53,12 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("opendb")
         .inner_size(1280.0, 820.0)
-        .min_inner_size(800.0, 560.0)
-        .center();
+        // Half of a screen of 1366 pixels enlarged to 125 %, where Windows docks the window.
+        .min_inner_size(500.0, 400.0)
+        .prevent_overflow()
+        .center()
+        // Shown once it has its place and its color: the WebView is white until its first page.
+        .visible(false);
     // The pages draw the bar of the window and its buttons. On macOS, the buttons of the system stay, in a bar of
     // the color of the page.
     #[cfg(target_os = "macos")]
@@ -62,12 +74,16 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
         window.initialization_script(WITHOUT_PAGE_MENU)
     };
 
-    window
+    let window = window
         // The pages drag columns and drop files themselves.
         .disable_drag_drop_handler()
         .zoom_hotkeys_enabled(true)
         .on_page_load(move |_, payload| {
-            if payload.event() == PageLoadEvent::Finished && !is_server(payload.url(), &origin) {
+            if payload.event() == PageLoadEvent::Finished
+                && !is_server(payload.url(), &origin)
+                && payload.url().scheme() != "about"
+            {
+                let _ = SPLASH.set(payload.url().clone());
                 let (loaded, changed) = &SPLASH_LOADED;
                 *loaded.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
                 changed.notify_all();
@@ -112,12 +128,44 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
 
             true
         })
-        .build()
-        .inspect(|window| {
-            if let Ok(url) = window.url() {
-                let _ = SPLASH.set(url);
-            }
-        })
+        .build()?;
+
+    let _ = keep_on_screen(&window);
+    let background = match window.theme() {
+        Ok(Theme::Dark) => DARK,
+        _ => LIGHT,
+    };
+    let _ = window.set_background_color(Some(background));
+    window.show()?;
+    let _ = window.set_focus();
+
+    Ok(window)
+}
+
+/// Bring a window restored larger than the screen back inside it, clear of the taskbar: the screen may have changed
+/// since, or its scale.
+fn keep_on_screen(window: &WebviewWindow) -> tauri::Result<()> {
+    if window.is_maximized()? || window.is_fullscreen()? {
+        return Ok(());
+    }
+
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    let size = window.inner_size()?;
+    let width = size.width.min(area.size.width);
+    let height = size.height.min(area.size.height);
+
+    if (width, height) == (size.width, size.height) {
+        return Ok(());
+    }
+
+    window.set_size(PhysicalSize::new(width, height))?;
+    window.set_position(PhysicalPosition::new(
+        area.position.x + (area.size.width - width).cast_signed() / 2,
+        area.position.y + (area.size.height - height).cast_signed() / 2,
+    ))
 }
 
 /// Let the pages of the server ask the app for what only it can do: the dialogs of the system to choose a file or a

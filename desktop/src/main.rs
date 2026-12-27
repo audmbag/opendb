@@ -49,10 +49,11 @@ fn main() -> ExitCode {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        // The window never has the bar of the system on Linux and Windows: an older state must not bring it back.
+        // The window never has the bar of the system on Linux and Windows: an older state must not bring it back. It
+        // shows itself, once it is ready.
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::all() - StateFlags::DECORATIONS)
+                .with_state_flags(StateFlags::all() - StateFlags::DECORATIONS - StateFlags::VISIBLE)
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -81,6 +82,7 @@ fn main() -> ExitCode {
 
             app.state::<Server>().start(window);
             update::prepare(app.handle(), installation.as_ref());
+            update::forget_installers(app.handle());
 
             Ok(())
         })
