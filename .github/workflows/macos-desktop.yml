@@ -1,0 +1,47 @@
+name: macOS desktop
+
+# Uses the published desktop app on the Macs of GitHub, and keeps the report and the captures. Nobody of the project has
+# a Mac: this branch is not merged, pushing on it runs the test.
+on:
+    push:
+        branches:
+            - test/macos-desktop
+
+permissions:
+    contents: read
+
+concurrency:
+    group: macos-desktop
+    cancel-in-progress: true
+
+env:
+    VERSION: v0.2.0-beta.7
+    PREVIOUS: v0.2.0-beta.6
+
+jobs:
+    desktop:
+        name: ${{ matrix.runner }}
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 25
+        strategy:
+            fail-fast: false
+            matrix:
+                runner: [macos-15, macos-15-intel, macos-26]
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: Use the app
+              run: /bin/bash build/macos-desktop-test.sh "$VERSION" "$PREVIOUS" rapport
+
+            - name: Show the report
+              if: always()
+              run: cat rapport/RAPPORT.md | tee -a "$GITHUB_STEP_SUMMARY"
+
+            - uses: actions/upload-artifact@v7
+              if: always()
+              with:
+                  name: rapport-${{ matrix.runner }}
+                  path: rapport
+                  retention-days: 14
