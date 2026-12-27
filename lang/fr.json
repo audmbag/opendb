@@ -38,6 +38,7 @@
     "ai.approvals.write_query.alter": "Cette requête modifie la structure de la table. Selon le changement, des colonnes ou des données existantes peuvent être perdues. Voulez-vous autoriser son exécution ?",
     "ai.approvals.write_query.delete": "Cette requête supprime définitivement des lignes de la table : elles ne pourront être récupérées qu'à partir d'une sauvegarde. Voulez-vous autoriser son exécution ?",
     "ai.approvals.write_query.drop": "Cette requête supprime définitivement un objet de la base (table, vue, index…). S'il s'agit d'une table, toutes ses données sont perdues. Voulez-vous autoriser son exécution ?",
+    "ai.approvals.write_query.insert": "Cette requête ajoute des lignes à la table. Vérifiez les valeurs qu'elle va écrire. Voulez-vous autoriser son exécution ?",
     "ai.approvals.write_query.other": "Cette requête contient le mot-clé :keyword, qui peut supprimer ou écraser des données selon son utilisation. Vérifiez-la attentivement. Voulez-vous autoriser son exécution ?",
     "ai.approvals.write_query.truncate": "Cette requête vide entièrement la table : toutes ses lignes sont supprimées, sans annulation possible. Voulez-vous autoriser son exécution ?",
     "ai.approvals.write_query.update": "Cette requête remplace des valeurs existantes : les anciennes valeurs sont écrasées et ne pourront être récupérées qu'à partir d'une sauvegarde. Voulez-vous autoriser son exécution ?",

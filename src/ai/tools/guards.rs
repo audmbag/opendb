@@ -737,9 +737,9 @@ pub fn relations(statement: &Statement) -> Vec<ObjectName> {
     names
 }
 
-/// Why the user must approve a query before it runs: it deletes rows or objects, overwrites values, changes the
-/// structure of a table, or leaves code that runs later. A `{key, params}` the page translates; none for a query that
-/// only adds or reads. The query is one [`assert_writable`] lets through.
+/// Why the user must approve a query before it runs: it writes rows, deletes rows or objects, changes the structure of a
+/// table, or leaves code that runs later. A `{key, params}` the page translates; none for a query that only reads, or
+/// creates an object beside the others. The query is one [`assert_writable`] lets through.
 pub fn approval_reason(query: &BoundQuery, driver: Driver) -> Option<Value> {
     let statements: Vec<Statement> = readings(query, driver).ok()?.into_iter().flatten().collect();
 
@@ -761,7 +761,11 @@ pub fn approval_reason(query: &BoundQuery, driver: Driver) -> Option<Value> {
         }
     }
 
-    None
+    // Last: a query that adds rows may also delete some, which is what the user must read first.
+    statements
+        .iter()
+        .any(|statement| statement.visit(&mut Insertion).is_break())
+        .then(|| json!({ "key": "ai.approvals.write_query.insert", "params": {} }))
 }
 
 fn other_reason(keyword: &str) -> Value {
@@ -779,6 +783,20 @@ impl Visitor for Destructive {
         match destructive_keyword(statement) {
             Some(keyword) => ControlFlow::Break(keyword),
             None => ControlFlow::Continue(()),
+        }
+    }
+}
+
+/// Finds an INSERT, alone or nested in another statement, such as `WITH … INSERT`.
+struct Insertion;
+
+impl Visitor for Insertion {
+    type Break = ();
+
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
+        match statement {
+            Statement::Insert(_) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
         }
     }
 }
@@ -1079,12 +1097,15 @@ mod tests {
     }
 
     #[test]
-    fn a_query_that_destroys_or_overwrites_waits_for_the_user() {
+    fn a_query_that_writes_waits_for_the_user() {
         let key = |sql: &str, driver: Driver| reason(sql, driver).map(|reason| reason["key"].clone());
         let keyword = |sql: &str, driver: Driver| reason(sql, driver).map(|reason| reason["params"]["keyword"].clone());
 
         for driver in DRIVERS {
-            assert_eq!(reason("INSERT INTO users (name) VALUES ('a')", driver), None);
+            assert_eq!(
+                key("INSERT INTO users (name) VALUES ('a')", driver),
+                Some(json!("ai.approvals.write_query.insert"))
+            );
             assert_eq!(reason("CREATE TABLE tags (id integer primary key)", driver), None);
             assert_eq!(
                 reason("UPDATE notes SET body = 'DELETE' WHERE id = 1", driver).map(|reason| reason["key"].clone()),
@@ -1137,6 +1158,20 @@ mod tests {
             ),
             Some(json!("DELETE"))
         );
+        assert_eq!(
+            key(
+                "WITH adults AS (SELECT * FROM users) INSERT INTO people SELECT * FROM adults",
+                Driver::Pgsql
+            ),
+            Some(json!("ai.approvals.write_query.insert"))
+        );
+        // The rows it deletes come before those it adds.
+        for sql in [
+            "INSERT INTO archive WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+            "WITH gone AS (DELETE FROM users RETURNING *) INSERT INTO archive SELECT * FROM gone",
+        ] {
+            assert_eq!(keyword(sql, Driver::Pgsql), Some(json!("DELETE")), "{sql}");
+        }
         assert_eq!(
             keyword("CREATE OR REPLACE VIEW adults AS SELECT * FROM users", Driver::Pgsql),
             Some(json!("REPLACE"))

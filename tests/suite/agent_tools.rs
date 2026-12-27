@@ -723,7 +723,10 @@ async fn the_agent_writes_only_in_the_read_write_mode(_app: Application) -> lara
         "bindings": { "customer": 2, "total": 12.5 },
     });
 
-    assert_eq!(writing.approval("WriteQuery", &insert).await, None);
+    assert_eq!(
+        writing.approval("WriteQuery", &insert).await,
+        Some(json!({ "key": "ai.approvals.write_query.insert", "params": {} }).to_string())
+    );
     assert_eq!(
         writing.call("WriteQuery", &insert).await,
         "Query run successfully: 1 row(s) affected."

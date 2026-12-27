@@ -38,6 +38,7 @@
     "ai.approvals.write_query.alter": "This query changes the structure of the table. Depending on the change, existing columns or data may be lost. Do you want to allow it to run?",
     "ai.approvals.write_query.delete": "This query permanently deletes rows of the table: they can only be recovered from a backup. Do you want to allow it to run?",
     "ai.approvals.write_query.drop": "This query permanently deletes an object of the database (table, view, index…). If it is a table, all its data is lost. Do you want to allow it to run?",
+    "ai.approvals.write_query.insert": "This query adds rows to the table. Check the values it is about to write. Do you want to allow it to run?",
     "ai.approvals.write_query.other": "This query contains the :keyword keyword, which can delete or overwrite data depending on how it is used. Check it carefully. Do you want to allow it to run?",
     "ai.approvals.write_query.truncate": "This query empties the whole table: all its rows are deleted, with no way back. Do you want to allow it to run?",
     "ai.approvals.write_query.update": "This query replaces existing values: the old values are overwritten and can only be recovered from a backup. Do you want to allow it to run?",
