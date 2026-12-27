@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0-beta.7](https://github.com/audmbag/opendb/compare/v0.2.0-beta.6...v0.2.0-beta.7) (2026-12-27)
+
+
+### Bug Fixes
+
+* **agent:** wait for the approval of the user before an INSERT ([8decac1](https://github.com/audmbag/opendb/commit/8decac157b679951d0aef81c2994bb02598d15f8))
+* **desktop:** fit the first window in the screen, and say what happens during an update ([a0820e6](https://github.com/audmbag/opendb/commit/a0820e6cea707792331696207dde81e870708d08))
+* import a CSV file into the open table, and show texts whole on a small screen ([3405d32](https://github.com/audmbag/opendb/commit/3405d3295dc28a6db408c06ae6c61a3aae3fa071))
+* **windows:** keep the installation when the same version is installed again ([e3069d9](https://github.com/audmbag/opendb/commit/e3069d92f0744863bb3db4eb635855c709ab1936))
+
+
+### Performance Improvements
+
+* **tables:** open the pages of a remote database with the schema already read ([9c62b25](https://github.com/audmbag/opendb/commit/9c62b253bb947e53f889820ff7a025446add0d35))
+
 ## [0.2.0-beta.6](https://github.com/audmbag/opendb/compare/v0.2.0-beta.5...v0.2.0-beta.6) (2026-12-21)
 
 
