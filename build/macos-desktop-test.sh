@@ -1,19 +1,21 @@
 #!/bin/bash
 # Uses the published desktop app on a Mac as a person does, and keeps what it saw:
 #
-#   build/macos-desktop-test.sh <version> <previous version> <folder of the report>
+#   build/macos-desktop-test.sh <part> <version> <previous version> <folder of the report>
 #
-# such as v0.2.0-beta.7 v0.2.0-beta.6 rapport. The folder receives RAPPORT.md, the captures and the texts of the
-# windows. It removes the data of opendb: it only runs on a machine of the CI. Written for the bash 3.2 of macOS, which
-# must run it: the machines of GitHub let /bin/bash capture the screen and use the keyboard.
+# such as utilisation v0.2.0-beta.7 v0.2.0-beta.6 rapport. Each part, mise-a-jour or utilisation, needs a machine of its
+# own: both use the same data, the same keyboard and the same screen. The folder receives RAPPORT.md, the captures and
+# the texts of the windows. It removes the data of opendb: it only runs on a machine of the CI. Written for the bash 3.2
+# of macOS, which must run it: the machines of GitHub let /bin/bash capture the screen and use the keyboard.
 set -uo pipefail
 
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "This test removes ~/.opendb: it only runs on GitHub Actions." >&2; exit 1; }
 
-version=$1
-previous=$2
-mkdir -p "$3"
-out=$(cd "$3" && pwd)
+part=$1
+version=$2
+previous=$3
+mkdir -p "$4"
+out=$(cd "$4" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 releases=https://github.com/audmbag/opendb/releases
 app="/Applications/opendb Desktop.app"
@@ -28,7 +30,7 @@ case $(uname -m) in arm64) arch=aarch64 ;; *) arch=x86_64 ;; esac
 
 section() { printf '\n## %s\n\n| Test | Résultat | Détail |\n|---|---|---|\n' "$1" >> "$out/RAPPORT.md"; echo "== $1"; }
 row() {
-    detail=$(printf '%s' "$3" | tr '\n|' ' /' | cut -c1-600)
+    detail=$(printf '%s' "$3" | iconv -c -f UTF-8 -t UTF-8 | tr '\n|' ' /' | cut -c1-600)
     printf '| %s | %s | %s |\n' "$1" "$2" "$detail" >> "$out/RAPPORT.md"
     printf '  [%s] %s : %s\n' "$2" "$1" "$detail"
 }
@@ -37,9 +39,18 @@ ko() { row "$1" ÉCHEC "${2:-}"; failures=$((failures + 1)); }
 note() { row "$1" "à lire" "${2:-}"; }
 # expect <test> <what must be equal> <what is>
 expect() { if [ "$2" = "$3" ]; then ok "$1" "$3"; else ko "$1" "attendu : $2 ; obtenu : $3"; fi; }
+# same <test> <before> <now>: nothing equals nothing, which proves nothing.
+same() { if [ -n "$2" ]; then expect "$@"; else ko "$1" "rien à comparer"; fi; }
+finish() {
+    printf '\n%s échec(s).\n' "$failures" >> "$out/RAPPORT.md"
+    [ "$failures" -eq 0 ]
+    exit
+}
+# What follows needs what is missing: its results would mean nothing.
+stop() { ko "Suite impossible" "$1"; finish; }
 
 shot() { screencapture -x "$out/$1.png" 2>> "$out/captures.log" || echo "capture impossible : $1" >> "$out/captures.log"; }
-within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+within() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 mac() { within 45 "$work/mac" "$@"; }
 
 # --- The app ----------------------------------------------------------------------------------------------------------
@@ -82,12 +93,21 @@ quit_app() {
     return 1
 }
 
-install_command() { curl -fsSL "$releases/download/$1/install.sh" | OPENDB_VERSION=$1 within 180 sh; }
+# install_command <version>: as the README says, or else with the install.sh of this branch.
+install_command() {
+    curl -fsSL "$releases/download/$1/install.sh" | OPENDB_VERSION=$1 within 90 sh > "$out/commande-$1.txt" 2>&1
+    if command_is "${1#v}"; then ok "install.sh publié (${1#v})"; return; fi
+    ko "install.sh publié (${1#v})" "$(tail -n 3 "$out/commande-$1.txt")"
+    OPENDB_VERSION=$1 within 90 sh < "$here/install.sh" > "$out/commande-$1-corrigee.txt" 2>&1
+    if command_is "${1#v}"; then ok "install.sh corrigé (${1#v})"; else ko "install.sh corrigé (${1#v})" "$(tail -n 3 "$out/commande-$1-corrigee.txt")"; fi
+}
+# signed_in <file of the tree>: the page was read, and it is not the one of the login.
+signed_in() { grep -q AXWebArea "$1" && ! grep -q "Se connecter" "$1"; }
 
 # --- Preparation ------------------------------------------------------------------------------------------------------
 
 cat > "$out/RAPPORT.md" << EOF
-# opendb Desktop $version sous macOS
+# opendb Desktop $version sous macOS : $part
 
 $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m)), $(date '+%Y-%m-%d %H:%M').
 EOF
@@ -98,16 +118,18 @@ defaults write -g AppleLanguages -array fr-FR
 defaults write -g AppleLocale -string fr_FR
 note "Écran" "$(mac screen)"
 note "Gatekeeper" "$(spctl --status 2>&1)"
+note "Langue du terminal" "LANG=${LANG:-} LC_ALL=${LC_ALL:-}"
 shot 00-bureau
 if [ -s "$out/00-bureau.png" ]; then ok "Captures de l'écran"; else ko "Captures de l'écran" "$(cat "$out/captures.log")"; fi
 
 # --- The update of the previous version -------------------------------------------------------------------------------
 
+if [ "$part" = mise-a-jour ]; then
 section "Mise à jour depuis ${previous#v}"
-install_command "$previous" > "$out/commande-$previous.txt" 2>&1
-if command_is "${previous#v}"; then ok "Commande installée" "${previous#v}"; else ko "Commande installée" "$(tail -n 3 "$out/commande-$previous.txt")"; fi
+install_command "$previous"
 curl -fsSL "$releases/download/$previous/opendb-desktop-macos-$arch.app.tar.gz" | tar -xz -C /Applications
 expect "App installée" "${previous#v}" "$(app_version)"
+is_version "${previous#v}" || stop "l'app ${previous#v} n'est pas installée"
 open_app "Ouverture"
 sleep 4
 shot 10-precedente
@@ -119,13 +141,13 @@ expect "La fermeture installe la mise à jour" "${version#v}" "$(app_version)"
 open_app "Réouverture"
 sleep 4
 shot 11-mise-a-jour
-if took=$(until_true 120 command_is "${version#v}"); then ok "L'app entraîne la commande" "$took s"; else ko "L'app entraîne la commande" "$("$opendb" --version 2>&1)"; fi
+if took=$(until_true 60 command_is "${version#v}"); then ok "L'app entraîne la commande" "$took s"; else ko "L'app entraîne la commande" "$("$opendb" --version 2>&1)"; fi
 
 # watch <name> <version>: a capture every two seconds while the open app moves to this version.
 watch() {
     begun=$SECONDS
     number=0
-    while [ $((SECONDS - begun)) -lt 120 ]; do
+    while [ $((SECONDS - begun)) -lt 75 ]; do
         number=$((number + 1))
         [ $number -le 25 ] && shot "$1-$(printf '%02d' $number)"
         runs_version "$2" && { echo $((SECONDS - begun)); return 0; }
@@ -133,16 +155,26 @@ watch() {
     done
     return 1
 }
-within 180 "$opendb" self-update --rollback > "$out/retour.txt" 2>&1
+within 90 "$opendb" self-update --rollback > "$out/retour.txt" 2>&1
 note "opendb self-update --rollback" "$(cat "$out/retour.txt")"
-if took=$(watch 12-retour "${previous#v}"); then ok "L'app ouverte suit le retour" "$took s"; else ko "L'app ouverte suit le retour" "app $(app_version), processus « $(app_pid) »"; fi
-within 180 "$opendb" self-update > "$out/avance.txt" 2>&1
-note "opendb self-update" "$(cat "$out/avance.txt")"
-if took=$(watch 13-avance "${version#v}"); then ok "L'app ouverte suit la mise à jour" "$took s"; else ko "L'app ouverte suit la mise à jour" "app $(app_version), processus « $(app_pid) »"; fi
+if took=$(watch 12-retour "${previous#v}"); then
+    ok "L'app ouverte suit le retour" "$took s"
+    within 90 "$opendb" self-update > "$out/avance.txt" 2>&1
+    if command_is "${version#v}"; then ok "opendb self-update" "$(cat "$out/avance.txt")"; else
+        ko "opendb self-update" "$(cat "$out/avance.txt")"
+        # In the C locale, the published install.sh reads its variables right.
+        LC_ALL=C within 90 "$opendb" self-update > "$out/avance-c.txt" 2>&1
+        if command_is "${version#v}"; then ok "opendb self-update avec LC_ALL=C"; else ko "opendb self-update avec LC_ALL=C" "$(cat "$out/avance-c.txt")"; fi
+    fi
+    if took=$(watch 13-avance "${version#v}"); then ok "L'app ouverte suit la mise à jour" "$took s"; else ko "L'app ouverte suit la mise à jour" "app $(app_version), processus « $(app_pid) »"; fi
+else
+    ko "L'app ouverte suit le retour" "app $(app_version), processus « $(app_pid) »"
+fi
 
 # --- Uninstalling -----------------------------------------------------------------------------------------------------
 
 section "Désinstallation"
+cp -R "$HOME/.opendb/logs" "$out/journaux" 2> /dev/null
 address=$(port)
 quit_app || ko "Cmd+Q après une mise à jour" "encore ouverte après 15 s"
 if curl -s -m 3 -o /dev/null "http://127.0.0.1:$address/login"; then ko "Le serveur s'arrête avec l'app" "le port $address répond encore"; else ok "Le serveur s'arrête avec l'app"; fi
@@ -153,15 +185,29 @@ within 60 "$opendb" uninstall --purge --yes > "$out/desinstallation.txt" 2>&1
 note "opendb uninstall --purge --yes" "$(cat "$out/desinstallation.txt")"
 rest=$(find "$HOME/Library" "$HOME/.local" "$HOME/.opendb" -maxdepth 4 -iname '*opendb*' 2> /dev/null | sed "s|$HOME|~|")
 expect "Il ne reste rien" "" "$rest"
-[ -n "$rest" ] && find "$HOME/Library" "$HOME/.opendb" -maxdepth 4 -iname '*opendb*' -prune -exec rm -rf {} + 2> /dev/null
+finish
+fi
 
 # --- The disk image, and a first opening ------------------------------------------------------------------------------
 
 section "Installation par le .dmg"
 dmg="$work/opendb-desktop-macos-$arch.dmg"
 curl -fsSL -o "$dmg" "$releases/download/$version/opendb-desktop-macos-$arch.dmg"
-volume=$(hdiutil attach -noverify "$dmg" | sed -n 's|.*\(/Volumes/.*\)$|\1|p' | head -n 1)
-if [ -d "$volume/opendb Desktop.app" ]; then ok "Le .dmg contient l'app" "$(ls "$volume" | tr '\n' ' ')"; else ko "Le .dmg contient l'app" "volume « $volume »"; fi
+if hdiutil attach -noverify "$dmg" < /dev/null > /dev/null 2>&1; then
+    ok "Le .dmg s'ouvre sans question"
+    hdiutil detach "/Volumes/opendb Desktop" > /dev/null 2>&1
+else
+    from_finder "$dmg"
+    sleep 5
+    shot 19-licence
+    ko "Le .dmg s'ouvre sans question" "il demande d'accepter la licence : voir la capture 19"
+    mac key escape
+    sleep 1
+    pkill -f DiskImageMounter
+fi
+volume=$(yes | PAGER=cat hdiutil attach -noverify "$dmg" 2> /dev/null | sed -n 's|.*\(/Volumes/.*\)$|\1|p' | head -n 1)
+if [ -n "$volume" ] && [ -d "$volume/opendb Desktop.app" ]; then ok "Le .dmg contient l'app" "$(ls "$volume" | tr '\n' ' ')"; else ko "Le .dmg contient l'app" "volume « $volume »"; fi
+[ -n "$volume" ] || stop "le .dmg ne s'ouvre pas"
 from_finder "$volume"
 sleep 3
 shot 20-dmg
@@ -175,7 +221,7 @@ note "macOS demandé" "$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersio
 section "Première ouverture"
 from_finder "$app"
 for number in 1 2 3 4 5 6 7 8; do shot "21-ouverture-$number"; sleep 0.3; done
-if took=$(until_true 60 answers); then ok "Le serveur répond"; else ko "Le serveur répond" "rien en 60 s"; fi
+if until_true 60 answers > /dev/null; then ok "Le serveur répond"; else shot 21-bloquee; stop "l'app ne répond pas en 60 s"; fi
 pid=$(app_pid)
 sleep 3
 mac screen > "$out/fenetre.txt"
@@ -193,7 +239,7 @@ mac fill "$pid" 1 "opendbé" && mac key cmd+a && mac key cmd+c
 sleep 0.5
 expect "Cmd+A puis Cmd+C dans un champ" "opendbé" "$(pbpaste)"
 printf 'opendb' | pbcopy
-mac key cmd+a; mac key cmd+v; sleep 0.5; mac key cmd+a; mac key cmd+x; sleep 0.5
+mac key cmd+a; mac key cmd+v; sleep 0.5; printf 'vide' | pbcopy; mac key cmd+a; mac key cmd+x; sleep 0.5
 expect "Cmd+V puis Cmd+X dans un champ" "opendb" "$(pbpaste)"
 mac key cmd+a; mac key cmd+v
 mac fill "$pid" 2 "opendb"
@@ -202,7 +248,7 @@ mac key return
 sleep 5
 shot 24-accueil
 mac tree "$pid" > "$out/24-accueil.txt" 2>&1
-if grep -q "Se connecter" "$out/24-accueil.txt"; then ko "Connexion" "la page de connexion est encore là"; else ok "Connexion"; fi
+if signed_in "$out/24-accueil.txt"; then ok "Connexion"; else ko "Connexion" "voir la capture 24"; fi
 
 section "Fenêtre"
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' 2>> "$out/captures.log"
@@ -230,11 +276,12 @@ open_app "Deuxième ouverture"
 pid=$(app_pid)
 sleep 4
 shot 38-deuxieme-ouverture
-expect "Même port" "$address" "$(port)"
-expect "La fenêtre reprend sa place" "$before" "$(mac windows "$pid")"
+same "Même port" "$address" "$(port)"
+same "La fenêtre reprend sa place" "$before" "$(mac windows "$pid")"
 note "Place demandée avant le plein écran" "$moved"
 mac tree "$pid" > "$out/38-deuxieme-ouverture.txt" 2>&1
-if grep -q "Se connecter" "$out/38-deuxieme-ouverture.txt"; then ko "La connexion est gardée" "la page de connexion revient"; else ok "La connexion est gardée"; fi
+if signed_in "$out/38-deuxieme-ouverture.txt"; then ok "La connexion est gardée"; else ko "La connexion est gardée" "voir la capture 38"; fi
+answers || ko "Le serveur répond avant l'arrêt brutal" "rien sur le port $(port)"
 kill -9 "$pid"; sleep 3
 if answers; then ko "Le serveur s'arrête si l'app plante" "le port $(port) répond encore"; else ok "Le serveur s'arrête si l'app plante"; fi
 cp -R "$HOME/.opendb/logs" "$out/journaux" 2> /dev/null
@@ -243,7 +290,7 @@ cp -R "$HOME/.opendb/logs" "$out/journaux" 2> /dev/null
 
 section "opendb desktop"
 rm -rf "$app"
-install_command "$version" > "$out/commande-$version.txt" 2>&1
+install_command "$version"
 LANG=fr_FR.UTF-8 within 240 "$opendb" desktop --yes > "$out/opendb-desktop.txt" 2>&1
 expect "Code de sortie" 0 "$?"
 expect "Installe l'app" "${version#v}" "$(app_version)"
@@ -264,5 +311,4 @@ sleep 8
 shot 50-avertissement
 if gone; then note "App téléchargée par Safari" "macOS ne l'ouvre pas : voir la capture 50. $(cat "$out/quarantaine.txt")"; else note "App téléchargée par Safari" "macOS l'ouvre sans rien demander"; fi
 
-printf '\n%s échec(s).\n' "$failures" >> "$out/RAPPORT.md"
-[ "$failures" -eq 0 ]
+finish

@@ -20,20 +20,21 @@ env:
 
 jobs:
     desktop:
-        name: ${{ matrix.runner }}
+        name: ${{ matrix.runner }}, ${{ matrix.part }}
         runs-on: ${{ matrix.runner }}
-        timeout-minutes: 25
+        timeout-minutes: 15
         strategy:
             fail-fast: false
             matrix:
                 runner: [macos-15, macos-15-intel, macos-26]
+                part: [mise-a-jour, utilisation]
         steps:
             - uses: actions/checkout@v7
               with:
                   persist-credentials: false
 
             - name: Use the app
-              run: /bin/bash build/macos-desktop-test.sh "$VERSION" "$PREVIOUS" rapport
+              run: /bin/bash build/macos-desktop-test.sh ${{ matrix.part }} "$VERSION" "$PREVIOUS" rapport
 
             - name: Show the report
               if: always()
@@ -42,6 +43,6 @@ jobs:
             - uses: actions/upload-artifact@v7
               if: always()
               with:
-                  name: rapport-${{ matrix.runner }}
+                  name: rapport-${{ matrix.runner }}-${{ matrix.part }}
                   path: rapport
                   retention-days: 14
