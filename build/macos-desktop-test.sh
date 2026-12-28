@@ -141,7 +141,12 @@ expect "La fermeture installe la mise à jour" "${version#v}" "$(app_version)"
 open_app "Réouverture"
 sleep 4
 shot 11-mise-a-jour
-if took=$(until_true 60 command_is "${version#v}"); then ok "L'app entraîne la commande" "$took s"; else ko "L'app entraîne la commande" "$("$opendb" --version 2>&1)"; fi
+if took=$(until_true 45 command_is "${version#v}"); then ok "L'app entraîne la commande" "$took s"; else
+    ko "L'app entraîne la commande" "$("$opendb" --version 2>&1)"
+    # The app runs the published install.sh without a word, in the environment the Finder gives it.
+    note "install.sh publié, comme l'app le lance" "$(curl -fsSL "$releases/download/$version/install.sh" | env -i HOME="$work/finder" PATH=/usr/bin:/bin:/usr/sbin:/sbin OPENDB_VERSION="$version" /bin/sh 2>&1 | tail -n 2)"
+    install_command "$version"
+fi
 
 # watch <name> <version>: a capture every two seconds while the open app moves to this version.
 watch() {
@@ -296,6 +301,8 @@ expect "Code de sortie" 0 "$?"
 expect "Installe l'app" "${version#v}" "$(app_version)"
 if took=$(until_true 60 answers); then ok "Ouvre l'app" "$took s"; else ko "Ouvre l'app" "$(tail -n 3 "$out/opendb-desktop.txt")"; fi
 sleep 3; shot 40-opendb-desktop
+find "$HOME/Library" -maxdepth 4 -iname '*opendb*' 2> /dev/null | sed "s|$HOME|~|" > "$out/bibliotheque.txt"
+note "Dossiers de l'app" "$(cat "$out/bibliotheque.txt")"
 quit_app || ko "Cmd+Q" "encore ouverte après 15 s"
 
 # --- Gatekeeper, last: its window may stay ----------------------------------------------------------------------------
@@ -306,9 +313,12 @@ note "Gatekeeper" "$(spctl --status 2>&1)"
 note "Avis de macOS sur l'app" "$(spctl --assess --type execute --verbose=2 "$app" 2>&1)"
 # What Safari marks on the files it downloads.
 xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;$(uuidgen)" "$app"
-from_finder "$app" 2> "$out/quarantaine.txt"
+# `open` waits for the answer to the warning.
+from_finder "$app" 2> "$out/quarantaine.txt" &
 sleep 8
 shot 50-avertissement
 if gone; then note "App téléchargée par Safari" "macOS ne l'ouvre pas : voir la capture 50. $(cat "$out/quarantaine.txt")"; else note "App téléchargée par Safari" "macOS l'ouvre sans rien demander"; fi
 
+pkill -x open
+pkill -x CoreServicesUIAgent
 finish
