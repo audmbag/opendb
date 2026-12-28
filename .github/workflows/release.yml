@@ -410,6 +410,14 @@ jobs:
                   tar -xzf build/dist/opendb-desktop-${{ matrix.platform }}.app.tar.gz -C "$RUNNER_TEMP"
                   build/desktop-smoke-test.sh "$RUNNER_TEMP/opendb Desktop.app/Contents/MacOS/opendb-desktop" "${VERSION#v}"
 
+            # Without a terminal, a disk image that asks to accept a license does not open.
+            - name: Open the disk image
+              if: runner.os == 'macOS'
+              run: |
+                  hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" build/dist/opendb-desktop-${{ matrix.platform }}.dmg < /dev/null
+                  test -d "$RUNNER_TEMP/dmg/opendb Desktop.app"
+                  hdiutil detach "$RUNNER_TEMP/dmg"
+
             # Installed as `opendb desktop` installs it, then started as its server: a Windows app writes nowhere unless
             # its output is redirected.
             - name: Smoke test
