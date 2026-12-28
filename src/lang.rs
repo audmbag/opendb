@@ -21,8 +21,8 @@ pub enum Locale {
 }
 
 impl Locale {
-    /// The language of the system, as the locale variables give it, or else as Windows does, which has none. English
-    /// when it is not one of opendb.
+    /// The language of the system, as the locale variables give it, or else as its settings do: Windows has no such
+    /// variable, and macOS gives none to an app opened from the Finder. English when it is not one of opendb.
     pub fn of_system() -> Self {
         ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
@@ -49,9 +49,30 @@ impl Locale {
         }
     }
 
-    #[cfg(not(windows))]
+    /// The first of the languages chosen in the settings of macOS.
+    #[cfg(target_os = "macos")]
+    fn of_display() -> Self {
+        std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .map_or(Self::English, |output| {
+                Self::first_of(&String::from_utf8_lossy(&output.stdout))
+            })
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn of_display() -> Self {
         Self::English
+    }
+
+    /// The first language of a list as `defaults` prints it, one by line between parentheses: `"fr-FR",`.
+    #[cfg(any(target_os = "macos", test))]
+    fn first_of(languages: &str) -> Self {
+        languages
+            .lines()
+            .map(|line| line.trim_matches(|character: char| !character.is_alphanumeric()))
+            .find(|language| !language.is_empty())
+            .map_or(Self::English, Self::named)
     }
 
     /// The language of a locale such as `fr_BE.UTF-8`.
@@ -261,6 +282,16 @@ mod tests {
         assert_eq!(Locale::named("fr_BE.UTF-8"), Locale::French);
         assert_eq!(Locale::named("en_US.UTF-8"), Locale::English);
         assert_eq!(Locale::named("C"), Locale::English);
+    }
+
+    #[test]
+    fn the_language_of_a_mac_is_the_first_of_its_settings() {
+        assert_eq!(
+            Locale::first_of("(\n    \"fr-CD\",\n    \"en-US\"\n)\n"),
+            Locale::French
+        );
+        assert_eq!(Locale::first_of("(\n    en,\n    \"fr-FR\"\n)\n"), Locale::English);
+        assert_eq!(Locale::first_of(""), Locale::English);
     }
 
     #[test]
