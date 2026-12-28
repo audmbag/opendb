@@ -19,7 +19,13 @@ check() { printf '  %-36s' "$1"; }
 export HOME="$home"
 # The data of opendb follow HOME: a variable of the runner must not send them elsewhere.
 unset OPENDB_HOME OPENDB_BIN_DIR OPENDB_INSTALL_DIR
-OPENDB_ARCHIVE="$archive" sh "$root/build/install.sh" > /dev/null
+# Downloaded and piped to sh, as the README says, from a folder that stands for the releases of GitHub. The PATH is the
+# one of a bare system: the machines of the CI have tools that a Mac lacks, such as xz.
+latest="$home/releases/latest/download"
+mkdir -p "$latest"
+ln -s "$archive" "$latest/$(basename "$archive")"
+(cd "$latest" && if command -v sha256sum > /dev/null; then sha256sum -- *.tar.xz; else shasum -a 256 -- *.tar.xz; fi > SHA256SUMS)
+PATH=/usr/bin:/bin:/usr/sbin:/sbin OPENDB_RELEASES_URL="file://$home/releases" sh < "$root/build/install.sh" > /dev/null
 opendb="$home/.local/bin/opendb"
 version=$(cat "$home/.local/share/opendb/current/VERSION")
 

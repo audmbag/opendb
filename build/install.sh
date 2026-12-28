@@ -66,7 +66,8 @@ if [ -n "${OPENDB_ARCHIVE:-}" ]; then
     sums="$(dirname "$OPENDB_ARCHIVE")/SHA256SUMS"
     [ -f "$sums" ] && cp "$sums" "$work/SHA256SUMS"
 else
-    say "Téléchargement de $archive…"
+    # Les accolades comptent : le sh de macOS (bash 3.2) prend le premier octet de « … » pour la suite du nom.
+    say "Téléchargement de ${archive}…"
     download "$base/$archive" "$work/$archive" || fail "impossible de télécharger $base/$archive"
     download "$base/SHA256SUMS" "$work/SHA256SUMS" || fail "impossible de télécharger la liste des sommes de contrôle"
 fi
@@ -78,8 +79,8 @@ if [ -f "$work/SHA256SUMS" ]; then
 fi
 
 mkdir -p "$work/unpacked"
-xz -dc "$work/$archive" 2> /dev/null | tar -xf - -C "$work/unpacked" 2> /dev/null \
-    || tar -xJf "$work/$archive" -C "$work/unpacked" \
+# Le tar de macOS lit le xz lui-même, et un Mac n'a pas la commande xz.
+tar -xJf "$work/$archive" -C "$work/unpacked" \
     || fail "impossible de décompresser $archive (xz est-il installé ?)."
 
 version=$(cat "$work/unpacked/VERSION")
