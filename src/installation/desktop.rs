@@ -55,7 +55,7 @@ pub(super) fn is_installed() -> bool {
 const IDENTIFIER: &str = "tools.opendb.desktop";
 
 /// Remove what the window of the app leaves behind once the app is uninstalled, the cookies of its pages among it, and
-/// give the folders removed. While the app is installed, they are its own.
+/// give what was removed. While the app is installed, it is its own.
 pub(super) fn forget() -> Vec<PathBuf> {
     if is_installed() {
         return Vec::new();
@@ -68,15 +68,23 @@ pub(super) fn forget() -> Vec<PathBuf> {
         .stderr(Stdio::null())
         .status();
 
-    state_folders()
+    state()
         .into_iter()
-        .map(|folder| folder.join(IDENTIFIER))
-        .filter(|folder| folder.is_dir() && std::fs::remove_dir_all(folder).is_ok())
+        .filter(|path| {
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+
+            removed.is_ok()
+        })
         .collect()
 }
 
-/// The folders where the system has the apps keep their state.
-fn state_folders() -> Vec<PathBuf> {
+/// Where the system has the app keep its state: a folder of its own in several places and, on macOS, the file of its
+/// cookies.
+fn state() -> Vec<PathBuf> {
     let variable = |name: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
@@ -84,7 +92,7 @@ fn state_folders() -> Vec<PathBuf> {
     };
     let home = |folder: &str| std::env::home_dir().map(|home| home.join(folder));
 
-    let folders = if cfg!(windows) {
+    let places = if cfg!(windows) {
         vec![variable("LOCALAPPDATA"), variable("APPDATA")]
     } else if cfg!(target_os = "macos") {
         vec![
@@ -100,7 +108,16 @@ fn state_folders() -> Vec<PathBuf> {
         ]
     };
 
-    folders.into_iter().flatten().collect()
+    let cookies = home("Library/HTTPStorages")
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|place| place.join(format!("{IDENTIFIER}.binarycookies")));
+
+    places
+        .into_iter()
+        .flatten()
+        .map(|place| place.join(IDENTIFIER))
+        .chain(cookies)
+        .collect()
 }
 
 /// The app, where its installers and `opendb desktop` put it.
