@@ -98,7 +98,7 @@ install_command() {
     curl -fsSL "$releases/download/$1/install.sh" | OPENDB_VERSION=$1 within 90 sh > "$out/commande-$1.txt" 2>&1
     if command_is "${1#v}"; then ok "install.sh publié (${1#v})"; return; fi
     ko "install.sh publié (${1#v})" "$(tail -n 3 "$out/commande-$1.txt")"
-    OPENDB_VERSION=$1 within 90 sh < "$here/install.sh" > "$out/commande-$1-corrigee.txt" 2>&1
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin OPENDB_VERSION=$1 within 90 sh < "$here/install.sh" > "$out/commande-$1-corrigee.txt" 2>&1
     if command_is "${1#v}"; then ok "install.sh corrigé (${1#v})"; else ko "install.sh corrigé (${1#v})" "$(tail -n 3 "$out/commande-$1-corrigee.txt")"; fi
 }
 # signed_in <file of the tree>: the page was read, and it is not the one of the login.
@@ -279,7 +279,8 @@ note "Cmd+W" "processus « $(app_pid) » ; fenêtre : $(mac windows "$pid" 2>&1)
 address=$(port)
 open_app "Deuxième ouverture"
 pid=$(app_pid)
-sleep 4
+mac wait "$pid" "Paramètres" 20
+sleep 2
 shot 38-deuxieme-ouverture
 same "Même port" "$address" "$(port)"
 same "La fenêtre reprend sa place" "$before" "$(mac windows "$pid")"
@@ -317,7 +318,7 @@ xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;$(uuidge
 from_finder "$app" 2> "$out/quarantaine.txt" &
 sleep 8
 shot 50-avertissement
-if gone; then note "App téléchargée par Safari" "macOS ne l'ouvre pas : voir la capture 50. $(cat "$out/quarantaine.txt")"; else note "App téléchargée par Safari" "macOS l'ouvre sans rien demander"; fi
+if answers; then note "App téléchargée par Safari" "macOS l'ouvre sans rien demander"; else note "App téléchargée par Safari" "macOS ne l'ouvre pas : voir la capture 50"; fi
 
 pkill -x open
 pkill -x CoreServicesUIAgent

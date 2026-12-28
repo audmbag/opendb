@@ -79,8 +79,8 @@ if [ -f "$work/SHA256SUMS" ]; then
 fi
 
 mkdir -p "$work/unpacked"
-xz -dc "$work/$archive" 2> /dev/null | tar -xf - -C "$work/unpacked" 2> /dev/null \
-    || tar -xJf "$work/$archive" -C "$work/unpacked" \
+# Le tar de macOS lit le xz lui-même, et un Mac n'a pas la commande xz.
+tar -xJf "$work/$archive" -C "$work/unpacked" \
     || fail "impossible de décompresser $archive (xz est-il installé ?)."
 
 version=$(cat "$work/unpacked/VERSION")
