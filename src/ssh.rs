@@ -585,11 +585,14 @@ impl Way<'_> {
     ) -> Result<AgentClient<Box<dyn keys::agent::client::AgentStream + Send + Unpin>>, TunnelError> {
         match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
             Ok(agent) => Ok(agent.dynamic()),
-            // Without Pageant either, its error only says that the pipe ended early.
-            Err(_) => AgentClient::connect_pageant()
-                .await
-                .map(AgentClient::dynamic)
-                .map_err(|_| TunnelError::Failed(NO_AGENT.to_owned())),
+            // The connection to Pageant succeeds without it: only its first answer tells whether it runs.
+            Err(_) => {
+                let no_agent = |_| TunnelError::Failed(NO_AGENT.to_owned());
+                let mut agent = AgentClient::connect_pageant().await.map_err(no_agent)?;
+                agent.request_identities().await.map_err(no_agent)?;
+
+                Ok(agent.dynamic())
+            }
         }
     }
 }
