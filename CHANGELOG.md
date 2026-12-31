@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0-beta.8](https://github.com/audmbag/opendb/compare/v0.2.0-beta.7...v0.2.0-beta.8) (2026-12-31)
+
+
+### Bug Fixes
+
+* **desktop:** say what happens during a change of version from the first run ([066524b](https://github.com/audmbag/opendb/commit/066524b6b4e734a64a2a38fe3bc15bf0960806ea))
+* **macos:** install the command on a Mac ([fc6743e](https://github.com/audmbag/opendb/commit/fc6743ee7fc8648794f55ab819822c846c3a1d15))
+* **macos:** open the disk image without a license to accept ([140ef93](https://github.com/audmbag/opendb/commit/140ef93f0b3ecf3703520a2fabefcfe9290ef474))
+* **macos:** remove the cookies of the desktop app with uninstall --purge ([179ad49](https://github.com/audmbag/opendb/commit/179ad49f8adcd39f45ed91e915e774c13fb92f42))
+* **macos:** speak the language of the Mac in the desktop app ([ddadada](https://github.com/audmbag/opendb/commit/ddadada174471a2a9a2b25ebc80ac937d709fa34))
+* **sql-editor:** show the help of the shortcuts whole or not at all ([d65cf98](https://github.com/audmbag/opendb/commit/d65cf98fba8a1bfe6e09538ebcb904a40c1fb3d9))
+* **windows:** remove the files the previous versions of the desktop app leave behind ([5aa6cf3](https://github.com/audmbag/opendb/commit/5aa6cf306e1ac3ca970b2bd0c8e93acae96e7c79))
+* **windows:** say how to start an SSH agent when none runs ([9efa98b](https://github.com/audmbag/opendb/commit/9efa98bc2508cd1666c8b08f067df52f496eed99))
+
 ## [0.2.0-beta.7](https://github.com/audmbag/opendb/compare/v0.2.0-beta.6...v0.2.0-beta.7) (2026-12-27)
 
 
