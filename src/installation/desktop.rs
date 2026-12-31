@@ -62,11 +62,7 @@ pub(super) fn forget() -> Vec<PathBuf> {
     }
 
     #[cfg(windows)]
-    let _ = Command::new("reg")
-        .args(["delete", r"HKCU\Software\opendb\opendb Desktop", "/f"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    forget_registry();
 
     state()
         .into_iter()
@@ -80,6 +76,28 @@ pub(super) fn forget() -> Vec<PathBuf> {
             removed.is_ok()
         })
         .collect()
+}
+
+/// Remove the key where the installer of the app keeps its folder and its language, then the one above it, named after
+/// the publisher, once nothing is left in it.
+#[cfg(windows)]
+fn forget_registry() {
+    const PUBLISHER: &str = r"HKEY_CURRENT_USER\Software\opendb";
+
+    let reg = |arguments: &[&str]| Command::new("reg").args(arguments).stdin(Stdio::null()).output();
+
+    let _ = reg(&["delete", &format!(r"{PUBLISHER}\{PRODUCT}"), "/f"]);
+
+    let is_empty = reg(&["query", PUBLISHER]).is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::trim)
+                .all(|line| line.is_empty() || line.eq_ignore_ascii_case(PUBLISHER))
+    });
+    if is_empty {
+        let _ = reg(&["delete", PUBLISHER, "/f"]);
+    }
 }
 
 /// Where the system has the app keep its state: a folder of its own in several places and, on macOS, the file of its

@@ -286,6 +286,19 @@ jobs:
                   if (-not (Test-Path "$env:USERPROFILE\.opendb\opendb.key")) { throw 'The data were removed.' }
                   if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains "$env:LOCALAPPDATA\opendb\bin") { throw 'The PATH keeps opendb.' }
 
+            # The keys are the ones the installer of the desktop app leaves behind once the app is uninstalled.
+            - name: Uninstall with the data
+              shell: powershell
+              run: |
+                  $env:OPENDB_ARCHIVE = (Resolve-Path build\dist\opendb-windows-x86_64.zip).Path
+                  powershell -NoProfile -ExecutionPolicy Bypass -File build\install.ps1
+                  if ($LASTEXITCODE -ne 0) { throw "The installation failed ($LASTEXITCODE)." }
+                  New-Item -Force 'HKCU:\Software\opendb\opendb Desktop' -Value 'C:\opendb Desktop' | Out-Null
+                  & "$env:LOCALAPPDATA\opendb\bin\opendb.cmd" uninstall --purge --yes
+                  if ($LASTEXITCODE -ne 0) { throw "uninstall --purge failed ($LASTEXITCODE)." }
+                  if (Test-Path "$env:USERPROFILE\.opendb") { throw 'The data stayed.' }
+                  if (Test-Path 'HKCU:\Software\opendb') { throw 'The keys of the registry stayed.' }
+
             - uses: actions/upload-artifact@v7
               with:
                   name: release-windows-x86_64
@@ -440,6 +453,24 @@ jobs:
                   $asset = [regex]::Match($page, '/build/assets/[^"]*\.js').Value
                   if ((Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:8124$asset").StatusCode -ne 200) { throw 'The assets are missing.' }
                   Get-Process opendb-desktop -ErrorAction SilentlyContinue | Stop-Process -Force
+
+            # The assets change names with every version: the ones of the previous version must not stay.
+            - name: Update, then uninstall
+              if: runner.os == 'Windows'
+              shell: powershell
+              run: |
+                  $folder = "$env:LOCALAPPDATA\opendb Desktop"
+                  $previous = "$folder\public\build\assets\app-previous.js"
+                  Set-Content -LiteralPath $previous 'previous'
+                  Start-Process -Wait -FilePath build\dist\opendb-desktop-windows-x86_64-setup.exe -ArgumentList '/P', '/UPDATE'
+                  if (Test-Path -LiteralPath $previous) { throw 'The update kept a file of the previous version.' }
+                  if (-not (Test-Path "$folder\public\build\manifest.json")) { throw 'The update removed the assets.' }
+                  Set-Content -LiteralPath $previous 'previous'
+                  Start-Process -Wait -FilePath "$folder\uninstall.exe" -ArgumentList '/S'
+                  # The uninstaller goes on from a copy of itself, which removes the folder.
+                  $deadline = (Get-Date).AddSeconds(30)
+                  while ((Test-Path $folder) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+                  if (Test-Path $folder) { throw "The app left $(@(Get-ChildItem $folder -Recurse -File).Count) files." }
 
             - uses: actions/upload-artifact@v7
               with:
