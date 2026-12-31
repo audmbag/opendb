@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use app::installation::outside_appimage;
@@ -15,8 +15,8 @@ use app::lang::Locale;
 use tauri::ipc::CapabilityBuilder;
 use tauri::webview::{Color, DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{
-    AppHandle, Manager as _, PhysicalPosition, PhysicalSize, Runtime, Theme, Url, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, Window,
+    AppHandle, Manager as _, PhysicalPosition, PhysicalRect, PhysicalSize, Runtime, Theme, Url, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Window,
 };
 use tauri_plugin_dialog::DialogExt as _;
 
@@ -37,10 +37,6 @@ addEventListener('contextmenu', (event) => {
 
 /// Whether the page that waits for the server has loaded: a script run before would be lost.
 static SPLASH_LOADED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
-
-/// The address of the page that waits for the server, which the window goes back to while the app updates itself. It
-/// is read once the page has loaded: until then, the WebView of Windows says `about:blank`.
-static SPLASH: OnceLock<Url> = OnceLock::new();
 
 /// The background of the page that waits for the server, in a light theme and in a dark one.
 const LIGHT: Color = Color(255, 255, 255, 255);
@@ -83,7 +79,6 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
                 && !is_server(payload.url(), &origin)
                 && payload.url().scheme() != "about"
             {
-                let _ = SPLASH.set(payload.url().clone());
                 let (loaded, changed) = &SPLASH_LOADED;
                 *loaded.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
                 changed.notify_all();
@@ -142,8 +137,8 @@ pub fn open(app: &AppHandle, origin: Url) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
-/// Bring a window restored larger than the screen back inside it, clear of the taskbar: the screen may have changed
-/// since, or its scale.
+/// Bring a window restored larger than the screen, or beside it, back inside it, clear of the taskbar: the screen may
+/// have changed since, or its scale.
 fn keep_on_screen(window: &WebviewWindow) -> tauri::Result<()> {
     if window.is_maximized()? || window.is_fullscreen()? {
         return Ok(());
@@ -154,18 +149,53 @@ fn keep_on_screen(window: &WebviewWindow) -> tauri::Result<()> {
     };
     let area = monitor.work_area();
     let size = window.inner_size()?;
-    let width = size.width.min(area.size.width);
-    let height = size.height.min(area.size.height);
 
-    if (width, height) == (size.width, size.height) {
+    // Linux does not know the place of a window before it shows it.
+    if !cfg!(windows) && size.width <= area.size.width && size.height <= area.size.height {
         return Ok(());
     }
 
-    window.set_size(PhysicalSize::new(width, height))?;
-    window.set_position(PhysicalPosition::new(
-        area.position.x + (area.size.width - width).cast_signed() / 2,
-        area.position.y + (area.size.height - height).cast_signed() / 2,
-    ))
+    // Windows places a window by its borders, which nobody sees: what the window shows starts further.
+    let place = window.outer_position()?;
+    let shown = PhysicalRect {
+        position: if cfg!(windows) { window.inner_position()? } else { place },
+        size,
+    };
+    let fitted = fit(shown, *area);
+
+    if fitted.size != shown.size {
+        window.set_size(fitted.size)?;
+    }
+    if fitted.position != shown.position {
+        window.set_position(PhysicalPosition::new(
+            place.x + fitted.position.x - shown.position.x,
+            place.y + fitted.position.y - shown.position.y,
+        ))?;
+    }
+
+    Ok(())
+}
+
+/// Reduce a window to the area it must fit in, at its center, or move one that fits no more than it takes to be inside.
+fn fit(window: PhysicalRect<i32, u32>, area: PhysicalRect<i32, u32>) -> PhysicalRect<i32, u32> {
+    let size = PhysicalSize::new(
+        window.size.width.min(area.size.width),
+        window.size.height.min(area.size.height),
+    );
+    let left = (area.size.width - size.width).cast_signed();
+    let below = (area.size.height - size.height).cast_signed();
+    let PhysicalPosition { x, y } = area.position;
+
+    let position = if size == window.size {
+        PhysicalPosition::new(
+            window.position.x.clamp(x, x + left),
+            window.position.y.clamp(y, y + below),
+        )
+    } else {
+        PhysicalPosition::new(x + left / 2, y + below / 2)
+    };
+
+    PhysicalRect { position, size }
 }
 
 /// Let the pages of the server ask the app for what only it can do: the dialogs of the system to choose a file or a
@@ -217,14 +247,31 @@ pub fn show_failure(window: &WebviewWindow, message: &str, details: &str) {
 }
 
 fn back_to_splash(window: &WebviewWindow) {
-    if let Some(splash) = SPLASH.get()
-        && window.url().is_ok_and(|url| url != *splash)
-    {
+    let splash = splash(window);
+
+    // Until its first page has loaded, the WebView of Windows says `about:blank`.
+    if window.url().is_ok_and(|url| url != splash && url.scheme() != "about") {
         *SPLASH_LOADED.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-        let _ = window.navigate(splash.clone());
+        let _ = window.navigate(splash);
     }
 
     wait_for_splash();
+}
+
+/// The address of the page that waits for the server, as Tauri serves it. It cannot be read from the window, which may
+/// have left the page before it finished to load.
+fn splash(window: &WebviewWindow) -> Url {
+    let in_development = window.config().build.dev_url.clone().filter(|_| tauri::is_dev());
+
+    in_development.unwrap_or_else(|| {
+        let address = if cfg!(windows) {
+            "http://tauri.localhost/"
+        } else {
+            "tauri://localhost/"
+        };
+
+        Url::parse(address).expect("the address of the page is a URL")
+    })
 }
 
 /// Wait, for a few seconds at most, for the page that waits for the server to load.
@@ -301,11 +348,16 @@ fn waiting_folder() -> std::io::Result<PathBuf> {
 
 /// Ask where to save a downloaded file, from the folder of downloads and under its name, then move it there.
 fn ask_where_to_save<R: Runtime>(window: &Window<R>, file: PathBuf) {
+    let locale = Locale::of_system();
     let mut dialog = window
         .dialog()
         .file()
         .set_parent(window)
-        .set_title(Locale::of_system().message("desktop.save_as", &[]));
+        .set_title(locale.message("desktop.save_as", &[]));
+    // Windows always shows a type of file, in English unless it is given one.
+    if cfg!(windows) {
+        dialog = dialog.add_filter(locale.message("desktop.all_files", &[]), &["*"]);
+    }
     if let Some(name) = file.file_name() {
         dialog = dialog.set_file_name(name.to_string_lossy());
     }
@@ -329,5 +381,61 @@ fn forget(file: &Path) {
     let _ = fs::remove_file(file);
     if let Some(folder) = file.parent() {
         let _ = fs::remove_dir(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> PhysicalRect<i32, u32> {
+        PhysicalRect {
+            position: PhysicalPosition::new(x, y),
+            size: PhysicalSize::new(width, height),
+        }
+    }
+
+    fn fitted(window: PhysicalRect<i32, u32>, area: PhysicalRect<i32, u32>) -> (i32, i32, u32, u32) {
+        let fitted = fit(window, area);
+
+        (
+            fitted.position.x,
+            fitted.position.y,
+            fitted.size.width,
+            fitted.size.height,
+        )
+    }
+
+    #[test]
+    fn a_window_that_fits_stays_in_its_place() {
+        let area = rect(0, 0, 1366, 728);
+
+        assert_eq!(fitted(rect(40, 30, 1280, 680), area), (40, 30, 1280, 680));
+        assert_eq!(fitted(rect(0, 0, 683, 728), area), (0, 0, 683, 728));
+    }
+
+    #[test]
+    fn a_window_as_wide_as_the_screen_starts_at_its_edge() {
+        assert_eq!(fitted(rect(9, 1, 1366, 708), rect(0, 0, 1366, 708)), (0, 0, 1366, 708));
+    }
+
+    #[test]
+    fn a_window_larger_than_the_screen_is_reduced_to_it() {
+        assert_eq!(
+            fitted(rect(-120, 60, 1600, 1025), rect(0, 40, 1366, 688)),
+            (0, 40, 1366, 688)
+        );
+        assert_eq!(
+            fitted(rect(0, 0, 1280, 820), rect(0, 40, 1366, 688)),
+            (43, 40, 1280, 688)
+        );
+    }
+
+    #[test]
+    fn a_window_beside_the_screen_comes_back_on_it() {
+        let second = rect(-1920, 0, 1920, 1040);
+
+        assert_eq!(fitted(rect(-400, 900, 800, 600), second), (-800, 440, 800, 600));
+        assert_eq!(fitted(rect(-2100, -30, 800, 600), second), (-1920, 0, 800, 600));
     }
 }
