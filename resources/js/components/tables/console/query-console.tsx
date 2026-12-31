@@ -632,6 +632,7 @@ export default function QueryConsole({
                         disabled={processing || sql.trim() === ''}
                         icon={PlayIcon}
                         processing={processing}
+                        tooltip={[t('shortcuts.run_script'), ['Ctrl', t('shortcuts.keys.enter')]]}
                     >
                         {t('tables.console.run')}
                     </Button>
@@ -760,9 +761,14 @@ export default function QueryConsole({
                         {t('tables.console.plan')}
                     </Button>
                 )}
-                <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:block">
-                    <Kbd>Ctrl</Kbd> + <Kbd>{t('shortcuts.keys.enter')}</Kbd>, {t('tables.console.run_hint')}
-                    <span className="hidden xl:inline">
+                {/* A shortcut that does not fit wraps below the only line shown, the first one after an empty item: each
+                    is read whole or not at all. */}
+                <span className="hidden h-5 min-w-0 flex-1 flex-wrap overflow-hidden text-xs leading-5 whitespace-nowrap text-muted-foreground sm:flex">
+                    <span className="h-5 w-0" />
+                    <span className="h-5">
+                        <Kbd>Ctrl</Kbd> + <Kbd>{t('shortcuts.keys.enter')}</Kbd>, {t('tables.console.run_hint')}
+                    </span>
+                    <span className="h-5 whitespace-pre">
                         {' · '}
                         <Kbd>Ctrl</Kbd> + <Kbd>{t('tables.console.keys.shift')}</Kbd> +{' '}
                         <Kbd>{t('shortcuts.keys.enter')}</Kbd>, {t('tables.console.run_statement_hint')}
